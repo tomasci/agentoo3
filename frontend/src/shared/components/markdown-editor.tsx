@@ -41,6 +41,11 @@ export interface MarkdownEditorProps {
   onKeyDown?: (event: KeyboardEvent) => void
   /** Clipboard carries files: the paste is claimed and nothing is inserted. */
   onPasteFiles?: (files: File[]) => void
+  /** Clipboard carries no files: called with its `text/plain` (`''` if it has
+   * none). Returning `true` claims the paste — the default is prevented and
+   * nothing is inserted; `false` (or no handler) lets CodeMirror insert the
+   * text verbatim as usual. */
+  onPasteText?: (text: string) => boolean
   placeholder?: string
   'aria-label'?: string
   /** Default `true` — matches a plain `<textarea>`'s own default, and keeps
@@ -142,6 +147,7 @@ export function MarkdownEditor({
   onChange,
   onKeyDown,
   onPasteFiles,
+  onPasteText,
   placeholder,
   'aria-label': ariaLabel,
   spellCheck = true,
@@ -170,9 +176,11 @@ export function MarkdownEditor({
   const onChangeRef = useRef(onChange)
   const onKeyDownRef = useRef(onKeyDown)
   const onPasteFilesRef = useRef(onPasteFiles)
+  const onPasteTextRef = useRef(onPasteText)
   onChangeRef.current = onChange
   onKeyDownRef.current = onKeyDown
   onPasteFilesRef.current = onPasteFiles
+  onPasteTextRef.current = onPasteText
 
   const buildExtensions = (): Extension[] => [
     // Above the editor's own keymap (Prec.default, see @codemirror/view's
@@ -219,14 +227,20 @@ export function MarkdownEditor({
     EditorView.domEventHandlers({
       // A pasted screenshot carries no text representation at all — see
       // composer.tsx's own textarea paste handler, which this mirrors.
-      // Anything else (including plain text with markdown-looking
+      // Files win over text: a clipboard with both is a file paste, as it
+      // always was. Text is only offered to `onPasteText`, which decides whether to claim it;
+      // anything it declines (including plain text with markdown-looking
       // characters in it) is left alone so CodeMirror inserts it verbatim:
-      // no filter here ever gets a chance to escape it.
+      // no filter here ever gets a chance to escape it. `getData` is read
+      // defensively because a fake clipboard may carry only `files`.
       paste: (event) => {
         const files = Array.from(event.clipboardData?.files ?? [])
-        if (files.length === 0) return false
-        onPasteFilesRef.current?.(files)
-        return true
+        if (files.length > 0) {
+          onPasteFilesRef.current?.(files)
+          return true
+        }
+        const text = event.clipboardData?.getData?.('text/plain') ?? ''
+        return onPasteTextRef.current?.(text) ?? false
       },
       // Claims the drop so CodeMirror's own default (reading every dropped
       // file as text and inserting it) never runs, but only via

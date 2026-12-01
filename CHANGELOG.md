@@ -2,6 +2,14 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.180 — 2026-12-01
+
+### Improved
+- Pasting a long block of text (over 4,000 characters or 80 lines), like terminal logs, into the message box now attaches it to the message as a .txt file instead of filling the box, so it no longer runs into the message length limit.
+
+### Fixed
+- The message box no longer fades out while an attachment uploads or a message is sending — you can keep typing, and upload progress shows on the attachment itself.
+
 ## 1.4.179 — 2026-10-19
 
 ### New

@@ -33,6 +33,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 import type { AttachmentUpload, SessionFilesUsage } from '../hooks/use-session-files'
 import type { TurnMode } from '../hooks/use-sessions'
 import { attachmentDescription, isInlineImage, sessionFileUrl } from '../lib/attachments'
+import { pastedTextAttachment } from '../lib/paste'
 import { AttachmentLightbox } from './attachment-lightbox'
 
 export interface ComposerAttachments {
@@ -400,6 +401,16 @@ export function Composer({
     if (files.length > 0) onAttach(files, usage)
   }
 
+  // Both text surfaces route a no-files paste through here, so the policy
+  // (`lib/paste.ts`) lives in one place. `true` claims the paste: the caller
+  // inserts nothing and the text arrives as an attachment instead.
+  const attachPastedText = (text: string): boolean => {
+    const file = pastedTextAttachment(text)
+    if (!file) return false
+    onAttach([file], usage)
+    return true
+  }
+
   const showSend = value.trim().length > 0 || sending
 
   // Enter sends; Shift+Enter is a newline. A prompt is usually one line, and
@@ -614,7 +625,10 @@ export function Composer({
           // would otherwise do.
           e.preventDefault()
           onAttach(files, usage)
+          return
         }
+        // `getData` read defensively: some test clipboards carry only `files`.
+        if (attachPastedText(e.clipboardData.getData?.('text/plain') ?? '')) e.preventDefault()
       }}
       placeholder={t('sessions.composerPlaceholder')}
     />
@@ -625,6 +639,7 @@ export function Composer({
       onChange={onChange}
       onKeyDown={sendOnEnter}
       onPasteFiles={(files) => onAttach(files, usage)}
+      onPasteText={attachPastedText}
       placeholder={t('sessions.composerPlaceholder')}
       aria-label={t('sessions.composerPlaceholder')}
       data-slot="input-group-control"
@@ -714,7 +729,19 @@ export function Composer({
         }}
       />
 
-      <InputGroup className="h-auto">
+      {/* `input-group.tsx` fades the whole group (`has-disabled:opacity-50`,
+          plus a lighter fill) whenever any descendant is `:disabled` — meant
+          for a disabled field, but here the only disabled things are the send
+          and stop buttons, which are disabled for a pending upload, a send or
+          a stop in flight while typing still works. The box would look locked.
+          The three `has-disabled:` utilities below replace the group's own
+          (`cn` resolves the conflict like tailwind-merge, so the dimming rules
+          are gone from the rendered class list, not left to CSS order): opacity
+          back to full and the fill back to what the group has when nothing is
+          disabled (none, `bg-input/30` in dark). The buttons still dim
+          themselves through `Button`'s own `disabled:` styles. The textarea is
+          never disabled in this composer, so nothing legitimate loses the fade. */}
+      <InputGroup className="h-auto has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30">
         {!expanded && (
           <InputGroupAddon align="inline-start" className="gap-1">
             {attachButton}
