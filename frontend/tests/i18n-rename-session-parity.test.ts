@@ -5,8 +5,10 @@
 //     Russian is actually Russian, none takes an interpolation, and each is
 //     referenced by a literal `t('…')` in the files that render them — same
 //     approach as tests/i18n-compact-parity.test.ts;
-//   - both root changelogs open with a `## 1.4.179 — 2026-10-19` release
-//     whose first section is New / Новое and mentions renaming.
+//   - both root changelogs carry a `## 1.4.179 — 2026-10-19` release whose
+//     first section is New / Новое and mentions renaming (found by its
+//     heading, not by position, so a newer release above it does not break
+//     this).
 
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -103,9 +105,9 @@ test('the keys the rename UI borrows from elsewhere exist in both locales', () =
 })
 
 const changelog = (file: string) => readFileSync(join(import.meta.dir, '../..', file), 'utf8')
-/** The first release block: from the first `## ` heading up to the next. */
-const topRelease = (md: string) => {
-  const start = md.indexOf('\n## ')
+/** The rename release's block: from its `## ` heading up to the next. */
+const renameRelease = (md: string) => {
+  const start = md.indexOf('\n## 1.4.179 — 2026-10-19')
   const next = md.indexOf('\n## ', start + 1)
   return md.slice(start + 1, next === -1 ? undefined : next).trim()
 }
@@ -114,8 +116,8 @@ for (const [file, section, word] of [
   ['CHANGELOG.md', '### New', /renam/i],
   ['CHANGELOG.ru.md', '### Новое', /переименова/i],
 ] as const) {
-  test(`${file} opens with 1.4.179 — 2026-10-19, whose first section is ${section} and mentions renaming`, () => {
-    const lines = topRelease(changelog(file)).split('\n')
+  test(`${file} has a 1.4.179 — 2026-10-19 release, whose first section is ${section} and mentions renaming`, () => {
+    const lines = renameRelease(changelog(file)).split('\n')
     expect(lines[0]).toBe('## 1.4.179 — 2026-10-19')
     const firstSection = lines.find((l) => l.startsWith('### '))
     expect(firstSection).toBe(section)
