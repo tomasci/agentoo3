@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.181 — 2026-12-03
+
+### New
+- A project's remote address can be changed in its Settings — the new address goes straight into the repository, so every session's git fetch and push use it.
+
 ## 1.5.180 — 2026-12-01
 
 ### Improved

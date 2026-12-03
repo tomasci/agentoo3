@@ -9,9 +9,9 @@ import {
   configureRepoIdentity,
   configureRepoSsh,
   isConfigLockError,
-  isGitRepo,
   isRepoRoot,
   readRepoIdentity,
+  setOriginUrl,
   withRepoLock,
 } from '@/lib/git'
 import { logger } from '@/lib/logger'
@@ -128,6 +128,48 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectD
 }
 
 /**
+ * Write the repository's `origin`, then run `save` (the `projects` row update)
+ * while still holding the repo lock, and return the row `save` produced.
+ *
+ * Git goes first so the two can fail apart only in the direction that is safe:
+ * a failed git write leaves both on the old URL, rather than a settings page
+ * showing a remote git is not using. `save` runs inside the same lock, not
+ * after it, because two simultaneous PATCHes with different URLs would
+ * otherwise each win the git write and the column update in an order of their
+ * own, and `origin` could end up on one URL with `remote_url` on the other. The
+ * lock is in-process only, which is enough: nothing else writes either of them.
+ *
+ * `isRepoRoot`, not `isGitRepo`, for the reason `repoAvailable` spells out
+ * below: `repo/` that is not itself a repository must not send this write into
+ * the enclosing checkout's config. Status is deliberately not part of the gate
+ * here — a `needs_manual` project whose operator already cloned by hand does
+ * have a repository, and its origin should follow. With no repository there is
+ * nothing for the column to disagree with, so `save` runs without the lock.
+ */
+async function writeOrigin(
+  row: ProjectRow,
+  url: string,
+  save: () => Promise<ProjectRow>,
+): Promise<ProjectRow> {
+  const repo = projectRepo(row.slug)
+  if (!(await isRepoRoot(repo))) return save()
+
+  return withRepoLock(repo, async () => {
+    const result = await setOriginUrl(repo, url)
+    if (!result.ok) {
+      if (isConfigLockError(result)) {
+        throw conflict('The repository config is locked by another process; try again')
+      }
+      // git echoes the URL back in some of these messages, and it can carry a
+      // token (https://user:token@host/...); this message is logged and returned.
+      throw new AppError(result.stderr.replaceAll(url, '<remote url>') || 'git remote failed', 500)
+    }
+    logger.info(`Origin updated for project ${row.slug}`)
+    return save()
+  })
+}
+
+/**
  * Change a project's remote, ssh key or default branch after the fact.
  *
  * The first two are things you discover you got wrong only when a clone
@@ -137,6 +179,20 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectD
  * automatically at setup time from whatever the checkout happened to be on —
  * right for most projects, but a project that develops on a branch other
  * than the one it was cloned on needs a way to say so explicitly.
+ *
+ * A remote change reaches the repository's own `origin` too (shared by every
+ * session worktree), not just the `remote_url` column — a host that moves its
+ * ssh endpoint breaks `git fetch`/`git push` in a project that is long past
+ * cloning, and the column alone changes nothing for git. That applies to an
+ * adopted directory as well; its config is already written to for the git
+ * identity. Where there is no repository on disk (a clone that failed or needs
+ * manual steps) only the column is updated, and the next retry clones from it;
+ * the same goes for a `repo/` that is not itself a repository. Git and the
+ * column are written under one repo lock (see `writeOrigin`), and git first, so
+ * a failed git write changes nothing. Refused with 409 while setup is `pending`
+ * or `cloning`: the worker read the row when it started and writes `remoteUrl`
+ * back when it finishes, so a change landing in between would be silently
+ * overwritten.
  */
 export async function updateProject(id: string, input: UpdateProjectInput): Promise<ProjectDto> {
   const [row] = await db.select().from(projects).where(eq(projects.id, id)).limit(1)
@@ -145,8 +201,8 @@ export async function updateProject(id: string, input: UpdateProjectInput): Prom
   if (input.remoteUrl) {
     const check = checkRemoteUrl(input.remoteUrl)
     if (!check.ok) throw badRequest(check.reason ?? 'Invalid remote URL')
-    if (row.source === 'existing') {
-      throw badRequest('This project adopted a directory; it has no remote to change')
+    if (row.status === 'pending' || row.status === 'cloning') {
+      throw conflict('Setup is running; change the remote once it finishes')
     }
   }
 
@@ -154,26 +210,33 @@ export async function updateProject(id: string, input: UpdateProjectInput): Prom
   // project with nothing committed, or a name reserved for later), and this
   // is a settings save, not a network call. Whether it actually resolves is
   // checked where it has to actually work — at session creation.
+  const save = async (): Promise<ProjectRow> => {
+    const [saved] = await db
+      .update(projects)
+      .set({
+        ...(input.name !== undefined && { name: input.name }),
+        ...(input.remoteUrl !== undefined && { remoteUrl: input.remoteUrl }),
+        ...(input.sshKeyId !== undefined && { sshKeyId: input.sshKeyId }),
+        ...(input.defaultBranch !== undefined && { defaultBranch: input.defaultBranch }),
+        updatedAt: new Date(),
+      })
+      .where(eq(projects.id, id))
+      .returning()
+    if (!saved) throw new Error('Update returned no row')
+    return saved
+  }
 
-  const [updated] = await db
-    .update(projects)
-    .set({
-      ...(input.name !== undefined && { name: input.name }),
-      ...(input.remoteUrl !== undefined && { remoteUrl: input.remoteUrl }),
-      ...(input.sshKeyId !== undefined && { sshKeyId: input.sshKeyId }),
-      ...(input.defaultBranch !== undefined && { defaultBranch: input.defaultBranch }),
-      updatedAt: new Date(),
-    })
-    .where(eq(projects.id, id))
-    .returning()
-
-  if (!updated) throw new Error('Update returned no row')
+  const updated = input.remoteUrl ? await writeOrigin(row, input.remoteUrl, save) : await save()
 
   // Changing the key has to reach the repository config, or the old key stays
-  // in effect for every git command run inside a session.
+  // in effect for every git command run inside a session. `isRepoRoot`, not
+  // `isGitRepo`: a missing `repo/` makes git's spawn throw (a 500 after the row
+  // already changed), and a plain folder inside an enclosing checkout answers
+  // true to `isGitRepo` and would have its `core.sshCommand` removed from that
+  // outer repository instead.
   if (input.sshKeyId !== undefined) {
     const repo = projectRepo(updated.slug)
-    if (await isGitRepo(repo)) {
+    if (await isRepoRoot(repo)) {
       const keyPath = await keyPathFor(updated.sshKeyId)
       const configured = await configureRepoSsh(repo, keyPath ? gitSshCommand(keyPath) : undefined)
       if (!configured.ok) {

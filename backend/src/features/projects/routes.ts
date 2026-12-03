@@ -165,12 +165,22 @@ projectsRouter.openapi(
       'was the wrong one, or the remote should have been https. Also sets the ' +
       'branch new session worktrees are cut from; that branch is only checked for ' +
       'existence when a session actually starts, not here. Does not re-run setup; ' +
-      'call retry afterwards.',
+      'call retry afterwards. A changed `remoteUrl` is also written to the ' +
+      "repository's `origin` (shared by all session worktrees), for adopted " +
+      'projects too, so later fetches and pushes use it; there is no network ' +
+      'call, and a project with no repository on disk yet only has its stored ' +
+      'remote updated. The git write happens first: if it fails, nothing is ' +
+      'changed. Refused with 409 while setup is pending or running, and also ' +
+      'when the repository config is locked by another process (try again).',
     request: { params: idParam, body: json(updateProjectSchema, 'Fields to change') },
     responses: {
       200: json(projectSchema, 'Updated'),
       400: json(errorSchema, 'Invalid input'),
       404: json(errorSchema, 'Not found'),
+      409: json(
+        errorSchema,
+        'Setup is pending or running, or the repository config is locked; try again',
+      ),
     },
   }),
   async (c) => c.json(await updateProject(c.req.valid('param').id, c.req.valid('json')), 200),
