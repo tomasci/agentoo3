@@ -18,6 +18,7 @@ import {
   shellModeForPath,
 } from '@/shared/store/tabs'
 import { sidebarOpenAtom, themeAtom } from '@/shared/store/ui'
+import { useTelegramMiniApp } from '@/shared/telegram/use-telegram-mini-app'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/shared/ui/sidebar'
 import { ShellSidebar } from './sidebar'
 import { StatusBar } from './status-bar'
@@ -42,6 +43,10 @@ export function RootLayout() {
   // `useHighlightTint` is: the bare-shell editor launcher below still shows
   // its own primary buttons, and those are calls to attention too.
   useAccentColor()
+
+  // Reader-wide too: the Mini App webview wraps the bare launcher route as
+  // well as the shell. A no-op outside Telegram.
+  useTelegramMiniApp()
 
   const { pathname } = useLocation()
 

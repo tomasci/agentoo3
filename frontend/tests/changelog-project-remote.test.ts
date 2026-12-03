@@ -1,7 +1,8 @@
 // The 1.5.181 release note for the editable project remote: both root
-// changelogs open with a `## 1.5.181 — 2026-12-03` block (the newest release
-// is first), with a New / Новое section whose entry is about the remote, and
-// the previous 1.5.180 release is still directly below it.
+// changelogs have a `## 1.5.181 — 2026-12-03` block, with a New / Новое
+// section whose entry is about the remote, and the previous 1.5.180 release is
+// directly below it. Where 1.5.181 sits relative to newer releases is not
+// asserted here, so the next release note does not break this test.
 
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -22,8 +23,11 @@ for (const [file, section, mention] of [
   ['CHANGELOG.md', '### New', /remote/i],
   ['CHANGELOG.ru.md', '### Новое', /remote/i],
 ] as const) {
-  test(`${file} opens with ${HEADING}, then 1.5.180`, () => {
-    expect(releaseHeadings(read(file)).slice(0, 2)).toEqual([HEADING, '## 1.5.180 — 2026-12-01'])
+  test(`${file} has ${HEADING}, with 1.5.180 directly below it`, () => {
+    const headings = releaseHeadings(read(file))
+    const at = headings.indexOf(HEADING)
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(headings[at + 1]).toBe('## 1.5.180 — 2026-12-01')
   })
 
   test(`${file}'s ${HEADING} has one ${section} section with a line about the remote`, () => {

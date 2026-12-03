@@ -1,0 +1,63 @@
+// What the bot needs from the rest of the app, as one object it is handed.
+//
+// The bot calls the services directly (it is not an HTTP client of the API),
+// which is also what makes it hard to test: those modules reach for Postgres,
+// Redis and the filesystem. So nothing in inbound/outbound/poller imports them.
+// They take a BotServices, `real-services.ts` builds the real one, and a test
+// builds one from fakes. The types are taken from the modules themselves (a
+// type-only import, erased at build time), so a fake that drifts from the real
+// signature stops compiling.
+
+import type * as attachments from '@/features/attachments/service'
+import type * as projects from '@/features/projects/service'
+import type * as sessions from '@/features/sessions/service'
+import type { subscribeAllSessions } from '@/lib/events'
+import type * as bindings from './bindings'
+import type * as settings from './settings'
+
+/** An agent a session can be started with. */
+export interface OrchestratorChoice {
+  name: string
+  description: string
+}
+
+export interface BotServices {
+  bindings: Pick<
+    typeof bindings,
+    | 'advanceCursor'
+    | 'bindTopic'
+    | 'bindingsForSession'
+    | 'boundSessionIds'
+    | 'dropBinding'
+    | 'endedTurnsSince'
+    | 'findBySession'
+    | 'findByThread'
+    | 'findTopicById'
+    | 'getUser'
+    | 'isAllowed'
+    | 'lastFinalAnswer'
+    | 'listAllowedUsers'
+    | 'listBindings'
+    | 'listTombstones'
+    | 'markUnreachable'
+    | 'rewindToOpenTurns'
+    | 'setTopicMode'
+    | 'touchUser'
+  >
+  sessions: Pick<
+    typeof sessions,
+    | 'createSession'
+    | 'getSessionLocation'
+    | 'interruptSession'
+    | 'listSessions'
+    | 'sendMessage'
+    | 'sessionSummariesFor'
+    | 'updateSession'
+  >
+  projects: Pick<typeof projects, 'getProject' | 'listProjects'>
+  attachments: Pick<typeof attachments, 'uploadFile'>
+  /** The library's orchestrator agents, the choices of the new-session flow. */
+  agents: { listOrchestrators(): Promise<OrchestratorChoice[]> }
+  settings: Pick<typeof settings, 'readPollerState' | 'readTelegramSettings' | 'writePollerState'>
+  subscribe: typeof subscribeAllSessions
+}

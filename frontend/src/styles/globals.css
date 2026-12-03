@@ -154,3 +154,51 @@
     }
   }
 }
+
+/*
+ * Telegram Mini App (use-telegram-mini-app.ts sets the attribute, and only
+ * inside Telegram's webview). When Telegram runs the app edge to edge, its own
+ * header and the phone's home indicator sit on top of the page, and the SDK
+ * publishes how much room each one takes as --tg-content-safe-area-inset-*
+ * (Telegram's UI) and --tg-safe-area-inset-* (the device's notch and home
+ * indicator). Without this the tab bar slides under Telegram's header and the
+ * status bar under the home indicator. Outside fullscreen both are 0, and the
+ * var() fallbacks keep this a no-op until (or unless) the SDK has loaded.
+ *
+ * max() with env() rather than adding both: the shell already pads by
+ * env(safe-area-inset-*), and a webview that reports the device inset through
+ * both channels would otherwise be padded for it twice. Left and right are
+ * left to the shell's own env() padding.
+ *
+ * Unlayered on purpose: the shell's padding is a Tailwind utility
+ * (`pt-[env(safe-area-inset-top)]`), and anything inside @layer loses to a
+ * utility whatever its specificity.
+ */
+html[data-telegram-mini-app] {
+  --mini-app-inset-top: calc(
+    max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) +
+    var(--tg-content-safe-area-inset-top, 0px)
+  );
+  --mini-app-inset-bottom: calc(
+    max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) +
+    var(--tg-content-safe-area-inset-bottom, 0px)
+  );
+}
+
+/* The shell: SidebarProvider's root, the box root-layout.tsx sizes with
+   --shell-height (use-visual-viewport.ts). Border-box, so the padding comes
+   out of that height rather than adding to it, and the keyboard-shrunk shell
+   still fits the visual viewport. The backdrop (absolute inset-0) paints
+   under the padding too, so the bands match the chosen background. */
+html[data-telegram-mini-app] [data-slot="sidebar-wrapper"] {
+  padding-top: var(--mini-app-inset-top);
+  padding-bottom: var(--mini-app-inset-bottom);
+}
+
+/* The phone sidebar drawer is a Sheet portalled out of the shell, so the
+   padding above never reaches it: its first row would sit under Telegram's
+   header. Same inset, on the drawer itself. */
+html[data-telegram-mini-app] [data-slot="sidebar"][data-mobile="true"] {
+  padding-top: var(--mini-app-inset-top);
+  padding-bottom: var(--mini-app-inset-bottom);
+}

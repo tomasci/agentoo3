@@ -19,7 +19,7 @@
 # than oversights: 50-install-bun.sh (skips whenever the installed bun is >=
 # MIN_BUN_VERSION, so it never moves once past that floor) and
 # 30-install-python.sh's uv install (`have uv` skips forever). Both are left
-# alone here on purpose — bun runs both live services, and changing when it
+# alone here on purpose — bun runs every live service, and changing when it
 # upgrades in the same change that changes when the CLI upgrades would make a
 # bad outcome un-bisectable. apt-installed steps already converge on their own,
 # via 10-system-upgrade.sh's full-upgrade, so they need no equivalent change.

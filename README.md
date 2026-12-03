@@ -124,11 +124,11 @@ scripts/
   64-install-tailscale.sh Tailscale VPN
   65-install-docker.sh  Docker Engine + Compose v2 (DOCKER-USER firewall, docker group)
   66-install-nginx.sh   nginx on the tailnet (+ tailscale serve for HTTPS)
-  68-setup-backend.sh   bun install, OpenAPI spec, migrations, API + worker
+  68-setup-backend.sh   bun install, OpenAPI spec, migrations, API + worker + Telegram bot
   70-setup-frontend.sh  bun install, generate API client, build, service
   80-configure-ufw.sh   firewall — runs last, once all ports are known
   90-summary.sh         verify everything and report
-backend/                Hono API + worker driving the Claude Agent SDK
+backend/                Hono API + worker + Telegram bot driving the Claude Agent SDK
 frontend/               React + Vite SPA, served by Bun — see frontend/README.md
 docker/                 dev/test compose stack for this repo — see docker/README.md
 compose.yaml            entry point for that stack (`docker compose up --build`)
@@ -162,11 +162,13 @@ to resume with. Full transcript in `logs/install.log`.
 
 ## Backend
 
-Two services, because a Claude session outlives any HTTP request: `agentoo-api`
-(Hono, REST + SSE) and `agentoo-worker` (project setup, Claude sessions).
-Restarting the API never kills a running agent.
+Three services. A Claude session outlives any HTTP request, so there are two for
+that: `agentoo-api` (Hono, REST + SSE) and `agentoo-worker` (project setup,
+Claude sessions). Restarting the API never kills a running agent. The third,
+`agentoo-telegram`, is the optional Telegram bot (see "Telegram" below); it runs
+from the start, and does nothing until you configure it in the UI.
 
-Re-running the installer restarts *both* services unconditionally, though —
+Re-running the installer restarts *all three* unconditionally, though —
 including the worker, which does end whatever turn happens to be running when
 it stops. `turn-reconcile.worker.ts` notices the interruption on the worker's
 next start and recovers it, but the turn itself is cut short rather than
@@ -326,9 +328,9 @@ by the service account and root:
 
 ```
 sudo -i
-# 1. Stop both services: either would keep writing while the database is
+# 1. Stop all three services: each would keep writing while the database is
 #    replaced, and their open connections hold locks the restore waits on.
-systemctl stop agentoo-worker agentoo-api
+systemctl stop agentoo-telegram agentoo-worker agentoo-api
 ls -l /opt/agentoo/backups/           # pick one: names are the UTC time each dump started
 # 2. Restore, as postgres.
 sudo -u postgres pg_restore --clean --if-exists --single-transaction -d agentoo \
@@ -338,7 +340,7 @@ sudo -u postgres pg_restore --clean --if-exists --single-transaction -d agentoo 
 systemd-run --uid=agentoo --gid=agentoo --working-directory=/opt/agentoo/backend \
   -p EnvironmentFile=/opt/agentoo/.env --wait --pipe --quiet bun run db:migrate
 # 4. Start them again.
-systemctl start agentoo-api agentoo-worker
+systemctl start agentoo-api agentoo-worker agentoo-telegram
 ```
 
 Run pg_restore as `postgres`, not as the app's own role: the dump re-creates
@@ -430,9 +432,9 @@ host, not by this chain.
 
 **Group membership only affects processes started after the change.** A
 service that was already running when `usermod -aG docker` ran keeps its old
-group list until it restarts — the step restarts `agentoo-api` and
-`agentoo-worker` itself when their group changes, but a shell you already had
-open needs `newgrp docker` or a fresh login to see it.
+group list until it restarts — the step restarts `agentoo-api`,
+`agentoo-worker` and `agentoo-telegram` itself when their group changes, but a
+shell you already had open needs `newgrp docker` or a fresh login to see it.
 
 ```
 DOCKER_ENABLE=0 /opt/agentoo/install.sh --only docker     # skip; never uninstalls Docker
@@ -709,6 +711,77 @@ deploy hook at `/etc/letsencrypt/renewal-hooks/deploy/<app>-reload-nginx` (reloa
 nginx after every renewal), and the certificate itself under
 `/etc/letsencrypt/live/<your-domain>/`.
 
+## Telegram (optional)
+
+Drive sessions from your phone. agentoo has a Telegram bot, configured entirely
+in the web UI under **System → Telegram** — a bot token, an on/off switch, an
+app link (the public base URL of agentoo) and an allowlist of numeric Telegram
+user IDs. There is nothing to set in `.env` and nothing for the installer to ask
+(`TELEGRAM_API_BASE_URL` exists for development and tests, to point the bot at a
+fake Telegram; leave it unset, because whatever host it names is sent the bot
+token).
+
+In the bot's private chat, Telegram's topics ("threads") give each agentoo
+session its own topic:
+
+- `/new [title]` picks a project and an agent (it does not ask if the library
+  has only one) and creates a session with its topic; `/sessions` opens one of a
+  project's ten most recent sessions in a topic; `/help` lists the commands.
+- Text, photos and files in a topic go to that session (files up to 20 MB, and
+  an album is one prompt). `/code` and `/qa` switch the topic's mode, `/stop`
+  interrupts the turn, and any other `/command` is passed to the agent as your
+  message. A session with no title is named after your first message.
+- While a turn runs, a live "Thinking…" preview shows the agent's latest steps,
+  with a Stop button that interrupts the turn. The final answer arrives as soon
+  as the turn ends, as a message with "Open in app" and mode buttons. If you
+  send another message meanwhile, the first answer is not held back for it, and
+  the preview carries on for the next turn. A turn that stopped or failed says
+  so first, with the reason when there is one.
+- Renaming a session renames its topic. Deleting a session leaves a notice in
+  its topic, which stays for you to delete. After downtime the bot sends the
+  last three answers it missed, marked as sent while it was offline.
+- The bot's menu button opens agentoo itself as a Telegram Mini App (once the
+  app link is set).
+
+**Setup**
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token.
+2. In agentoo, open **System → Telegram** and paste the token.
+3. Add your numeric Telegram user ID to the allowlist. The page links to
+   **@userinfobot**, which tells you yours.
+4. Set the app link to the `https` address of agentoo that your phone can reach:
+   `https://<name>.ts.net` if `tailscale serve` is on, or your own domain (see
+   above). It must be `https`.
+5. Turn it on, open the bot in Telegram and press **Start**.
+
+**Security.** Anyone in the allowlist can run agents on this server, which is
+equivalent to shell access. Add only people you would give an SSH login. When the
+allowlist changes, the users already on it are told in Telegram which IDs were
+added or removed.
+
+**Reaching it.** The bot only makes outbound requests (long polling to
+Telegram), so nothing is exposed to the internet and no firewall rule changes.
+The Mini App is different: it is agentoo's own web page, so it opens only on
+devices that can reach this server. On a Tailscale-only install, turn Tailscale
+on on the phone first. The bot's chat works either way. nginx allows
+web.telegram.org to frame agentoo (`Content-Security-Policy: frame-ancestors`),
+which the Mini App needs in Telegram Web; every other site stays unable to.
+
+**Threaded mode.** The bot turns on topics, the topic sidebar and the switch
+that stops people creating topics themselves when it starts (Bot API 10.5,
+`setMySettings`). If your Telegram client is too old to show topics, enable
+**Threaded Mode** in the @BotFather Mini App under Bot Settings → Threads. Per
+Telegram's Bot Developer Terms §6.2.6, topics in private chats add a 15% fee on
+Telegram Stars purchases in that bot, which does not apply here: this bot sells
+nothing.
+
+**When it does not answer.** The page shows what the bot last reported (idle,
+running, conflict or error). If it says the bot process isn't running, check
+`systemctl status agentoo-telegram` and `journalctl -u agentoo-telegram -n 50`.
+The state `conflict` means another process is polling the same token — Telegram
+allows one — usually a dev stack with the token saved in it; stop that one or
+give it a bot of its own. More in `backend/README.md`.
+
 ## What gets exposed
 
 The firewall runs **last**, deliberately, so every port is known by then.
@@ -724,6 +797,9 @@ Nothing is published on the public interface except a way in.
 
 80 and 443 are **closed** on the public interface. Set
 `UFW_PUBLIC_PORTS="80/tcp 443/tcp"` to publish the site to the internet instead.
+
+The Telegram bot listens on nothing: it polls Telegram outbound, so it adds no
+row to this table (see "Telegram (optional)" above).
 
 PostgreSQL and Redis bind to `127.0.0.1`. Redis also gets a generated password —
 that stops a local process, or an SSRF bug in the app, from talking to it

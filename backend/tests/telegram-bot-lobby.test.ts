@@ -1,0 +1,587 @@
+// What an allowlisted user can do: the lobby menus (/new, /sessions), and
+// talking to a session in its topic (prompts, commands, files, albums, Stop).
+// Driven through createBot end to end, with a fake Bot API and in-memory
+// services; the clock is virtual, so the album debounce is stepped, not waited.
+
+import { describe, expect, test } from 'bun:test'
+import './setup-env'
+import { t } from '../src/features/telegram/i18n'
+import { createBot } from '../src/features/telegram/poller'
+import {
+  ALICE,
+  BASE_URL,
+  BORIS,
+  BOT_USERNAME,
+  buttonsOf,
+  callback,
+  callbackDataOf,
+  createFakeClock,
+  createFakeTelegram,
+  createWorld,
+  message,
+  PROJECT_ID,
+  PROJECT2_ID,
+  projectDto,
+  recordingLog,
+  SESSION_ID,
+  SESSION2_ID,
+  seededRandom,
+  sessionDto,
+  statusEvent,
+  type TgCall,
+  topicRow,
+  update,
+  userRow,
+} from './telegram-bot-harness'
+
+const BROKEN_ID = '33333333-3333-4333-8333-333333333333'
+
+async function running(opts: { topics?: ReturnType<typeof topicRow>[] } = {}) {
+  const clock = createFakeClock()
+  const tg = createFakeTelegram(clock)
+  const world = createWorld()
+  world.users.set(ALICE.id, userRow(ALICE.id, { languageCode: 'en' }))
+  world.users.set(BORIS.id, userRow(BORIS.id, { languageCode: 'ru' }))
+  world.projects.push(
+    projectDto({ id: PROJECT_ID, name: 'Web' }),
+    projectDto({ id: PROJECT2_ID, name: 'Api' }),
+    projectDto({ id: BROKEN_ID, name: 'Broken', status: 'cloning' }),
+  )
+  world.sessions.set(
+    SESSION_ID,
+    sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, title: 'Fix login' }),
+  )
+  for (const topic of opts.topics ?? []) world.topics.set(topic.id, topic)
+  const log = recordingLog()
+  const bot = createBot({
+    services: world.services,
+    createClient: (token) => tg.client(token),
+    clock,
+    log,
+    random: seededRandom(),
+  })
+  await bot.tick()
+  expect(world.poller?.state).toBe('running')
+  tg.clear()
+  world.calls.length = 0
+  let nextId = 1
+  /** Delivers updates through getUpdates and waits for everything they caused. */
+  const deliver = async (...bodies: Record<string, unknown>[]) => {
+    tg.queueUpdates(...bodies.map((body) => update(nextId++, body)))
+    await bot.pollOnce()
+    await bot.idle()
+  }
+  return { clock, tg, world, log, bot, deliver }
+}
+
+const last = (calls: TgCall[]): TgCall => {
+  const call = calls[calls.length - 1]
+  if (!call) throw new Error('no such call')
+  return call
+}
+const dataFor = (call: TgCall, label: string): string => {
+  const button = buttonsOf(call.params).find((b) => b.text.includes(label))
+  if (!button?.callback_data)
+    throw new Error(`no button "${label}" in ${JSON.stringify(call.params)}`)
+  return button.callback_data
+}
+
+// --- /new ------------------------------------------------------------------------------
+
+describe('/new', () => {
+  test('project picker (ready only) → agent picker → session, topic, binding, welcome', async () => {
+    const s = await running()
+    s.world.agents.push({ name: 'planner', description: 'Plans' })
+    s.world.users.set(ALICE.id, userRow(ALICE.id, { defaultMode: 'qa', languageCode: 'en' }))
+
+    await s.deliver({ message: message(ALICE, { text: '/new Fix login' }) })
+    const picker = last(s.tg.of('sendMessage'))
+    const labels = buttonsOf(picker.params).map((b) => b.text)
+    expect(labels).toContain('Web')
+    expect(labels).toContain('Api')
+    expect(labels).not.toContain('Broken')
+    expect(picker.params.message_thread_id).toBeUndefined()
+
+    await s.deliver(callback(ALICE, dataFor(picker, 'Web'), { messageId: 1000 }))
+    const agentMenu = last(s.tg.of('editMessageText'))
+    expect(buttonsOf(agentMenu.params).map((b) => b.text)).toEqual([
+      'orchestrator',
+      'planner',
+      'Cancel',
+    ])
+    expect(s.world.callsOf('sessions.createSession')).toEqual([])
+
+    await s.deliver(callback(ALICE, dataFor(agentMenu, 'planner'), { messageId: 1000 }))
+    const created = s.world.callsOf('sessions.createSession')
+    expect(created.map((c) => c.args)).toEqual([
+      [PROJECT_ID, { title: 'Fix login', orchestrator: 'planner' }],
+    ])
+    const session = [...s.world.sessions.values()].find((x) => x.orchestrator === 'planner')
+    if (!session) throw new Error('no session made')
+
+    const topic = s.tg.of('createForumTopic')
+    expect(topic).toHaveLength(1)
+    expect(topic[0]?.params).toEqual({ chat_id: ALICE.id, name: 'Web · Fix login' })
+    const thread = 500 // the fake's first thread id
+    expect(s.world.callsOf('bindings.bindTopic').map((c) => c.args)).toEqual([
+      [ALICE.id, thread, session.id, 'qa'],
+    ])
+
+    const welcome = s.tg.of('sendMessage').find((c) => c.params.message_thread_id === thread)
+    if (!welcome) throw new Error('no welcome in the topic')
+    const open = buttonsOf(welcome.params).find((b) => b.web_app)
+    expect(open?.text).toBe('Open in app')
+    expect(open?.web_app?.url).toBe(`${BASE_URL}/projects/${PROJECT_ID}/sessions/${session.id}`)
+    expect(callbackDataOf(welcome.params).some((d) => d.startsWith('m:') && d.endsWith(':c'))).toBe(
+      true,
+    )
+
+    const done = last(s.tg.of('editMessageText'))
+    expect(String(done.params.text)).toContain(`https://t.me/${BOT_USERNAME}/${thread}`)
+    expect(s.tg.of('answerCallbackQuery')).toHaveLength(2)
+  })
+
+  test('the agent picker is skipped when there is only one agent', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/new' }) })
+    await s.deliver(
+      callback(ALICE, dataFor(last(s.tg.of('sendMessage')), 'Api'), { messageId: 1000 }),
+    )
+    expect(s.world.callsOf('sessions.createSession').map((c) => c.args)).toEqual([
+      [PROJECT2_ID, { orchestrator: 'orchestrator' }],
+    ])
+    expect(s.tg.of('createForumTopic')[0]?.params.name).toBe(`Api · ${t('en', 'session.untitled')}`)
+    expect(s.world.callsOf('bindings.bindTopic')[0]?.args[3]).toBe('code')
+  })
+
+  test('a topic name over 128 characters is cut to 128', async () => {
+    const s = await running()
+    s.world.projects.length = 0
+    s.world.projects.push(projectDto({ id: PROJECT_ID, name: 'P'.repeat(100) }))
+    await s.deliver({ message: message(ALICE, { text: `/new ${'Title '.repeat(40)}` }) })
+    await s.deliver(
+      callback(ALICE, callbackDataOf(last(s.tg.of('sendMessage')).params)[0] as string),
+    )
+    const name = String(s.tg.of('createForumTopic')[0]?.params.name)
+    expect(name.length).toBeLessThanOrEqual(128)
+    expect(name.startsWith(`${'P'.repeat(100)} · Title`)).toBe(true)
+  })
+
+  test('a second press of the same button after creation is harmless (one session)', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/new Once' }) })
+    const data = dataFor(last(s.tg.of('sendMessage')), 'Web')
+    await s.deliver(callback(ALICE, data))
+    await s.deliver(callback(ALICE, data))
+    expect(s.world.callsOf('sessions.createSession')).toHaveLength(1)
+    expect(s.tg.of('createForumTopic')).toHaveLength(1)
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.expired'))
+  })
+})
+
+describe('user-controlled text is never markup', () => {
+  test('project names and titles with < & > are escaped in every HTML message, raw in the topic name', async () => {
+    const s = await running()
+    s.world.projects.length = 0
+    s.world.projects.push(projectDto({ id: PROJECT_ID, name: 'A&B <i>x</i>' }))
+    await s.deliver({ message: message(ALICE, { text: '/new <b>hi</b> & </pre>' }) })
+    const picker = last(s.tg.of('sendMessage'))
+    expect(String(picker.params.text)).toContain('&lt;b&gt;hi&lt;/b&gt; &amp; &lt;/pre&gt;')
+    expect(buttonsOf(picker.params)[0]?.text).toBe('A&B <i>x</i>') // a label is plain text
+    await s.deliver(callback(ALICE, callbackDataOf(picker.params)[0] as string))
+    expect(s.tg.of('createForumTopic')[0]?.params.name).toBe('A&B <i>x</i> · <b>hi</b> & </pre>')
+    for (const call of [...s.tg.of('sendMessage'), ...s.tg.of('editMessageText')]) {
+      const text = String(call.params.text)
+      expect(text).not.toContain('<i>x</i>')
+      expect(text).not.toContain('<b>hi')
+      expect(text).not.toContain('</pre>')
+    }
+  })
+})
+
+// --- /sessions ---------------------------------------------------------------------------
+
+describe('/sessions', () => {
+  test('project → sessions → open here: a topic and a binding, with the last answer', async () => {
+    const s = await running()
+    s.world.lastFinal.set(SESSION_ID, {
+      promptSeq: 3,
+      promptMessageId: 'x',
+      outcome: 'completed',
+      detail: null,
+      finalText: 'It was the **cookie**.',
+    })
+    await s.deliver({ message: message(ALICE, { text: '/sessions' }) })
+    const picker = last(s.tg.of('sendMessage'))
+    expect(buttonsOf(picker.params).map((b) => b.text)).toContain('Broken') // every project, not just ready
+    await s.deliver(callback(ALICE, dataFor(picker, 'Web')))
+    const list = last(s.tg.of('editMessageText'))
+    await s.deliver(callback(ALICE, dataFor(list, 'Fix login')))
+
+    expect(s.tg.of('createForumTopic').map((c) => c.params.name)).toEqual(['Web · Fix login'])
+    expect(s.world.callsOf('bindings.bindTopic').map((c) => c.args)).toEqual([
+      [ALICE.id, 500, SESSION_ID, 'code'],
+    ])
+    const inTopic = s.tg.of('sendMessage').filter((c) => c.params.message_thread_id === 500)
+    expect(inTopic).toHaveLength(1)
+    expect(String(inTopic[0]?.params.text)).toContain('<b>cookie</b>')
+    expect(String(last(s.tg.of('editMessageText')).params.text)).toContain(
+      `https://t.me/${BOT_USERNAME}/500`,
+    )
+  })
+
+  test('a session already bound in this chat: the t.me link, and no second topic', async () => {
+    const bound = topicRow({ chatId: ALICE.id, messageThreadId: 777, sessionId: SESSION_ID })
+    const s = await running({ topics: [bound] })
+    await s.deliver({ message: message(ALICE, { text: '/sessions' }) })
+    await s.deliver(callback(ALICE, dataFor(last(s.tg.of('sendMessage')), 'Web')))
+    await s.deliver(callback(ALICE, dataFor(last(s.tg.of('editMessageText')), 'Fix login')))
+    expect(s.tg.of('createForumTopic')).toEqual([])
+    expect(s.world.callsOf('bindings.bindTopic')).toEqual([])
+    expect(String(last(s.tg.of('editMessageText')).params.text)).toContain(
+      `https://t.me/${BOT_USERNAME}/777`,
+    )
+  })
+})
+
+// --- forged and expired callbacks ------------------------------------------------------------
+
+describe('forged and expired callbacks', () => {
+  const nothingDone = (s: Awaited<ReturnType<typeof running>>) => {
+    for (const fn of [
+      'sessions.createSession',
+      'bindings.bindTopic',
+      'bindings.setTopicMode',
+      'sessions.listSessions',
+      'sessions.sendMessage',
+    ]) {
+      expect(s.world.callsOf(fn)).toEqual([])
+    }
+    expect(s.tg.of('createForumTopic')).toEqual([])
+  }
+
+  test('an unknown flow token gets an "expired" toast and nothing else happens', async () => {
+    const s = await running()
+    await s.deliver(callback(ALICE, 'np:zzzzzzzz:0'))
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([
+      t('en', 'toast.expired'),
+    ])
+    nothingDone(s)
+  })
+
+  test('garbage callback data is answered (no spinner left) and does nothing', async () => {
+    const s = await running()
+    await s.deliver(callback(ALICE, 'np:../../etc:0'))
+    await s.deliver(callback(ALICE, 'm:not-a-uuid:q'))
+    expect(s.tg.of('answerCallbackQuery')).toHaveLength(2)
+    expect(s.world.callsOf('bindings.findTopicById')).toEqual([])
+    nothingDone(s)
+  })
+
+  test('a menu expires after 30 minutes', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/new' }) })
+    const data = dataFor(last(s.tg.of('sendMessage')), 'Web')
+    await s.clock.advance(31 * 60_000)
+    await s.deliver(callback(ALICE, data))
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.expired'))
+    nothingDone(s)
+  })
+
+  test("another allowlisted user cannot press Alice's menu", async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/new' }) })
+    const data = dataFor(last(s.tg.of('sendMessage')), 'Web')
+    await s.deliver(callback(BORIS, data))
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('ru', 'toast.expired'))
+    nothingDone(s)
+  })
+
+  test('an index the menu never offered is refused', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/new' }) })
+    const data = dataFor(last(s.tg.of('sendMessage')), 'Web').replace(/:\d+$/, ':7')
+    await s.deliver(callback(ALICE, data))
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.failed'))
+    nothingDone(s)
+  })
+
+  test("a mode button naming another chat's topic is refused", async () => {
+    const theirs = topicRow({ chatId: BORIS.id, messageThreadId: 5 })
+    const s = await running({ topics: [theirs] })
+    await s.deliver(callback(ALICE, `m:${theirs.id}:q`))
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.failed'))
+    expect(s.world.topics.get(theirs.id)?.mode).toBe('code')
+    nothingDone(s)
+  })
+})
+
+// --- topics ---------------------------------------------------------------------------------
+
+describe('in a topic', () => {
+  const THREAD = 42
+  const boundTopic = (p: Partial<ReturnType<typeof topicRow>> = {}) =>
+    topicRow({ chatId: ALICE.id, messageThreadId: THREAD, sessionId: SESSION_ID, ...p })
+
+  test('text goes to sendMessage(sessionId, text, topic.mode)', async () => {
+    const topic = boundTopic({ mode: 'qa' })
+    const s = await running({ topics: [topic] })
+    await s.deliver({ message: message(ALICE, { text: 'why is login slow?', thread: THREAD }) })
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, 'why is login slow?', 'qa'],
+    ])
+    expect(s.tg.of('sendMessage')).toEqual([])
+  })
+
+  test('the first prompt of an untitled session names it (one line, ≤ 60)', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    s.world.sessions.set(
+      SESSION_ID,
+      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, title: null }),
+    )
+    const text = `Please look at\nthe login page, ${'it is slow '.repeat(20)}`
+    await s.deliver({ message: message(ALICE, { text, thread: THREAD }) })
+    const updates = s.world.callsOf('sessions.updateSession')
+    expect(updates).toHaveLength(1)
+    const title = String((updates[0]?.args[1] as { title?: string } | undefined)?.title)
+    expect(title.length).toBeLessThanOrEqual(60)
+    expect(title).not.toContain('\n')
+    expect(title.startsWith('Please look at the login page')).toBe(true)
+    // A titled session keeps its name.
+    await s.deliver({ message: message(ALICE, { text: 'and another thing', thread: THREAD }) })
+    expect(s.world.callsOf('sessions.updateSession')).toHaveLength(1)
+  })
+
+  test('an unbound topic gets a hint and nothing is sent to any session', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: 'hello?', thread: 999 }) })
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    const reply = last(s.tg.of('sendMessage'))
+    expect(reply.params.message_thread_id).toBe(999)
+    expect(reply.params.text).toBe(t('en', 'topic.unbound'))
+  })
+
+  test('/code, /qa and the m: button set the mode', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    await s.deliver({ message: message(ALICE, { text: '/qa', thread: THREAD }) })
+    expect(s.world.topics.get(topic.id)?.mode).toBe('qa')
+    await s.deliver({ message: message(ALICE, { text: '/code', thread: THREAD }) })
+    expect(s.world.topics.get(topic.id)?.mode).toBe('code')
+    await s.deliver(callback(ALICE, `m:${topic.id}:q`, { thread: THREAD }))
+    expect(s.world.topics.get(topic.id)?.mode).toBe('qa')
+    expect(s.world.callsOf('bindings.setTopicMode').map((c) => c.args[1])).toEqual([
+      'qa',
+      'code',
+      'qa',
+    ])
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.modeQa'))
+    expect(s.tg.of('editMessageReplyMarkup')).toHaveLength(1)
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+  })
+
+  test('/stop interrupts the session; when nothing runs it says so', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    s.world.sessions.set(
+      SESSION_ID,
+      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }),
+    )
+    await s.deliver({ message: message(ALICE, { text: '/stop', thread: THREAD }) })
+    expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION_ID]])
+    expect(last(s.tg.of('sendMessage')).params.text).toBe(t('en', 'stop.requested'))
+    s.world.sessions.set(
+      SESSION_ID,
+      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'idle' }),
+    )
+    await s.deliver({ message: message(ALICE, { text: '/stop', thread: THREAD }) })
+    expect(last(s.tg.of('sendMessage')).params.text).toBe(t('en', 'stop.idle'))
+  })
+
+  test('an unknown /foo is passed to the agent as a prompt', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    await s.deliver({ message: message(ALICE, { text: '/review src/app.ts', thread: THREAD }) })
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, '/review src/app.ts', 'code'],
+    ])
+  })
+
+  test('a document over 20 MB: localized error, no download, no upload, no prompt', async () => {
+    const s = await running({ topics: [boundTopic({ chatId: BORIS.id })] })
+    const document = { file_id: 'big', file_name: 'dump.sql', file_size: 20 * 1024 * 1024 + 1 }
+    await s.deliver({ message: message(BORIS, { thread: THREAD, document }) })
+    expect(s.tg.of('getFile')).toEqual([])
+    expect(s.tg.of('downloadFile')).toEqual([])
+    expect(s.world.uploads).toEqual([])
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    expect(last(s.tg.of('sendMessage')).params.text).toBe(t('ru', 'file.tooBig'))
+  })
+
+  test('a document whose size only getFile reveals as over 20 MB is not downloaded', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    s.tg.handle('getFile', () => ({ file_path: 'documents/big.bin', file_size: 25 * 1024 * 1024 }))
+    await s.deliver({ message: message(ALICE, { thread: THREAD, document: { file_id: 'big' } }) })
+    expect(s.tg.of('downloadFile')).toEqual([])
+    expect(s.world.uploads).toEqual([])
+    expect(last(s.tg.of('sendMessage')).params.text).toBe(t('en', 'file.tooBig'))
+  })
+
+  test('a photo is uploaded, then the caption is the prompt', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    s.tg.files.set('ph_big', new Uint8Array(3000))
+    const photo = [
+      { file_id: 'ph_small', width: 90, height: 90, file_size: 100 },
+      { file_id: 'ph_big', width: 1280, height: 960, file_size: 3000 },
+    ]
+    await s.deliver({
+      message: message(ALICE, { thread: THREAD, photo, caption: 'what is this error?' }),
+    })
+    expect(s.tg.of('getFile').map((c) => c.params.file_id)).toEqual(['ph_big'])
+    expect(s.world.uploads).toHaveLength(1)
+    expect(s.world.uploads[0]).toMatchObject({
+      sessionId: SESSION_ID,
+      bytes: 3000,
+      mime: 'image/jpeg',
+    })
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, 'what is this error?', 'code'],
+    ])
+    const upload = s.world.calls.findIndex((c) => c.fn === 'attachments.uploadFile')
+    const prompt = s.world.calls.findIndex((c) => c.fn === 'sessions.sendMessage')
+    expect(upload).toBeLessThan(prompt)
+  })
+
+  test('a document without a caption gets the localized default prompt', async () => {
+    const s = await running({ topics: [boundTopic({ chatId: BORIS.id })] })
+    s.tg.files.set('doc1', new TextEncoder().encode('hello'))
+    await s.deliver({
+      message: message(BORIS, {
+        thread: THREAD,
+        document: { file_id: 'doc1', file_name: 'notes.txt', mime_type: 'text/plain' },
+      }),
+    })
+    expect(s.world.uploads.map((u) => u.name)).toEqual(['notes.txt'])
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, t('ru', 'file.see'), 'code'],
+    ])
+  })
+
+  test('an album (one media_group_id) is one prompt, after every file is attached', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    for (const id of ['a1', 'a2', 'a3']) s.tg.files.set(id, new Uint8Array(10))
+    const item = (id: string, caption?: string) => ({
+      message: message(ALICE, {
+        thread: THREAD,
+        media_group_id: 'album-1',
+        photo: [{ file_id: id, width: 10, height: 10 }],
+        ...(caption && { caption }),
+      }),
+    })
+    await s.deliver(item('a1', 'compare these'), item('a2'), item('a3'))
+    expect(s.world.uploads).toHaveLength(3)
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    await s.clock.advance(2_000)
+    await s.bot.idle()
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, 'compare these', 'code'],
+    ])
+  })
+
+  test('a refused prompt is reported back with the reason, escaped', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    const { conflict } = await import('../src/lib/errors')
+    s.world.failNext(
+      'sessions.sendMessage',
+      conflict('Project is "<cloning>"; it has to finish setup first'),
+    )
+    await s.deliver({ message: message(ALICE, { text: 'go', thread: THREAD }) })
+    const reply = last(s.tg.of('sendMessage'))
+    expect(reply.params.message_thread_id).toBe(THREAD)
+    expect(reply.params.text).toBe(
+      'Could not send your message: Project is "&lt;cloning&gt;"; it has to finish setup first',
+    )
+  })
+
+  test('a reconfigure while an album is still arriving sends its prompt rather than losing it', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    s.tg.files.set('p1', new Uint8Array(4))
+    await s.deliver({
+      message: message(ALICE, {
+        thread: THREAD,
+        media_group_id: 'g',
+        photo: [{ file_id: 'p1', width: 1, height: 1 }],
+        caption: 'look',
+      }),
+    })
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    s.world.patchSettings({ updatedAt: new Date(Date.now()).toISOString() })
+    await s.bot.tick()
+    await s.bot.idle()
+    await s.clock.advance(5_000)
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, 'look', 'code'],
+    ])
+  })
+
+  test("a Stop carrying another chat's draft_id interrupts nothing", async () => {
+    const s = await running({
+      topics: [topicRow({ chatId: BORIS.id, messageThreadId: 8, sessionId: SESSION_ID })],
+    })
+    s.world.sessions.set(
+      SESSION_ID,
+      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }),
+    )
+    s.world.emit(SESSION_ID, statusEvent(SESSION_ID, 'running'))
+    await s.bot.idle()
+    const borisDraft = s.tg.of('sendMessageDraft')[0]?.params.draft_id
+    expect(typeof borisDraft).toBe('number')
+    await s.deliver({
+      stopped_message_generation: { chat: { id: ALICE.id }, draft_id: borisDraft },
+    })
+    expect(s.world.callsOf('sessions.interruptSession')).toEqual([])
+  })
+
+  test('stopped_message_generation with a thread interrupts that topic’s session', async () => {
+    const s = await running({ topics: [boundTopic()] })
+    s.world.sessions.set(
+      SESSION_ID,
+      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }),
+    )
+    await s.deliver({
+      stopped_message_generation: {
+        chat: { id: ALICE.id },
+        message_thread_id: THREAD,
+        draft_id: 12345,
+      },
+    })
+    expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION_ID]])
+  })
+
+  test('stopped_message_generation without message_thread_id finds the session by draft_id', async () => {
+    const s = await running({
+      topics: [
+        boundTopic(),
+        topicRow({ chatId: ALICE.id, messageThreadId: 43, sessionId: SESSION2_ID }),
+      ],
+    })
+    s.world.sessions.set(
+      SESSION_ID,
+      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }),
+    )
+    s.world.sessions.set(
+      SESSION2_ID,
+      sessionDto({ id: SESSION2_ID, projectId: PROJECT_ID, status: 'running' }),
+    )
+    expect(s.world.emit(SESSION_ID, statusEvent(SESSION_ID, 'running'))).toBe(true)
+    await s.bot.idle()
+    await s.clock.advance(2_000)
+    expect(s.world.emit(SESSION2_ID, statusEvent(SESSION2_ID, 'running'))).toBe(true)
+    await s.bot.idle()
+    const drafts = s.tg.of('sendMessageDraft')
+    const second = drafts.find((d) => d.params.message_thread_id === 43)
+    expect(second).toBeDefined()
+    await s.deliver({
+      stopped_message_generation: { chat: { id: ALICE.id }, draft_id: second?.params.draft_id },
+    })
+    expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION2_ID]])
+  })
+})

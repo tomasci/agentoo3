@@ -186,6 +186,7 @@
     "storage": "Storage",
     "ports": "Ports",
     "usage": "Usage",
+    "telegram": "Telegram",
     "project": "Project",
     "sessions": "Sessions",
     "docker": "Docker",
@@ -1661,5 +1662,113 @@
     "truncated": "Showing the most recent only",
     "allSessions": "All sessions",
     "allSuggestions": "All suggestions"
+  },
+  "telegram": {
+    "heading": "Telegram",
+    "lead": "Run your agents from Telegram. All of the bot's configuration is on this page.",
+    "loadFailed": "Couldn't load the Telegram settings",
+    "refreshFailed": "Couldn't refresh the bot's status. What's shown may be out of date.",
+    "saveFailed": "Couldn't save",
+    "errors": {
+      "invalidToken": "Telegram doesn't recognise this token. Copy it again from @BotFather and make sure none of it is missing.",
+      "telegramUnreachable": "Couldn't reach Telegram to check the token, so nothing was saved. Try again in a moment.",
+      "tokenRequired": "Add a bot token before turning the bot on.",
+      "invalidPublicUrl": "The app address must be a full https:// address, for example https://agentoo.example.org."
+    },
+    "status": {
+      "heading": "Status",
+      "lead": "Whether the bot is switched on, and whether it is actually running.",
+      "enabled": "Enabled",
+      "enabledHint": "While this is on, the bot answers the people on the allowed list.",
+      "needsToken": "Add a bot token below to turn the bot on.",
+      "off": "Off",
+      "connected": "Connected",
+      "idle": "Idle",
+      "notRunning": "Bot process isn't running",
+      "notRunningHint": "The bot runs as its own service, {{service}}. Check that it is started on the server.",
+      "conflict": "Another process is polling this bot token",
+      "error": "Error",
+      "openBot": "Open @{{username}} in Telegram"
+    },
+    "token": {
+      "heading": "Bot token",
+      "lead": "The token is how this server signs in as your bot. It is stored on the server and never shown again.",
+      "connectedAs": "Connected as @{{username}}",
+      "connected": "A bot token is saved.",
+      "replace": "Replace token",
+      "remove": "Remove token",
+      "label": "Bot token",
+      "newLabel": "New bot token",
+      "hint": "Paste the token exactly as BotFather gave it to you. It is checked with Telegram before it is saved.",
+      "save": "Save token",
+      "saved": "Bot token saved",
+      "removed": "Bot token removed",
+      "removeTitle": "Remove the bot token?",
+      "removeConfirm": "The bot will be turned off and stop answering. Your allowed users and the app address are kept, and you can add a token again at any time.",
+      "steps": {
+        "open": "Open <botfather>@BotFather</botfather> in Telegram.",
+        "newbot": "Send /newbot.",
+        "follow": "Follow the prompts to choose a name and a username for your bot.",
+        "paste": "Copy the token BotFather replies with and paste it below."
+      }
+    },
+    "appLink": {
+      "heading": "App link",
+      "lead": "The address Telegram opens this web app at.",
+      "points": {
+        "where": "The bot's menu button and its “Open in app” buttons open this address inside Telegram.",
+        "https": "It must start with https:// — Telegram won't open anything else.",
+        "reach": "It only loads on devices that can reach this server, for example with Tailscale turned on."
+      },
+      "label": "App address",
+      "unsavedSuggestion": "Not saved yet. This is the address you are using right now. Save it to use it from Telegram.",
+      "unsaved": "You have unsaved changes.",
+      "current": "Saved. The bot opens this address.",
+      "saved": "App address saved"
+    },
+    "users": {
+      "heading": "Allowed users",
+      "lead": "The bot ignores everyone who isn't on this list.",
+      "modeHint": "The mode is what a new topic starts in. Code: the agent works on the task and can change files. Q&A: the agent only answers and won't change anything. /code and /qa switch it for one topic.",
+      "loadFailed": "Couldn't load the allowed users",
+      "empty": "Nobody is allowed yet. Add your own Telegram ID below.",
+      "label": "Label for user {{id}}",
+      "labelPlaceholder": "Add a label",
+      "defaultMode": "Default mode for user {{id}}",
+      "mode": {
+        "code": "Code",
+        "qa": "Q&A"
+      },
+      "unreachable": "Unreachable",
+      "unreachableHint": "This user blocked the bot or never pressed Start",
+      "remove": "Remove",
+      "removeTitle": "Remove this user?",
+      "removeConfirm": "{{name}} will no longer be able to use the bot. The bot forgets their topics, but the sessions behind them are kept.",
+      "removed": "User removed",
+      "removeFailed": "Couldn't remove the user",
+      "updateFailed": "Couldn't update the user",
+      "addHeading": "Add a user",
+      "idLabel": "Telegram user ID",
+      "idHint": "Don't know your ID? Open <bot>@userinfobot</bot> in Telegram, press Start, and it replies with your numeric ID.",
+      "newLabel": "Label (optional)",
+      "newLabelHint": "A note for yourself, such as a name, so you can tell people apart.",
+      "add": "Add user",
+      "addFailed": "Couldn't add the user",
+      "addedReminder": "{{id}} was added. They need to open the bot and press Start once before it can message them — a Telegram bot can't start a chat on its own.",
+      "errors": {
+        "idRequired": "Enter a Telegram user ID.",
+        "idInvalid": "Enter a whole number greater than zero, digits only.",
+        "alreadyExists": "Already in the list"
+      }
+    },
+    "howTo": {
+      "heading": "How to use it",
+      "lead": "Once the bot is connected and you are on the allowed list, open it in Telegram.",
+      "new": "<cmd>/new</cmd> in the bot's main chat creates a session: pick a project, then an agent if there is more than one. Add a title after the command to name it. Each session gets its own topic.",
+      "sessions": "<cmd>/sessions</cmd> opens an existing session in a topic: pick a project, then one of its ten most recent sessions.",
+      "topic": "Messages, photos and files you send in a topic go to that session (files up to 20 MB). A /command the bot doesn't recognise goes to the agent as your message.",
+      "stop": "The “Thinking…” preview shows the agent's latest steps. Its Stop button, or /stop in the topic, interrupts the turn. The answer arrives as soon as the turn ends, even if you have already sent another message.",
+      "mode": "<cmd>/code</cmd> and <cmd>/qa</cmd> switch the topic's mode between working on the task and only answering. The mode button under a message does the same."
+    }
   }
 }

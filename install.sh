@@ -39,7 +39,7 @@ STEPS=(
   "tailscale:64-install-tailscale.sh:Tailscale VPN"
   "docker:65-install-docker.sh:Docker Engine + Compose v2, published ports kept off the public internet"
   "nginx:66-install-nginx.sh:nginx reverse proxy on the tailnet"
-  "backend:68-setup-backend.sh:Backend API + worker (Hono, Agent SDK)"
+  "backend:68-setup-backend.sh:Backend API + worker + Telegram bot (Hono, Agent SDK)"
   "frontend:70-setup-frontend.sh:Generate the API client, build, run as a service"
   "ufw:80-configure-ufw.sh:Firewall rules (runs last)"
   "https:85-configure-https.sh:Optional HTTPS on your own domain (Let's Encrypt via Cloudflare DNS)"

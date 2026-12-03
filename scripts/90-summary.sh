@@ -98,6 +98,7 @@ svc_report tailscale tailscaled
 svc_report frontend "${APP_NAME}-frontend"
 svc_report api      "${APP_NAME}-api"
 svc_report worker   "${APP_NAME}-worker"
+svc_report telegram "${APP_NAME}-telegram"
 printf '\n' >&2
 
 # --- docker (optional; outside report/svc_report on purpose) -------------------

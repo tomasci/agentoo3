@@ -19,6 +19,7 @@ import { sessionsRouter } from '@/features/sessions/routes'
 import { sourcesRouter } from '@/features/sources/routes'
 import { sshKeysRouter } from '@/features/ssh-keys/routes'
 import { systemRouter } from '@/features/system/routes'
+import { telegramRouter } from '@/features/telegram/routes'
 import { whatsNewRouter } from '@/features/whats-new/routes'
 import { AppError, errorBody } from '@/lib/errors'
 import { logger } from '@/lib/logger'
@@ -68,6 +69,7 @@ export function createApp() {
   app.route('/api', systemRouter)
   app.route('/api', whatsNewRouter)
   app.route('/api', notificationsRouter)
+  app.route('/api', telegramRouter)
 
   app.doc('/api/openapi.json', {
     openapi: '3.1.0',

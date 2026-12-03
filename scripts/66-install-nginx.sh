@@ -214,13 +214,25 @@ LOCS
 
 # Everything shared between the :80 default server and the :443 TLS server:
 # body-size/tokens, security headers, access/error logs, then the locations.
+#
+# Framing is allowed by CSP frame-ancestors, not X-Frame-Options. Telegram Web
+# runs a Mini App in an iframe on web.telegram.org, which SAMEORIGIN blocked, so
+# agentoo could not open there. The native Telegram apps use a webview, not an
+# iframe, and were never affected. frame-ancestors still keeps
+# every other site from framing agentoo; 'self' keeps same-origin framing (what
+# SAMEORIGIN allowed) working. X-Frame-Options is dropped rather than kept next
+# to it: it can only say SAMEORIGIN or DENY, so wherever a browser still applied
+# it, web.telegram.org would stay blocked.
+#
+# This comment sits outside the heredoc on purpose: inside it, it would be
+# rendered into every site file.
 render_site_body() {
   cat <<BODY
     client_max_body_size ${NGINX_CLIENT_MAX_BODY_SIZE};
     server_tokens off;
 
     add_header X-Content-Type-Options nosniff always;
-    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Content-Security-Policy "frame-ancestors 'self' https://web.telegram.org" always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
 
     access_log /var/log/nginx/${NGINX_SITE_NAME}.access.log;

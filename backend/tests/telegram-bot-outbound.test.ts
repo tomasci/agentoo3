@@ -1,0 +1,580 @@
+// Session -> Telegram (outbound.ts, deliver.ts, sender.ts) and the allowlist
+// watcher, driven through createOutbound.handleEvent / createAllowlistWatcher
+// with a fake Bot API, in-memory services and a virtual clock.
+
+import { describe, expect, test } from 'bun:test'
+import './setup-env'
+import { createAllowlistWatcher } from '../src/features/telegram/allowlist'
+import { t } from '../src/features/telegram/i18n'
+import { createOutbound } from '../src/features/telegram/outbound'
+import { createBot } from '../src/features/telegram/poller'
+import {
+  ALICE,
+  BASE_URL,
+  BORIS,
+  buttonsOf,
+  callbackDataOf,
+  createContext,
+  createFakeClock,
+  createFakeTelegram,
+  createWorld,
+  ended,
+  PROJECT_ID,
+  projectDto,
+  recordingLog,
+  SESSION_ID,
+  SESSION2_ID,
+  seededRandom,
+  sessionDto,
+  statusEvent,
+  T0,
+  type TgCall,
+  toolUseEvent,
+  topicRow,
+  turnEvent,
+  userRow,
+} from './telegram-bot-harness'
+
+const A_THREAD = 42
+const B_THREAD = 7
+
+function setup(p: { random?: () => number; twoChats?: boolean } = {}) {
+  const clock = createFakeClock()
+  const tg = createFakeTelegram(clock)
+  const world = createWorld()
+  world.users.set(ALICE.id, userRow(ALICE.id, { languageCode: 'en' }))
+  world.users.set(BORIS.id, userRow(BORIS.id, { languageCode: 'ru' }))
+  world.projects.push(projectDto({ id: PROJECT_ID, name: 'Web' }))
+  world.sessions.set(
+    SESSION_ID,
+    sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, title: 'Fix login', status: 'running' }),
+  )
+  const a = topicRow({ chatId: ALICE.id, messageThreadId: A_THREAD, lastRelayedSeq: 4 })
+  world.topics.set(a.id, a)
+  const b = topicRow({ chatId: BORIS.id, messageThreadId: B_THREAD, lastRelayedSeq: 4 })
+  if (p.twoChats) world.topics.set(b.id, b)
+  const ctx = createContext(world, tg, clock, p.random ? { random: p.random } : {})
+  const outbound = createOutbound(ctx)
+  const settle = async () => {
+    await outbound.idle()
+    await ctx.sender.idle()
+  }
+  const event = async (e: Parameters<typeof outbound.handleEvent>[1]) => {
+    await outbound.handleEvent(e.sessionId, e)
+    await settle()
+  }
+  return { clock, tg, world, ctx, outbound, a, b, event, settle }
+}
+
+const inThread = (calls: TgCall[], thread: number) =>
+  calls.filter((c) => c.params.message_thread_id === thread)
+
+// --- drafts --------------------------------------------------------------------------------
+
+describe('drafts', () => {
+  for (const status of ['running', 'queued']) {
+    test(`status ${status}: typing + an empty stoppable draft in every bound topic`, async () => {
+      const s = setup({ twoChats: true })
+      await s.event(statusEvent(SESSION_ID, status))
+      for (const [chat, thread] of [
+        [ALICE.id, A_THREAD],
+        [BORIS.id, B_THREAD],
+      ] as const) {
+        const typing = s.tg.of('sendChatAction').filter((c) => c.params.chat_id === chat)
+        expect(typing.map((c) => c.params)).toEqual([
+          { chat_id: chat, message_thread_id: thread, action: 'typing' },
+        ])
+        const drafts = s.tg.of('sendMessageDraft').filter((c) => c.params.chat_id === chat)
+        expect(drafts).toHaveLength(1)
+        const draft = drafts[0]?.params ?? {}
+        expect(draft.message_thread_id).toBe(thread)
+        expect(draft.text).toBe('')
+        expect(draft.can_stop).toBe(true)
+        expect(typeof draft.draft_id).toBe('number')
+        expect(draft.draft_id).not.toBe(0)
+      }
+    })
+  }
+
+  test('draft_id is never 0, even when random() returns 0', async () => {
+    const s = setup({ random: () => 0 })
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    expect(s.tg.of('sendMessageDraft')[0]?.params.draft_id).not.toBe(0)
+  })
+
+  test('a second running/queued status does not open a second draft', async () => {
+    const s = setup()
+    await s.event(statusEvent(SESSION_ID, 'queued'))
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    expect(s.tg.of('sendMessageDraft')).toHaveLength(1)
+  })
+
+  test('tool calls update the draft with step lines, at most one per 1.5 s per chat', async () => {
+    const s = setup()
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    const draftId = s.tg.of('sendMessageDraft')[0]?.params.draft_id
+    for (let i = 0; i < 40; i += 1) {
+      await s.event(toolUseEvent(SESSION_ID, 10 + i, 'Bash', { command: `step ${i}` }))
+      await s.clock.advance(250)
+    }
+    await s.clock.advance(3_000)
+    await s.settle()
+    const drafts = s.tg.of('sendMessageDraft')
+    expect(drafts.every((d) => d.params.draft_id === draftId)).toBe(true)
+    for (let i = 1; i < drafts.length; i += 1) {
+      expect((drafts[i] as TgCall).at - (drafts[i - 1] as TgCall).at).toBeGreaterThanOrEqual(1_500)
+    }
+    // 10 s of activity: about 10_000 / 1_500 drafts, never one per event.
+    expect(drafts.length).toBeLessThanOrEqual(9)
+    const latest = drafts[drafts.length - 1]?.params
+    expect(latest?.parse_mode).toBe('HTML')
+    expect(String(latest?.text)).toContain('⚡ Bash step 39')
+    expect(latest?.can_stop).toBe(true)
+  }, 30_000)
+
+  test('two sessions in one chat share the 1.5 s draft throttle', async () => {
+    const s = setup()
+    s.world.sessions.set(
+      SESSION2_ID,
+      sessionDto({ id: SESSION2_ID, projectId: PROJECT_ID, status: 'running' }),
+    )
+    const other = topicRow({ chatId: ALICE.id, messageThreadId: 43, sessionId: SESSION2_ID })
+    s.world.topics.set(other.id, other)
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(statusEvent(SESSION2_ID, 'running'))
+    const initial = s.tg.of('sendMessageDraft').length
+    for (let i = 0; i < 40; i += 1) {
+      const session = i % 2 === 0 ? SESSION_ID : SESSION2_ID
+      await s.event(toolUseEvent(session, 10 + i, 'Grep', { pattern: `p${i}` }))
+      await s.clock.advance(200)
+    }
+    await s.clock.advance(3_000)
+    await s.settle()
+    const updates = s.tg.of('sendMessageDraft').slice(initial)
+    expect(updates.length).toBeGreaterThan(0)
+    const times = [s.tg.of('sendMessageDraft')[initial - 1] as TgCall, ...updates].map((c) => c.at)
+    for (let i = 1; i < times.length; i += 1) {
+      expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(1_500)
+    }
+  }, 30_000)
+
+  test('keepalive: a quiet running draft is re-sent within ~20 s', async () => {
+    const s = setup()
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.clock.advance(19_000)
+    await s.outbound.tick()
+    await s.settle()
+    expect(s.tg.of('sendMessageDraft')).toHaveLength(1)
+    await s.clock.advance(1_000)
+    await s.outbound.tick()
+    await s.settle()
+    const drafts = s.tg.of('sendMessageDraft')
+    expect(drafts).toHaveLength(2)
+    expect(drafts[1]?.params.draft_id).toBe(drafts[0]?.params.draft_id)
+  })
+})
+
+// --- finals --------------------------------------------------------------------------------
+
+describe('turn finals', () => {
+  test('completed: final as HTML with Open in app + mode keyboard; cursor advanced after the send', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: '**Fixed** it: `a < b`' })])
+    let cursorAtSend: number | undefined
+    s.tg.handle('sendMessage', () => {
+      cursorAtSend = s.world.topics.get(s.a.id)?.lastRelayedSeq
+      return { message_id: 1 }
+    })
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+    const sent = s.tg.of('sendMessage')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.params.parse_mode).toBe('HTML')
+    expect(sent[0]?.params.message_thread_id).toBe(A_THREAD)
+    expect(sent[0]?.params.text).toBe('<b>Fixed</b> it: <code>a &lt; b</code>')
+    const buttons = buttonsOf(sent[0]?.params ?? {})
+    expect(buttons.find((b) => b.web_app)?.web_app?.url).toBe(
+      `${BASE_URL}/projects/${PROJECT_ID}/sessions/${SESSION_ID}`,
+    )
+    expect(callbackDataOf(sent[0]?.params ?? {})).toEqual([`m:${s.a.id}:q`])
+    expect(cursorAtSend).toBe(4)
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+    // No draft after the answer.
+    const lastCall = s.tg.calls[s.tg.calls.length - 1]
+    expect(lastCall?.method).toBe('sendMessage')
+  })
+
+  test('a failed send does not advance the cursor, and a later tick retries it', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'the answer' })])
+    s.tg.fail('sendMessage', { code: 500, description: 'Internal Server Error' })
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(4)
+    expect(s.world.callsOf('bindings.advanceCursor')).toEqual([])
+    await s.clock.advance(5_000)
+    await s.outbound.tick()
+    await s.settle()
+    expect(s.tg.of('sendMessage').map((c) => c.params.text)).toEqual(['the answer', 'the answer'])
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+    await s.outbound.tick()
+    await s.settle()
+    expect(s.tg.of('sendMessage')).toHaveLength(2)
+  })
+
+  test('continuing: nothing relayed, the same draft carries on', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { outcome: 'continuing', finalText: 'half way' })])
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(turnEvent(SESSION_ID, 5, 'continuing'))
+    await s.clock.advance(2_000)
+    await s.event(toolUseEvent(SESSION_ID, 20, 'Read', { file_path: 'a.ts' }))
+    await s.clock.advance(2_000)
+    await s.settle()
+    expect(s.tg.of('sendMessage')).toEqual([])
+    const ids = new Set(s.tg.of('sendMessageDraft').map((d) => d.params.draft_id))
+    expect(ids.size).toBe(1)
+    expect(s.tg.of('sendMessageDraft').length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('drained: that answer is relayed at once, then one fresh draft for the next turn', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { outcome: 'drained', finalText: 'first answer' })])
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    const first = s.tg.of('sendMessageDraft')[0]?.params.draft_id
+    await s.event(turnEvent(SESSION_ID, 5, 'drained'))
+    await s.event(statusEvent(SESSION_ID, 'queued'))
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    const methods = s.tg.calls.map((c) => c.method)
+    const answerAt = methods.indexOf('sendMessage')
+    expect(s.tg.of('sendMessage').map((c) => c.params.text)).toEqual(['first answer'])
+    const draftsAfter = s.tg.calls.slice(answerAt).filter((c) => c.method === 'sendMessageDraft')
+    expect(draftsAfter).toHaveLength(1)
+    expect(draftsAfter[0]?.params.draft_id).not.toBe(first)
+    expect(draftsAfter[0]?.params.text).toBe('')
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+  })
+
+  test('drained arriving after the next turn already said running: still one fresh draft', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { outcome: 'drained', finalText: 'first answer' })])
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(turnEvent(SESSION_ID, 5, 'drained'))
+    const answerAt = s.tg.calls.findIndex((c) => c.method === 'sendMessage')
+    expect(answerAt).toBeGreaterThan(0)
+    expect(s.tg.calls.slice(answerAt).filter((c) => c.method === 'sendMessageDraft')).toHaveLength(
+      1,
+    )
+  })
+
+  test('non-completed outcomes lead with a localized outcome line', async () => {
+    const s = setup({ twoChats: true })
+    s.world.turns.set(SESSION_ID, [
+      ended(5, { outcome: 'failed', detail: 'API said no', finalText: 'partial work' }),
+    ])
+    await s.event(turnEvent(SESSION_ID, 5, 'failed'))
+    const toAlice = inThread(s.tg.of('sendMessage'), A_THREAD)
+    const toBoris = inThread(s.tg.of('sendMessage'), B_THREAD)
+    expect(toAlice.map((c) => c.params.text)).toEqual([
+      `${t('en', 'outcome.failed')}: API said no\n\npartial work`,
+    ])
+    expect(toBoris.map((c) => c.params.text)).toEqual([
+      `${t('ru', 'outcome.failed')}: API said no\n\npartial work`,
+    ])
+  })
+
+  test('outcomes with no text: the outcome line alone; a completed turn with no text says "done, no text"', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [
+      ended(5, { outcome: 'stopped_turn_limit', finalText: null }),
+      ended(6, { outcome: 'interrupted', finalText: null }),
+      ended(7, { outcome: 'completed', finalText: '   ' }),
+    ])
+    await s.event(turnEvent(SESSION_ID, 7, 'completed'))
+    expect(s.tg.of('sendMessage').map((c) => c.params.text)).toEqual([
+      t('en', 'outcome.limit'),
+      t('en', 'outcome.interrupted'),
+      t('en', 'final.noText'),
+    ])
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(7)
+  })
+})
+
+// --- renames ---------------------------------------------------------------------------------
+
+describe('session renamed', () => {
+  test('editForumTopic with "<project> · <title>" in every chat', async () => {
+    const s = setup({ twoChats: true })
+    await s.event({ kind: 'session', sessionId: SESSION_ID, title: 'Speed up login' })
+    expect(s.tg.of('editForumTopic').map((c) => c.params)).toEqual([
+      { chat_id: ALICE.id, message_thread_id: A_THREAD, name: 'Web · Speed up login' },
+      { chat_id: BORIS.id, message_thread_id: B_THREAD, name: 'Web · Speed up login' },
+    ])
+  })
+
+  test('"message is not modified" is ignored: no binding change, no warning', async () => {
+    const s = setup()
+    s.tg.fail('editForumTopic', { code: 400, description: 'Bad Request: message is not modified' })
+    await s.event({ kind: 'session', sessionId: SESSION_ID, title: 'Fix login' })
+    expect(s.world.callsOf('bindings.dropBinding')).toEqual([])
+    expect(s.world.callsOf('bindings.markUnreachable')).toEqual([])
+    expect(s.ctx.log.lines.filter((l) => l.level === 'warn' || l.level === 'error')).toEqual([])
+  })
+})
+
+// --- send errors -----------------------------------------------------------------------------
+
+describe('send errors', () => {
+  test('thread not found: dropBinding only; the session is left alone; other chats still get it', async () => {
+    const s = setup({ twoChats: true })
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'answer' })])
+    s.tg.fail(
+      'sendMessage',
+      { code: 400, description: 'Bad Request: message thread not found' },
+      1,
+      (p) => p.chat_id === ALICE.id,
+    )
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+    expect(s.world.callsOf('bindings.dropBinding').map((c) => c.args)).toEqual([[s.a.id]])
+    for (const fn of [
+      'sessions.interruptSession',
+      'sessions.updateSession',
+      'sessions.sendMessage',
+      'sessions.createSession',
+    ]) {
+      expect(s.world.callsOf(fn)).toEqual([])
+    }
+    expect(s.world.callsOf('bindings.markUnreachable')).toEqual([])
+    expect(s.tg.of('deleteForumTopic')).toEqual([])
+    expect(inThread(s.tg.of('sendMessage'), B_THREAD)).toHaveLength(1)
+    expect(s.world.topics.get(s.b.id)?.lastRelayedSeq).toBe(5)
+  })
+
+  test('403 (blocked): markUnreachable, binding kept, cursor kept for later', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'answer' })])
+    s.tg.fail('sendMessage', { code: 403, description: 'Forbidden: bot was blocked by the user' })
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+    expect(s.world.callsOf('bindings.markUnreachable').map((c) => c.args)).toEqual([[ALICE.id]])
+    expect(s.world.callsOf('bindings.dropBinding')).toEqual([])
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(4)
+  })
+
+  test('429 retry_after: waits (virtual clock), then succeeds, keeping per-chat order', async () => {
+    const s = setup()
+    s.world.sessions.set(SESSION2_ID, sessionDto({ id: SESSION2_ID, projectId: PROJECT_ID }))
+    const other = topicRow({
+      chatId: ALICE.id,
+      messageThreadId: 43,
+      sessionId: SESSION2_ID,
+      lastRelayedSeq: 0,
+    })
+    s.world.topics.set(other.id, other)
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'one' }), ended(6, { finalText: 'two' })])
+    s.world.turns.set(SESSION2_ID, [ended(1, { finalText: 'three' })])
+    s.tg.fail('sendMessage', {
+      code: 429,
+      description: 'Too Many Requests: retry after 3',
+      parameters: { retry_after: 3 },
+    })
+    const first = s.outbound.handleEvent(SESSION_ID, turnEvent(SESSION_ID, 6, 'completed'))
+    await s.clock.advance(100)
+    const second = s.outbound.handleEvent(SESSION2_ID, turnEvent(SESSION2_ID, 1, 'completed'))
+    await s.clock.advance(100)
+    // Still waiting out the 3 s: only the rejected attempt went out.
+    expect(s.tg.of('sendMessage')).toHaveLength(1)
+    await s.clock.advance(3_000)
+    await Promise.all([first, second])
+    await s.settle()
+    const sent = s.tg.of('sendMessage')
+    const texts = sent.map((c) => c.params.text)
+    // Per chat, FIFO by the time a send was queued: "three" was queued while
+    // "one" waited out the 429, so it goes after "one" and not before it.
+    // "two" is only queued once "one" is through (a topic's turns go one at a
+    // time), so it may follow "three"; within topic 42, "one" precedes "two".
+    expect(texts).toHaveLength(4)
+    expect(texts.slice(0, 2)).toEqual(['one', 'one'])
+    expect(texts.indexOf('two')).toBeGreaterThan(1)
+    expect(texts.indexOf('three')).toBeGreaterThan(1)
+    expect((sent[1] as TgCall).at - (sent[0] as TgCall).at).toBeGreaterThanOrEqual(3_000)
+    for (const call of sent.slice(1)) expect(call.at).toBeGreaterThanOrEqual(T0 + 3_000)
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(6)
+    expect(s.world.topics.get(other.id)?.lastRelayedSeq).toBe(1)
+  })
+
+  test('a 400 "can\'t parse entities" chunk is re-sent as plain text', async () => {
+    const s = setup()
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: '**bold** & <stuff>' })])
+    s.tg.fail('sendMessage', {
+      code: 400,
+      description: "Bad Request: can't parse entities: unsupported start tag",
+    })
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+    const sent = s.tg.of('sendMessage')
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.params.parse_mode).toBeUndefined()
+    expect(sent[1]?.params.text).toBe('bold & <stuff>')
+    expect(sent[1]?.params.reply_markup).toEqual(sent[0]?.params.reply_markup)
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+  })
+
+  test('a reply of more than 8 chunks goes as a .md document plus a short preview', async () => {
+    const s = setup()
+    const markdown = Array.from(
+      { length: 2_500 },
+      (_, i) => `Line ${i}: some **words** & more`,
+    ).join('\n')
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: markdown })])
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+    const sent = s.tg.of('sendMessage')
+    expect(sent).toHaveLength(1)
+    expect(String(sent[0]?.params.text).length).toBeLessThanOrEqual(4096)
+    expect(String(sent[0]?.params.text)).toContain(t('en', 'final.attached'))
+    expect(sent[0]?.params.message_thread_id).toBe(A_THREAD)
+    const docs = s.tg.of('sendDocument')
+    expect(docs).toHaveLength(1)
+    expect(docs[0]?.params.message_thread_id).toBe(String(A_THREAD))
+    expect(docs[0]?.params.document).toEqual({ filename: 'reply.md', text: markdown })
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+  })
+})
+
+// --- tombstones and catch-up -------------------------------------------------------------------
+
+describe('tombstones and catch-up', () => {
+  test('a tombstone: notice in that topic, then dropBinding, never deleteForumTopic', async () => {
+    const s = setup()
+    const tomb = topicRow({ chatId: BORIS.id, messageThreadId: 99, sessionId: null })
+    s.world.topics.set(tomb.id, tomb)
+    await s.outbound.sweepTombstones()
+    await s.settle()
+    const sent = s.tg.of('sendMessage')
+    expect(sent.map((c) => [c.params.chat_id, c.params.message_thread_id, c.params.text])).toEqual([
+      [BORIS.id, 99, t('ru', 'tombstone.notice')],
+    ])
+    expect(s.world.callsOf('bindings.dropBinding').map((c) => c.args)).toEqual([[tomb.id]])
+    expect(s.tg.of('deleteForumTopic')).toEqual([])
+    expect(s.tg.of('editForumTopic')).toEqual([])
+  })
+
+  test('catch-up: at most the last 3 ended turns, marked offline, cursor past all of them', async () => {
+    const s = setup()
+    s.world.topics.set(s.a.id, { ...s.a, lastRelayedSeq: -1 })
+    s.world.turns.set(
+      SESSION_ID,
+      [1, 2, 3, 4, 5].map((seq) => ended(seq)),
+    )
+    await s.outbound.catchUp()
+    await s.settle()
+    expect(s.tg.of('sendMessage').map((c) => c.params.text)).toEqual(
+      [3, 4, 5].map((n) => `${t('en', 'final.offline')}\n\nAnswer ${n}`),
+    )
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+  })
+
+  test('catch-up runs when the bot (re)configures', async () => {
+    const clock = createFakeClock()
+    const tg = createFakeTelegram(clock)
+    const world = createWorld()
+    world.users.set(ALICE.id, userRow(ALICE.id))
+    world.projects.push(projectDto({ id: PROJECT_ID, name: 'Web' }))
+    world.sessions.set(SESSION_ID, sessionDto({ id: SESSION_ID, projectId: PROJECT_ID }))
+    const topic = topicRow({ chatId: ALICE.id, messageThreadId: 42, lastRelayedSeq: 0 })
+    world.topics.set(topic.id, topic)
+    world.turns.set(
+      SESSION_ID,
+      [1, 2, 3, 4, 5, 6].map((seq) => ended(seq)),
+    )
+    const bot = createBot({
+      services: world.services,
+      createClient: (token) => tg.client(token),
+      clock,
+      log: recordingLog(),
+      random: seededRandom(),
+    })
+    await bot.tick()
+    await bot.idle()
+    expect(tg.of('sendMessage').map((c) => c.params.text)).toEqual(
+      [4, 5, 6].map((n) => `${t('en', 'final.offline')}\n\nAnswer ${n}`),
+    )
+    expect(world.topics.get(topic.id)?.lastRelayedSeq).toBe(6)
+    // A reconfigure finds nothing new to send.
+    world.patchSettings({ updatedAt: new Date(T0 + 1).toISOString() })
+    await bot.tick()
+    await bot.idle()
+    expect(tg.of('sendMessage')).toHaveLength(3)
+  })
+})
+
+// --- allowlist watcher ---------------------------------------------------------------------------
+
+describe('allowlist watcher', () => {
+  const CAROL = 7003
+
+  function watcherSetup(snapshot: number[] | null, ids: number[]) {
+    const clock = createFakeClock()
+    const tg = createFakeTelegram(clock)
+    const world = createWorld()
+    for (const id of ids)
+      world.users.set(id, userRow(id, { languageCode: id === BORIS.id ? 'ru' : 'en' }))
+    if (snapshot) {
+      world.poller = {
+        botId: null,
+        lastUpdateId: null,
+        state: 'running',
+        detail: null,
+        heartbeatAt: null,
+        allowlistSnapshot: snapshot,
+      }
+    }
+    const ctx = createContext(world, tg, clock)
+    return { tg, world, ctx, watcher: createAllowlistWatcher(ctx) }
+  }
+
+  test('the first run stores the snapshot and says nothing', async () => {
+    const s = watcherSetup(null, [ALICE.id, BORIS.id])
+    await s.watcher.check()
+    expect(s.tg.sends()).toEqual([])
+    expect(s.world.poller?.allowlistSnapshot).toEqual([ALICE.id, BORIS.id])
+    await s.watcher.check()
+    expect(s.tg.sends()).toEqual([])
+  })
+
+  test('an addition is told to those on both lists, not to the newcomer', async () => {
+    const s = watcherSetup([ALICE.id, BORIS.id], [ALICE.id, BORIS.id, CAROL])
+    s.world.users.set(CAROL, userRow(CAROL, { label: 'laptop' }))
+    await s.watcher.check()
+    const sent = s.tg.of('sendMessage')
+    expect(sent.map((c) => c.params.chat_id).sort()).toEqual([ALICE.id, BORIS.id].sort())
+    for (const call of sent) expect(String(call.params.text)).toContain(`${CAROL} (laptop)`)
+    expect(String(sent.find((c) => c.params.chat_id === BORIS.id)?.params.text)).toContain(
+      t('ru', 'allowlist.changed'),
+    )
+    expect(s.world.poller?.allowlistSnapshot).toEqual([ALICE.id, BORIS.id, CAROL])
+    await s.watcher.check()
+    expect(s.tg.of('sendMessage')).toHaveLength(2)
+  })
+
+  test('a removal is told to those still on the list, not to the removed user', async () => {
+    const s = watcherSetup([ALICE.id, BORIS.id, CAROL], [ALICE.id, BORIS.id])
+    await s.watcher.check()
+    const sent = s.tg.of('sendMessage')
+    expect(sent.map((c) => c.params.chat_id).sort()).toEqual([ALICE.id, BORIS.id].sort())
+    for (const call of sent) expect(String(call.params.text)).toContain(String(CAROL))
+  })
+
+  test('a 403 on one notice marks that user unreachable and the others are still told', async () => {
+    const s = watcherSetup([ALICE.id, BORIS.id], [ALICE.id, BORIS.id, CAROL])
+    s.tg.fail(
+      'sendMessage',
+      { code: 403, description: 'Forbidden: bot was blocked by the user' },
+      1,
+      (p) => p.chat_id === ALICE.id,
+    )
+    await s.watcher.check()
+    expect(s.world.callsOf('bindings.markUnreachable').map((c) => c.args)).toEqual([[ALICE.id]])
+    const delivered = s.tg.of('sendMessage').filter((c) => c.params.chat_id === BORIS.id)
+    expect(delivered).toHaveLength(1)
+    expect(s.world.poller?.allowlistSnapshot).toEqual([ALICE.id, BORIS.id, CAROL])
+  })
+})

@@ -15,6 +15,7 @@ import { SettingsPage } from '@/features/settings'
 import { SshKeysPage } from '@/features/ssh-keys'
 import { StoragePage } from '@/features/storage'
 import { PortsPage, UsagePage } from '@/features/system'
+import { TelegramPage } from '@/features/telegram'
 import { SYSTEM_HOME } from '@/shared/store/tabs'
 import { buttonVariants } from '@/shared/ui/button'
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/shared/ui/empty'
@@ -336,6 +337,18 @@ const usageRoute = createRoute({
   component: UsagePage,
 })
 
+// The System tab's Telegram page: the one place the bot is configured end to
+// end (token, app address, allowed users) and where its live state shows.
+// Here rather than on /settings because it configures the installation's
+// bot, not a reader preference, and a system page needs nothing else:
+// `activeTabIdForPath` (shared/store/tabs.ts) already resolves any path
+// outside `/projects/...` to the system tab.
+const telegramRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/telegram',
+  component: TelegramPage,
+})
+
 // The prompt editor's old address, before it moved under /library. Kept as a
 // redirect, not deleted: a tab's path persists in localStorage
 // (shared/store/tabs.ts), so a tab or bookmark saved under the old URL still
@@ -387,6 +400,7 @@ export const routeTree = rootRoute.addChildren([
   storageRoute,
   portsRoute,
   usageRoute,
+  telegramRoute,
   legacyPromptRoute,
 ])
 

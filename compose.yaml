@@ -19,7 +19,7 @@ x-app-build: &app-build
     dockerfile: dev.Dockerfile
 
 # Shared by every service that runs application code (init/backend/worker/
-# frontend): the bind-mounted repo, shadowed at the two node_modules
+# telegram/frontend): the bind-mounted repo, shadowed at the two node_modules
 # directories by named volumes. The host worktree usually has no
 # node_modules at all, and if it does, the Agent SDK's per-platform optional
 # dependency may not match the container's platform — a named volume gives
@@ -80,8 +80,8 @@ services:
   # node_modules, gen-api-client.sh's own regeneration is unconditional but
   # cheap (~1s), and `drizzle-kit migrate` only ever applies migrations it
   # has not applied yet. `service_completed_successfully` below is what makes
-  # this a gate rather than a race: backend/worker/frontend do not start
-  # until this exits 0.
+  # this a gate rather than a race: backend/worker/telegram/frontend do not
+  # start until this exits 0.
   init:
     <<: *app-build
     working_dir: /app
@@ -206,6 +206,28 @@ services:
     #   - backend_node_modules:/app/backend/node_modules
     #   - frontend_node_modules:/app/frontend/node_modules
     #   - /var/run/docker.sock:/var/run/docker.sock
+
+  # The Telegram bot, mirroring `worker`: the same image, env and gate, because
+  # it imports the same backend code. It needs no published port (long polling
+  # is outbound only) and no docker socket. It idles until a token is saved under
+  # System -> Telegram, and that setting lives in this stack's own throwaway
+  # database, so it cannot collide with the host install's bot unless you paste
+  # the same token into both: Telegram answers a second poller on one token with
+  # 409 Conflict, which the bot reports as state "conflict" on that page.
+  telegram:
+    <<: *app-build
+    working_dir: /app/backend
+    command: ["bun", "--watch", "src/telegram.ts"]
+    environment:
+      <<: *backend-env
+    volumes: *app-volumes
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   frontend:
     <<: *app-build
