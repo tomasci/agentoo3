@@ -17,6 +17,7 @@ import { logger } from '@/lib/logger'
 import { createAllowlistWatcher } from './allowlist'
 import {
   type BotInfo,
+  type MenuButton,
   parseUpdate,
   type RawUpdate,
   TelegramApiError,
@@ -43,17 +44,20 @@ const ALLOWED_UPDATES = ['message', 'callback_query', 'stopped_message_generatio
 
 // What the bot offers in Telegram's command menu. Commands that only make sense
 // inside a topic (/mode, /code, /qa, /stop) are deliberately not listed: the
-// menu is the lobby's.
+// menu is the lobby's. /app is listed because it is how the app stays one tap
+// away when the menu button shows these commands instead of launching it.
 const COMMANDS = {
   en: [
     { command: 'new', description: 'Start a new session' },
     { command: 'sessions', description: 'Open an existing session here' },
     { command: 'help', description: 'What this bot does' },
+    { command: 'app', description: 'Open agentoo' },
   ],
   ru: [
     { command: 'new', description: 'Начать новую сессию' },
     { command: 'sessions', description: 'Открыть существующую сессию здесь' },
     { command: 'help', description: 'Что умеет этот бот' },
+    { command: 'app', description: 'Открыть agentoo' },
   ],
 }
 
@@ -100,6 +104,20 @@ interface Active {
   enabledAtMs: number | null
   /** Why the bot is running with less than everything, or null. */
   detail: string | null
+}
+
+/**
+ * What the chat's menu button should be. Telegram has one such button, so the
+ * command menu and the Mini App launcher exclude each other. Only an explicit
+ * `commands` gives up the launcher: anything else is the original behaviour,
+ * the launcher when there is an app link to open and Telegram's default
+ * without one.
+ */
+function menuButtonFor(settings: TelegramSettings): MenuButton {
+  if (settings.menuButton === 'commands') return { type: 'commands' }
+  return settings.publicBaseUrl
+    ? { type: 'web_app', text: 'agentoo', web_app: { url: settings.publicBaseUrl } }
+    : { type: 'default' }
 }
 
 const cryptoRandom = (): number => (crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) / 2 ** 32
@@ -237,11 +255,7 @@ export function createBot(options: BotOptions): Bot {
       client.setMyCommands({ commands: COMMANDS.ru, language_code: 'ru' }),
     )
     await attempt('setChatMenuButton', () =>
-      client.setChatMenuButton({
-        menu_button: settings.publicBaseUrl
-          ? { type: 'web_app', text: 'agentoo', web_app: { url: settings.publicBaseUrl } }
-          : { type: 'default' },
-      }),
+      client.setChatMenuButton({ menu_button: menuButtonFor(settings) }),
     )
     if (stopped) return
 

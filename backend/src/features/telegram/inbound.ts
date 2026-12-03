@@ -15,6 +15,7 @@ import { AppError } from '@/lib/errors'
 import type { TelegramTopic } from './bindings'
 import { decodeCallback } from './callbacks'
 import {
+  type InlineKeyboardMarkup,
   type MessageGenerationStopped,
   TelegramApiError,
   type TelegramCallbackQuery,
@@ -22,8 +23,9 @@ import {
   type Update,
 } from './client'
 import type { BotContext } from './context'
+import type { Destination } from './deliver'
 import { type Locale, localeOf, t, tHtml } from './i18n'
-import { topicKeyboard } from './keyboards'
+import { openAppKeyboard, openSessionKeyboard, topicKeyboard } from './keyboards'
 import { createLobby, type LobbyHooks } from './lobby'
 import {
   cleanFileName,
@@ -183,6 +185,47 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       }
       throw error
     }
+  }
+
+  /**
+   * Answers /app with `keyboard`, or with a hint when there is none. Both
+   * keyboard builders return nothing exactly when the app link is not set, so
+   * the missing link is told rather than answered with a message that promises
+   * a button and has none.
+   */
+  async function replyWithAppButton(
+    to: Destination,
+    locale: Locale,
+    keyboard: InlineKeyboardMarkup | undefined,
+    key: 'app.lobby' | 'app.session',
+  ) {
+    if (!keyboard) {
+      await replyHtml(ctx, to, tHtml(locale, 'app.noLink'))
+      return
+    }
+    await replyHtml(ctx, to, tHtml(locale, key), keyboard)
+  }
+
+  /** /app in a topic: the button opens that topic's session, not the app's front page. */
+  async function openSessionInApp(topic: TelegramTopic, locale: Locale) {
+    if (topic.sessionId === null) return
+    const to = { chatId: topic.chatId, threadId: topic.messageThreadId }
+    const location = await services.sessions.getSessionLocation(topic.sessionId).catch((error) => {
+      if (error instanceof AppError && error.status === 404) return null
+      throw error
+    })
+    if (!location) {
+      // Deleted since the topic was read, before the sweep unbinds it: the same
+      // answer as for a topic that is already a tombstone.
+      await replyHtml(ctx, to, tHtml(locale, 'topic.deleted'))
+      return
+    }
+    await replyWithAppButton(
+      to,
+      locale,
+      openSessionKeyboard(ctx.publicBaseUrl, location.projectId, topic.sessionId, locale),
+      'app.session',
+    )
   }
 
   /** Sends `text` to the topic's session as a prompt, and names the session
@@ -362,6 +405,8 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
         case 'help':
         case 'start':
           return lobby.help(chatId, locale, threadId)
+        case 'app':
+          return openSessionInApp(topic, locale)
         case 'new':
         case 'sessions':
           await replyHtml(
@@ -371,7 +416,9 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
           )
           return
         // Any other slash-word is the user's text for the agent (a command it
-        // may understand), not ours to refuse.
+        // may understand), not ours to refuse. /app is listed above because
+        // the bot's own menu offers it: it would otherwise reach the agent as
+        // a prompt and start a turn.
       }
     }
 
@@ -418,6 +465,13 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
         return lobby.startNew(chatId, command.args, locale)
       case 'sessions':
         return lobby.startSessions(chatId, locale)
+      case 'app':
+        return replyWithAppButton(
+          { chatId },
+          locale,
+          openAppKeyboard(ctx.publicBaseUrl, locale),
+          'app.lobby',
+        )
       case 'mode':
       case 'code':
       case 'qa':

@@ -136,6 +136,57 @@ describe('poller: configuring', () => {
     expect(tg.of('setChatMenuButton')[0]?.params.menu_button).toEqual({ type: 'default' })
   })
 
+  test('menuButton commands: the menu button is {type: commands}, with or without a URL', async () => {
+    for (const publicBaseUrl of [BASE_URL, null]) {
+      const { bot, tg } = setup({ menuButton: 'commands', publicBaseUrl })
+      await bot.tick()
+      expect(tg.of('setChatMenuButton').map((c) => c.params.menu_button)).toEqual([
+        { type: 'commands' },
+      ])
+    }
+  })
+
+  test('menuButton app with a URL is the web_app launcher; without one, {type: default}', async () => {
+    const withUrl = setup({ menuButton: 'app' })
+    await withUrl.bot.tick()
+    expect(withUrl.tg.of('setChatMenuButton').map((c) => c.params.menu_button)).toEqual([
+      { type: 'web_app', text: 'agentoo', web_app: { url: BASE_URL } },
+    ])
+    const noUrl = setup({ menuButton: 'app', publicBaseUrl: null })
+    await noUrl.bot.tick()
+    expect(noUrl.tg.of('setChatMenuButton').map((c) => c.params.menu_button)).toEqual([
+      { type: 'default' },
+    ])
+  })
+
+  test('changing menuButton (with the updatedAt bump a write makes) is re-applied on the next tick', async () => {
+    const { bot, tg, world } = setup()
+    await bot.tick()
+    world.patchSettings({ menuButton: 'commands', updatedAt: new Date(T0 + 7).toISOString() })
+    await bot.tick()
+    world.patchSettings({ menuButton: 'app', updatedAt: new Date(T0 + 8).toISOString() })
+    await bot.tick()
+    expect(tg.of('setChatMenuButton').map((c) => c.params.menu_button)).toEqual([
+      { type: 'web_app', text: 'agentoo', web_app: { url: BASE_URL } },
+      { type: 'commands' },
+      { type: 'web_app', text: 'agentoo', web_app: { url: BASE_URL } },
+    ])
+  })
+
+  test('/app is the last entry of both the default and the ru command lists', async () => {
+    const { bot, tg } = setup()
+    await bot.tick()
+    const [defaults, ru] = tg.of('setMyCommands')
+    const names = (call: typeof defaults) =>
+      ((call?.params.commands ?? []) as { command: string }[]).map((c) => c.command)
+    expect(names(defaults)).toEqual(['new', 'sessions', 'help', 'app'])
+    expect(names(ru)).toEqual(['new', 'sessions', 'help', 'app'])
+    for (const call of [defaults, ru]) {
+      const app = (call?.params.commands as { command: string; description: string }[]).at(-1)
+      expect(app?.description.length).toBeGreaterThan(0)
+    }
+  })
+
   test('a failing setMySettings is recorded in the state detail and is not fatal', async () => {
     const { bot, tg, world } = setup()
     tg.fail('setMySettings', { code: 400, description: 'Bad Request: method not found' })
@@ -357,6 +408,22 @@ describe('access control', () => {
     expect(nonOffsetWrites(world)).toEqual([])
     expect(world.callsOf('projects.listProjects')).toEqual([])
     expect(world.poller?.lastUpdateId).toBe(63)
+  })
+
+  test("a non-allowlisted user's /app, in the lobby or a topic: nothing at all", async () => {
+    const { bot, tg, world } = await running()
+    world.topics.set('t', topicRow({ id: 't', chatId: MALLORY.id, messageThreadId: 501 }))
+    tg.queueUpdates(
+      update(64, { message: message(MALLORY, { text: '/app' }) }),
+      update(65, { message: message(MALLORY, { text: '/app', thread: 501 }) }),
+    )
+    await bot.pollOnce()
+    await bot.idle()
+    expect(tg.sends()).toEqual([])
+    expect(nonOffsetWrites(world)).toEqual([])
+    expect(world.callsOf('sessions.getSessionLocation')).toEqual([])
+    expect(world.callsOf('bindings.findByThread')).toEqual([])
+    expect(world.poller?.lastUpdateId).toBe(65)
   })
 
   test('an allowlisted user in a group, supergroup or channel: zero sends, zero writes', async () => {

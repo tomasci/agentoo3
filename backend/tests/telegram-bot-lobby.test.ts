@@ -5,8 +5,9 @@
 
 import { describe, expect, test } from 'bun:test'
 import './setup-env'
-import { t } from '../src/features/telegram/i18n'
+import { t, tHtml } from '../src/features/telegram/i18n'
 import { createBot } from '../src/features/telegram/poller'
+import type { TelegramSettings } from '../src/features/telegram/settings'
 import {
   ALICE,
   BASE_URL,
@@ -36,10 +37,12 @@ import {
 
 const BROKEN_ID = '33333333-3333-4333-8333-333333333333'
 
-async function running(opts: { topics?: ReturnType<typeof topicRow>[] } = {}) {
+async function running(
+  opts: { topics?: ReturnType<typeof topicRow>[]; settings?: Partial<TelegramSettings> } = {},
+) {
   const clock = createFakeClock()
   const tg = createFakeTelegram(clock)
-  const world = createWorld()
+  const world = createWorld({ settings: opts.settings })
   world.users.set(ALICE.id, userRow(ALICE.id, { languageCode: 'en' }))
   world.users.set(BORIS.id, userRow(BORIS.id, { languageCode: 'ru' }))
   world.projects.push(
@@ -583,5 +586,145 @@ describe('in a topic', () => {
       stopped_message_generation: { chat: { id: ALICE.id }, draft_id: second?.params.draft_id },
     })
     expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION2_ID]])
+  })
+})
+
+// --- /app ----------------------------------------------------------------------------------
+
+describe('/app', () => {
+  const THREAD = 42
+  const THREAD2 = 43
+  /** Service writes other than the bookkeeping every message causes. */
+  const realWrites = (world: ReturnType<typeof createWorld>) =>
+    world
+      .writes()
+      .filter((c) => c.fn !== 'bindings.touchUser' && c.fn !== 'settings.writePollerState')
+
+  test('in the lobby: a reply with one web_app button to publicBaseUrl', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/app' }) })
+    const replies = s.tg.of('sendMessage')
+    expect(replies).toHaveLength(1)
+    const reply = replies[0] as TgCall
+    expect(reply.params.chat_id).toBe(ALICE.id)
+    expect(reply.params.message_thread_id).toBeUndefined()
+    expect(reply.params.text).toBe(tHtml('en', 'app.lobby'))
+    expect(buttonsOf(reply.params)).toEqual([
+      { text: t('en', 'btn.openApp'), web_app: { url: BASE_URL } },
+    ])
+    expect(realWrites(s.world)).toEqual([])
+  })
+
+  test('in the lobby, in Russian, and with the @bot suffix a command menu adds', async () => {
+    const s = await running()
+    await s.deliver({ message: message(BORIS, { text: `/app@${BOT_USERNAME}` }) })
+    const reply = last(s.tg.of('sendMessage'))
+    expect(reply.params.text).toBe(tHtml('ru', 'app.lobby'))
+    expect(buttonsOf(reply.params)).toEqual([
+      { text: t('ru', 'btn.openApp'), web_app: { url: BASE_URL } },
+    ])
+  })
+
+  test("in a bound topic: a button to that topic's session, and nothing reaches the agent", async () => {
+    const first = topicRow({ chatId: ALICE.id, messageThreadId: THREAD, sessionId: SESSION_ID })
+    const second = topicRow({ chatId: ALICE.id, messageThreadId: THREAD2, sessionId: SESSION2_ID })
+    const s = await running({ topics: [first, second] })
+    // Untitled, so a prompt would also have named it: that must not happen either.
+    s.world.sessions.set(
+      SESSION2_ID,
+      sessionDto({ id: SESSION2_ID, projectId: PROJECT2_ID, title: null }),
+    )
+    await s.deliver({ message: message(ALICE, { text: '/app', thread: THREAD2 }) })
+
+    const replies = s.tg.of('sendMessage')
+    expect(replies).toHaveLength(1)
+    const reply = replies[0] as TgCall
+    expect(reply.params.chat_id).toBe(ALICE.id)
+    expect(reply.params.message_thread_id).toBe(THREAD2)
+    expect(reply.params.text).toBe(tHtml('en', 'app.session'))
+    expect(buttonsOf(reply.params)).toEqual([
+      {
+        text: t('en', 'btn.openInApp'),
+        web_app: { url: `${BASE_URL}/projects/${PROJECT2_ID}/sessions/${SESSION2_ID}` },
+      },
+    ])
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    expect(realWrites(s.world)).toEqual([])
+    expect(s.tg.of('sendMessageDraft')).toEqual([])
+    expect(s.tg.of('sendChatAction')).toEqual([])
+  })
+
+  test('with no publicBaseUrl: a localized hint and no button, in the lobby and in a topic', async () => {
+    const topic = topicRow({ chatId: ALICE.id, messageThreadId: THREAD, sessionId: SESSION_ID })
+    const s = await running({ topics: [topic], settings: { publicBaseUrl: null } })
+    await s.deliver({ message: message(ALICE, { text: '/app' }) })
+    await s.deliver({ message: message(ALICE, { text: '/app', thread: THREAD }) })
+    await s.deliver({ message: message(BORIS, { text: '/app' }) })
+    expect(
+      s.tg.of('sendMessage').map((c) => ({
+        chat: c.params.chat_id,
+        thread: c.params.message_thread_id,
+        text: c.params.text,
+        markup: c.params.reply_markup,
+      })),
+    ).toEqual([
+      { chat: ALICE.id, thread: undefined, text: tHtml('en', 'app.noLink'), markup: undefined },
+      { chat: ALICE.id, thread: THREAD, text: tHtml('en', 'app.noLink'), markup: undefined },
+      { chat: BORIS.id, thread: undefined, text: tHtml('ru', 'app.noLink'), markup: undefined },
+    ])
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    expect(realWrites(s.world)).toEqual([])
+  })
+
+  test('in an unbound topic: the unbound hint, no session looked up or prompted', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/app', thread: 999 }) })
+    const reply = last(s.tg.of('sendMessage'))
+    expect(s.tg.of('sendMessage')).toHaveLength(1)
+    expect(reply.params.message_thread_id).toBe(999)
+    expect(reply.params.text).toBe(t('en', 'topic.unbound'))
+    expect(reply.params.reply_markup).toBeUndefined()
+    expect(s.world.callsOf('sessions.getSessionLocation')).toEqual([])
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+  })
+
+  test('in a tombstoned topic: the deleted reply, no session looked up or prompted', async () => {
+    const s = await running()
+    // Seeded after the first tick, whose sweep would have dropped it.
+    const tomb = topicRow({ chatId: ALICE.id, messageThreadId: THREAD, sessionId: null })
+    s.world.topics.set(tomb.id, tomb)
+    await s.deliver({ message: message(ALICE, { text: '/app', thread: THREAD }) })
+    expect(s.tg.of('sendMessage')).toHaveLength(1)
+    const reply = last(s.tg.of('sendMessage'))
+    expect(reply.params.message_thread_id).toBe(THREAD)
+    expect(reply.params.text).toBe(t('en', 'topic.deleted'))
+    expect(reply.params.reply_markup).toBeUndefined()
+    expect(s.world.callsOf('sessions.getSessionLocation')).toEqual([])
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+  })
+
+  test('in a topic whose session was deleted but not yet swept: the deleted reply, no button', async () => {
+    const s = await running()
+    const gone = '44444444-4444-4444-8444-444444444444'
+    const topic = topicRow({ chatId: ALICE.id, messageThreadId: THREAD, sessionId: gone })
+    s.world.topics.set(topic.id, topic)
+    await s.deliver({ message: message(ALICE, { text: '/app', thread: THREAD }) })
+    expect(s.world.callsOf('sessions.getSessionLocation').map((c) => c.args)).toEqual([[gone]])
+    expect(s.tg.of('sendMessage')).toHaveLength(1)
+    const reply = last(s.tg.of('sendMessage'))
+    expect(reply.params.text).toBe(t('en', 'topic.deleted'))
+    expect(reply.params.reply_markup).toBeUndefined()
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+  })
+
+  test('/help mentions /app, in English and in Russian', async () => {
+    const s = await running()
+    await s.deliver({ message: message(ALICE, { text: '/help' }) })
+    await s.deliver({ message: message(BORIS, { text: '/help' }) })
+    const [en, ru] = s.tg.of('sendMessage')
+    expect(en?.params.text).toBe(tHtml('en', 'help.text'))
+    expect(ru?.params.text).toBe(tHtml('ru', 'help.text'))
+    expect(String(en?.params.text)).toContain('/app')
+    expect(String(ru?.params.text)).toContain('/app')
   })
 })

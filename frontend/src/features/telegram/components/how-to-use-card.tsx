@@ -33,6 +33,9 @@ export function HowToUseCard() {
           <li>
             <Trans i18nKey="telegram.howTo.mode" components={{ cmd: COMMAND }} />
           </li>
+          <li>
+            <Trans i18nKey="telegram.howTo.app" components={{ cmd: COMMAND }} />
+          </li>
         </ul>
       </CardContent>
     </Card>

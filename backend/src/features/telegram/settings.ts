@@ -3,8 +3,8 @@
 // features/learning/schedule.ts, whose pattern this follows):
 //
 //   telegram         written only by the API (the Telegram page): whether the
-//                    bot is on, its token, who it is, and where the web UI
-//                    lives. The bot reads it.
+//                    bot is on, its token, who it is, where the web UI lives,
+//                    and what the chat's menu button shows. The bot reads it.
 //   telegram_poller  written only by the bot process: what the poller is doing.
 //                    The API reads it for the status panel.
 //
@@ -32,6 +32,7 @@ import {
 } from './client'
 import {
   type TelegramSettingsDto,
+  telegramMenuButtonSchema,
   telegramPollerStateNameSchema,
   type UpdateTelegramSettingsInput,
 } from './schema'
@@ -50,6 +51,11 @@ export const telegramSettingsSchema = z.object({
   botId: z.number().int().nullable(),
   botUsername: z.string().nullable(),
   publicBaseUrl: z.string().nullable(),
+  /** Defaulted rather than required: rows stored before this field existed
+   * lack it, and a row that fails the schema is read as no row at all, which
+   * would drop the operator's bot token. A value that is present but is not
+   * one of the two still fails the row, like any other bad field. */
+  menuButton: telegramMenuButtonSchema.default('app'),
   /** ISO. Set on every false -> true transition of `enabled`. */
   enabledAt: z.iso.datetime().nullable(),
   /** ISO. Bumped on every write, so the bot can notice a change by comparing
@@ -64,6 +70,7 @@ export const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
   botId: null,
   botUsername: null,
   publicBaseUrl: null,
+  menuButton: 'app',
   enabledAt: null,
   updatedAt: new Date(0).toISOString(),
 }
@@ -229,6 +236,7 @@ export async function getTelegramSettingsDto(): Promise<TelegramSettingsDto> {
     botId: settings.botId,
     botUsername: settings.botUsername,
     publicBaseUrl: settings.publicBaseUrl,
+    menuButton: settings.menuButton,
     poller: poller && {
       state: poller.state,
       detail: poller.detail,
@@ -318,6 +326,9 @@ export async function updateTelegramSettings(
     return {
       enabled,
       publicBaseUrl,
+      // Undefined when the caller did not send it, which `merge` leaves alone:
+      // the enable switch and the token form must not reset the choice.
+      menuButton: input.menuButton,
       botToken,
       botId: clearing ? null : (verified?.botId ?? current.botId),
       botUsername: clearing ? null : verified ? verified.botUsername : current.botUsername,

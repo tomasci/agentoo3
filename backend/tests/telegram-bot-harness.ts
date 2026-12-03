@@ -472,6 +472,8 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
     botId: BOT_ID,
     botUsername: BOT_USERNAME,
     publicBaseUrl: BASE_URL,
+    // The stored default; a test sets 'commands' through init.settings or patchSettings.
+    menuButton: 'app',
     enabledAt: new Date(T0 - 3_600_000).toISOString(),
     updatedAt: new Date(T0 - 1_000).toISOString(),
     ...init.settings,
