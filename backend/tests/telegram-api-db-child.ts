@@ -586,6 +586,168 @@ async function main() {
     }
   }
 
+  // --- 13. menuButton: a row from before the field, the API, and the bot ------------------
+  {
+    mode = 'ok'
+    // The bot process reads the settings through this module, exactly as
+    // real-services.ts hands it over; everything else it touches is in memory.
+    const { createBot } = await import('@/features/telegram/poller')
+    const harness = await import('./telegram-bot-harness')
+    const clock = harness.createFakeClock()
+    const tg = harness.createFakeTelegram(clock)
+    const world = harness.createWorld()
+    const botTokens: string[] = []
+    const bot = createBot({
+      services: { ...world.services, settings: settingsModule },
+      createClient: (token: string) => {
+        botTokens.push(token)
+        return tg.client(token)
+      },
+      clock,
+      log: harness.recordingLog(),
+      random: harness.seededRandom(),
+    })
+    const menuButtons = () => tg.of('setChatMenuButton').map((c) => c.params.menu_button)
+
+    // Every row saved before menuButton existed has exactly these keys.
+    const LEGACY_URL = 'https://legacy.example.org'
+    const legacyRow = {
+      enabled: true,
+      botToken: TOKEN,
+      botId: 4242,
+      botUsername: 'agentoo_test_bot',
+      publicBaseUrl: LEGACY_URL,
+      enabledAt: '2026-06-01T10:00:00.000Z',
+      updatedAt: '2026-06-01T10:00:00.000Z',
+    }
+    await db.delete(systemSettings).where(eq(systemSettings.key, 'telegram'))
+    await db.insert(systemSettings).values({ key: 'telegram', value: legacyRow })
+    const rawLegacy = (await storedRaw()) as Record<string, unknown>
+
+    const legacyLogsBefore = logs.length
+    const legacyGet = await request('GET', '/api/telegram/settings')
+    const legacyRead = await settingsModule.readTelegramSettings()
+    const legacyLogs = logs.slice(legacyLogsBefore)
+    await bot.tick()
+    const legacyBot = {
+      tokensUsed: botTokens.map((t) => t === TOKEN),
+      menuButtons: menuButtons(),
+      state: (await settingsModule.readPollerState())?.state ?? null,
+    }
+
+    // A PUT that does not name menuButton (the enable switch) on the old row:
+    // the token survives the write path too, and the row gains the default.
+    const legacyPut = await probe(() => put({ enabled: true, publicBaseUrl: LEGACY_URL }))
+    const afterLegacyPut = (await storedRaw()) as Record<string, unknown>
+
+    // Choosing commands: stored, returned, updatedAt bumped, and the bot re-applies it.
+    const beforeCommands = await settingsModule.readTelegramSettings()
+    const toCommands = await probe(() =>
+      put({ enabled: true, publicBaseUrl: LEGACY_URL, menuButton: 'commands' }),
+    )
+    const afterCommands = await settingsModule.readTelegramSettings()
+    tg.clear()
+    await bot.tick()
+    const commandsBot = menuButtons()
+    tg.clear()
+    await bot.tick()
+    const unchangedTick = menuButtons()
+
+    // Absent keeps the stored choice; any other PUT still bumps updatedAt.
+    const keep = await probe(() => put({ enabled: false, publicBaseUrl: null }))
+    const afterKeep = await settingsModule.readTelegramSettings()
+    const back = await probe(() =>
+      put({ enabled: true, publicBaseUrl: LEGACY_URL, menuButton: 'app' }),
+    )
+    const afterBack = await settingsModule.readTelegramSettings()
+    tg.clear()
+    await bot.tick()
+    const backBot = menuButtons()
+
+    // Values that are not one of the two: refused whole, nothing stored, nobody called.
+    const invalid: Record<string, unknown> = {}
+    for (const [name, value] of Object.entries({
+      unknown: 'nope',
+      null: null,
+      capitalised: 'App',
+      empty: '',
+      number: 1,
+      object: { type: 'commands' },
+    })) {
+      const r = await probe(() =>
+        put({ enabled: true, publicBaseUrl: LEGACY_URL, menuButton: value }),
+      )
+      invalid[name] = {
+        status: r.status,
+        error: r.body?.error,
+        storedUnchanged: r.storedUnchanged,
+        telegramCalls: r.telegramCalls.length,
+      }
+    }
+
+    // A present-but-invalid stored value is a malformed row like any other.
+    const storedInvalid: Record<string, unknown> = {}
+    for (const [name, literal] of [
+      ['unknown', '"nope"'],
+      ['null', 'null'],
+    ] as const) {
+      await db.execute(sql`
+        update system_settings
+           set value = jsonb_set(value, '{menuButton}', ${literal}::jsonb)
+         where key = 'telegram'`)
+      const before = logs.length
+      const got = await request('GET', '/api/telegram/settings')
+      storedInvalid[name] = {
+        status: got.status,
+        body: got.body,
+        warning:
+          logs.slice(before).find((l) => l.includes('does not match the expected shape')) ?? null,
+      }
+      // Back to a valid row for the next case.
+      await db.execute(sql`
+        update system_settings
+           set value = jsonb_set(value, '{menuButton}', '"app"'::jsonb)
+         where key = 'telegram'`)
+    }
+
+    await bot.stop()
+    facts.menuButton = {
+      rawLegacyHasMenuButton: 'menuButton' in rawLegacy,
+      legacyGet: { status: legacyGet.status, body: legacyGet.body },
+      legacyRead: {
+        tokenKept: legacyRead.botToken === TOKEN,
+        enabled: legacyRead.enabled,
+        botId: legacyRead.botId,
+        botUsername: legacyRead.botUsername,
+        publicBaseUrl: legacyRead.publicBaseUrl,
+        menuButton: legacyRead.menuButton,
+        enabledAt: legacyRead.enabledAt,
+        updatedAt: legacyRead.updatedAt,
+      },
+      legacyWarned: legacyLogs.some((l) => l.includes('does not match the expected shape')),
+      legacyBot,
+      legacyPut: { status: legacyPut.status, body: legacyPut.body },
+      afterLegacyPut: {
+        tokenKept: afterLegacyPut.botToken === TOKEN,
+        menuButton: afterLegacyPut.menuButton,
+      },
+      toCommands: { status: toCommands.status, body: toCommands.body },
+      commandsStored: afterCommands.menuButton,
+      commandsTokenKept: afterCommands.botToken === TOKEN,
+      updatedAtBumped: Date.parse(afterCommands.updatedAt) > Date.parse(beforeCommands.updatedAt),
+      commandsBot,
+      unchangedTick,
+      keep: { status: keep.status, menuButton: keep.body?.menuButton },
+      keepStored: afterKeep.menuButton,
+      keepBumped: Date.parse(afterKeep.updatedAt) > Date.parse(afterCommands.updatedAt),
+      back: { status: back.status, menuButton: back.body?.menuButton },
+      backStored: afterBack.menuButton,
+      backBot,
+      invalid,
+      storedInvalid,
+    }
+  }
+
   facts.allLogs = logs
   facts.allBodies = bodies
   facts.capturedSomething = logs.some((l) => l.includes('Could not check the Telegram bot token'))

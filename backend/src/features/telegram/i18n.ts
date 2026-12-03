@@ -20,7 +20,8 @@ const en = {
     'Every session is a topic in this chat. Write in a topic to talk to its session, and the answer comes back there.\n\n' +
     '/new [title] starts a session in one of your projects.\n' +
     '/sessions opens an existing session here as a topic.\n' +
-    '/help shows this message.\n\n' +
+    '/help shows this message.\n' +
+    '/app opens agentoo itself.\n\n' +
     'Inside a topic: /code and /qa switch the mode (Q&A is read-only), /stop interrupts the running turn. ' +
     'While the agent works you see a draft; its Stop button interrupts too.',
 
@@ -47,6 +48,11 @@ const en = {
 
   'stop.requested': 'Interrupt requested.',
   'stop.idle': 'Nothing is running right now.',
+
+  'app.lobby': 'Tap the button to open agentoo.',
+  'app.session': 'Tap the button to open this session in agentoo.',
+  'app.noLink':
+    'The app link is not set, so agentoo cannot be opened from here. Set it in agentoo under System → Telegram.',
 
   'lobby.hint':
     'This is the main chat. Use /new to start a session or /sessions to open one. To talk to a session, write in its topic.',
@@ -135,7 +141,8 @@ const ru: Record<MessageKey, string> = {
     'Каждая сессия — это тема этого чата. Пишите в теме, чтобы общаться с её сессией, и ответ придёт туда же.\n\n' +
     '/new [название] — начать сессию в одном из ваших проектов.\n' +
     '/sessions — открыть существующую сессию здесь отдельной темой.\n' +
-    '/help — это сообщение.\n\n' +
+    '/help — это сообщение.\n' +
+    '/app — открыть agentoo.\n\n' +
     'Внутри темы: /code и /qa переключают режим (Q&A — только чтение), /stop прерывает текущий ход. ' +
     'Пока агент работает, вы видите черновик; его кнопка «Стоп» тоже прерывает работу.',
 
@@ -162,6 +169,11 @@ const ru: Record<MessageKey, string> = {
 
   'stop.requested': 'Прерывание запрошено.',
   'stop.idle': 'Сейчас ничего не выполняется.',
+
+  'app.lobby': 'Нажмите кнопку, чтобы открыть agentoo.',
+  'app.session': 'Нажмите кнопку, чтобы открыть эту сессию в agentoo.',
+  'app.noLink':
+    'Ссылка на приложение не задана, поэтому открыть agentoo отсюда нельзя. Задайте её в agentoo: Система → Telegram.',
 
   'lobby.hint':
     'Это главный чат. /new начинает сессию, /sessions открывает существующую. Чтобы поговорить с сессией, пишите в её теме.',

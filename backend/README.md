@@ -1206,7 +1206,8 @@ for development and tests only (see "Architecture").
   never set it to a host you do not control. Production leaves it unset.
 - **Configuration is in `system_settings`, two keys, one writer each.**
   `telegram` is written only by the API (the on/off switch, the bot token and
-  the identity `getMe` returned for it, and the app link, `publicBaseUrl`);
+  the identity `getMe` returned for it, the app link, `publicBaseUrl`, and the
+  menu button choice, `menuButton`);
   `telegram_poller` is written only by the bot (its state, a detail line, a
   heartbeat, the bot it is polling, its resume point, and the allowlist as it
   last saw it). The two processes never write the same row, so neither needs a
@@ -1269,8 +1270,10 @@ for development and tests only (see "Architecture").
   ten most recently active sessions, each marked with its status. A menu left
   idle for 30 minutes expires ("send the command again"). `/mode`, `/code`, `/qa`
   and `/stop` answer that they work inside a topic, and anything else gets a
-  one-line hint. Telegram's own command menu lists only `/new`, `/sessions` and
-  `/help` (with Russian descriptions for Russian clients).
+  one-line hint. `/app` replies with an "Open agentoo" button, or says to set the
+  app link when there is none. Telegram's own command menu lists only `/new`,
+  `/sessions`, `/help` and `/app` (with Russian descriptions for Russian
+  clients).
 - **The agent picker.** `/new` offers the library's agents with `role:
   orchestrator`, read from the same place as the web UI's new-session form, with
   `orchestrator` first and the rest in the order the library lists them. With
@@ -1286,11 +1289,12 @@ for development and tests only (see "Architecture").
   and `/stop` interrupts the running turn, or says nothing is running. A topic
   starts in its user's default mode (set per user on System → Telegram); in Q&A
   the agent only answers and changes nothing. `/help` and `/start` show the help,
-  `/new` and `/sessions` ask to be used in the main chat, and any other slash
-  word, such as `/compact`, is not the bot's to refuse: it goes to the agent as
-  the prompt, as typed. A session with no title takes one from the first prompt
-  (one line of about 60 characters; the caption or the file name when the prompt
-  was a file), which renames the topic.
+  `/new` and `/sessions` ask to be used in the main chat, `/app` answers with a
+  button that opens this topic's session, and any other slash word, such as
+  `/compact`, is not the bot's to refuse: it goes to the agent as the prompt, as
+  typed. A session with no title takes one from the first prompt (one line of
+  about 60 characters; the caption or the file name when the prompt was a file),
+  which renames the topic.
 - **Files.** A photo (its largest size) or a document is downloaded and attached
   to the session; its caption is the prompt, or "See the attached file." when
   there is none. Telegram does not let a bot download more than 20 MB, so a bigger
@@ -1348,9 +1352,14 @@ for development and tests only (see "Architecture").
   line and the bot carries on. If a Telegram client is too old to show topics,
   enable **Threaded Mode** in the @BotFather Mini App under Bot Settings →
   Threads.
-- **The menu button is a Mini App.** With an app link set, it opens agentoo
-  itself there; without one it is Telegram's default. Telegram Web runs Mini Apps
-  in an iframe on web.telegram.org, which is why nginx sends
+- **The menu button is a setting, `menuButton` (System → Telegram).**
+  Telegram's bottom-left button is the command menu or a Mini App launcher, never
+  both. `app`, the default (also what a row saved before the setting existed
+  reads as), opens agentoo itself there when an app link is set and is Telegram's
+  default button without one; `commands` shows the command menu instead, and
+  `/app` keeps the app reachable. `PUT /api/telegram/settings` takes it as an
+  optional field: leaving it out keeps the stored choice. Telegram Web runs Mini
+  Apps in an iframe on web.telegram.org, which is why nginx sends
   `Content-Security-Policy: frame-ancestors 'self' https://web.telegram.org`
   instead of `X-Frame-Options: SAMEORIGIN` (`scripts/66-install-nginx.sh`). The
   native apps use a webview and never needed it.

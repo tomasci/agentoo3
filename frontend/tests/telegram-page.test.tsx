@@ -48,7 +48,14 @@ type User = {
   unreachableAt: string | null
   createdAt: string
 }
-type PutBody = { enabled: boolean; publicBaseUrl: string | null; botToken?: string | null }
+type MenuButton = 'app' | 'commands'
+type PutBody = {
+  enabled: boolean
+  publicBaseUrl: string | null
+  botToken?: string | null
+  /** Optional, like the real route: absent keeps the stored choice. */
+  menuButton?: MenuButton
+}
 
 const GOOD_TOKEN = '7012345678:AAH-test-token-value-xyz'
 
@@ -57,6 +64,7 @@ let server: {
   token: string | null
   botUsername: string | null
   publicBaseUrl: string | null
+  menuButton: MenuButton
   /** Computed at GET time, so "heartbeat N seconds ago" is relative to the read. */
   poller: () => Poller | null
 }
@@ -71,6 +79,26 @@ let deleteCalls: unknown[] = []
 let putFailure: { status: number; code: string } | null = null
 /** When set, a GET waits on it before answering. */
 let getGate: Promise<void> | null = null
+/** When set, a PUT (already recorded in `putCalls`) waits on it before answering. */
+let putGate: Promise<void> | null = null
+let releasePutGate: (() => void) | null = null
+/** Holds every PUT until the returned function is called. afterEach calls it
+ * too, so a test that fails mid-hold does not leave a request hanging into the
+ * next test. */
+function holdPuts(): () => void {
+  let release = () => {}
+  putGate = new Promise<void>((r) => {
+    release = r
+  })
+  releasePutGate = () => {
+    putGate = null
+    releasePutGate = null
+    release()
+  }
+  return releasePutGate
+}
+/** When set, the next successful PUT answers with these fields overriding the stored state. */
+let putAnswerOverride: Record<string, unknown> | null = null
 let postFailure: { status: number; code: string } | null = null
 
 /** A real axios error, carrying the request body where axios carries it. */
@@ -97,6 +125,7 @@ const settingsBody = () => ({
   botId: server.token ? 7012345678 : null,
   botUsername: server.botUsername,
   publicBaseUrl: server.publicBaseUrl,
+  menuButton: server.menuButton,
   poller: server.poller(),
 })
 
@@ -113,6 +142,7 @@ await mockModule(`${CLIENTS}/getApiTelegramSettings`, () => ({
 await mockModule(`${CLIENTS}/putApiTelegramSettings`, () => ({
   putApiTelegramSettings: async (opts: { body: PutBody }) => {
     putCalls.push(structuredClone(opts.body))
+    if (putGate) await putGate
     const fail = (status: number, code: string) => {
       throw httpError(status, { error: code }, opts.body)
     }
@@ -136,7 +166,10 @@ await mockModule(`${CLIENTS}/putApiTelegramSettings`, () => ({
     server.botUsername = token ? 'agentoo_bot' : null
     server.enabled = token === null ? false : body.enabled
     server.publicBaseUrl = body.publicBaseUrl
-    return { data: settingsBody() }
+    if (body.menuButton !== undefined) server.menuButton = body.menuButton
+    const override = putAnswerOverride
+    putAnswerOverride = null
+    return { data: { ...settingsBody(), ...override } }
   },
 }))
 await mockModule(`${CLIENTS}/getApiTelegramUsers`, () => ({
@@ -306,6 +339,7 @@ beforeEach(() => {
     token: null,
     botUsername: null,
     publicBaseUrl: null,
+    menuButton: 'app',
     poller: () => null,
   }
   users = []
@@ -317,10 +351,15 @@ beforeEach(() => {
   putFailure = null
   postFailure = null
   getGate = null
+  putGate = null
+  putAnswerOverride = null
   router = null
 })
 
 afterEach(async () => {
+  await act(async () => {
+    releasePutGate?.()
+  })
   await act(async () => {
     root?.unmount()
   })
@@ -348,6 +387,7 @@ function connectedBot(over: Partial<typeof server> = {}) {
     token: GOOD_TOKEN,
     botUsername: 'agentoo_bot',
     publicBaseUrl: 'https://agentoo.example.org',
+    menuButton: 'app',
     poller: () => ({ state: 'running', detail: null, heartbeatAt: ago(1_000), botId: 7012345678 }),
     ...over,
   }
@@ -646,6 +686,18 @@ test('the enable switch PUTs enabled with the stored app address and no botToken
   expect(badgeText()).toBe('Connected')
 })
 
+// `toEqual` passes over a key whose value is undefined, so the key itself is
+// checked: absent is what tells the server to keep the stored menu-button choice.
+test('the enable switch PUT has no menuButton key, and a stored Command menu stays chosen', async () => {
+  connectedBot({ enabled: false, menuButton: 'commands' })
+  await mount()
+  await click(statusCard().querySelector('[role="switch"]'), 'switch')
+  expect(putCalls).toHaveLength(1)
+  expect(Object.keys(putCalls[0] ?? {}).sort()).toEqual(['enabled', 'publicBaseUrl'])
+  expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
+  expect(checkedMenuOption()).toBe('Command menu')
+})
+
 test('with no token the switch cannot be turned on, and says why', async () => {
   await mount()
   const sw = statusCard().querySelector('[role="switch"]') as HTMLElement
@@ -671,6 +723,7 @@ test('saving sends the token in the PUT, keeps enabled and the app address, and 
   expect(putCalls).toEqual([
     { enabled: false, publicBaseUrl: 'https://agentoo.example.org', botToken: GOOD_TOKEN },
   ])
+  expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
   expect(toastTitles()).toContain('Bot token saved')
   // Configured now: the input is gone, and the replace form opens empty.
   expect(tokenInput()).toBeNull()
@@ -788,6 +841,7 @@ test('"Remove token", confirmed, PUTs botToken: null and the page shows no bot',
   expect(putCalls[0]?.botToken).toBeNull()
   expect('botToken' in (putCalls[0] ?? {})).toBe(true)
   expect(putCalls[0]?.publicBaseUrl).toBe('https://agentoo.example.org')
+  expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
   expect(toastTitles()).toContain('Bot token removed')
   expect(alertDialog()).toBeNull()
   expect(badgeText()).toBe('Off')
@@ -835,9 +889,223 @@ test('saving an https address PUTs it, keeps enabled, and the field shows it as 
   await submit(input.form)
   expect(putCalls).toEqual([{ enabled: false, publicBaseUrl: 'https://box.tailnet.ts.net' }])
   expect('botToken' in (putCalls[0] ?? {})).toBe(false)
+  expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
   expect(toastTitles()).toContain('App address saved')
   expect(labelled(appLinkCard(), 'App address').value).toBe('https://box.tailnet.ts.net')
   expect(text(appLinkCard())).toContain('Saved. The bot opens this address.')
+})
+
+// --- 5b. the menu button choice --------------------------------------------------------
+
+const MENU_LEGEND = 'Bottom-left button in the bot chat'
+const NEEDS_LINK = 'Until an app link is saved, Telegram shows its default button.'
+
+/** The `<fieldset>` whose own first `<legend>` reads MENU_LEGEND. */
+const menuGroup = (): HTMLFieldSetElement => {
+  const found = [...appLinkCard().querySelectorAll('fieldset')].find(
+    (fs) => fs.firstElementChild?.tagName === 'LEGEND' && text(fs.firstElementChild) === MENU_LEGEND,
+  )
+  if (!found) throw new Error('no menu-button fieldset named by its legend')
+  return found
+}
+const idrefText = (el: Element, attr: string) =>
+  (el.getAttribute(attr) ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => text(document.getElementById(id)))
+    .join(' ')
+const menuRadios = () => [...menuGroup().querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+/** A radio's accessible name: its aria-labelledby target, else its label's text. */
+const radioName = (r: HTMLInputElement) =>
+  r.hasAttribute('aria-labelledby') ? idrefText(r, 'aria-labelledby') : text(r.closest('label'))
+const menuRadio = (name: string) => {
+  const found = menuRadios().find((r) => radioName(r) === name)
+  if (!found) throw new Error(`no "${name}" radio`)
+  return found
+}
+const checkedMenuOption = () => {
+  const on = menuRadios().filter((r) => r.checked)
+  return on.length === 1 ? radioName(on[0] as HTMLInputElement) : `${on.length} checked`
+}
+const menuAlerts = () => [...menuGroup().querySelectorAll('[role="alert"]')].map((el) => text(el))
+
+for (const [stored, label] of [
+  ['app', 'App'],
+  ['commands', 'Command menu'],
+] as const) {
+  test(`the menu-button group is named by its legend, and with "${stored}" stored, ${label} is the one checked`, async () => {
+    connectedBot({ menuButton: stored })
+    await mount()
+    const group = menuGroup()
+    // Nothing overrides the legend as the group's name.
+    expect(group.hasAttribute('aria-label')).toBe(false)
+    expect(group.hasAttribute('aria-labelledby')).toBe(false)
+    expect(menuRadios().map((r) => [radioName(r), idrefText(r, 'aria-describedby')])).toEqual([
+      ['App', 'Opens agentoo inside Telegram.'],
+      ['Command menu', "Shows the bot's commands. Use /app to open agentoo."],
+    ])
+    // One group for the browser too: a shared, non-empty name.
+    const names = new Set(menuRadios().map((r) => r.name))
+    expect(names.size).toBe(1)
+    expect([...names][0]).not.toBe('')
+    expect(checkedMenuOption()).toBe(label)
+    expect(problems).toEqual([])
+  })
+}
+
+test('choosing Command menu sends one PUT with the STORED enabled and address, not the draft typed into the field', async () => {
+  connectedBot({ enabled: true, menuButton: 'app' })
+  await mount()
+  const address = labelled(appLinkCard(), 'App address')
+  await type(address, 'https://draft.example.net')
+  await click(menuRadio('Command menu'), 'Command menu radio')
+  expect(putCalls).toEqual([
+    { enabled: true, publicBaseUrl: 'https://agentoo.example.org', menuButton: 'commands' },
+  ])
+  expect('botToken' in (putCalls[0] ?? {})).toBe(false)
+  expect(server.publicBaseUrl).toBe('https://agentoo.example.org')
+  // The draft is still the reader's, still unsaved, and no "saved" toast claims otherwise.
+  expect(labelled(appLinkCard(), 'App address').value).toBe('https://draft.example.net')
+  expect(text(appLinkCard())).toContain('You have unsaved changes.')
+  expect(toastTitles()).not.toContain('App address saved')
+  expect(problems).toEqual([])
+})
+
+test('with no address stored, choosing App sends publicBaseUrl: null, not the origin prefilled in the field', async () => {
+  // Off, with no token: `enabled` false is what is stored and what must go back.
+  server.menuButton = 'commands'
+  await mount()
+  expect(labelled(appLinkCard(), 'App address').value).toBe(window.location.origin)
+  await click(menuRadio('App'), 'App radio')
+  expect(putCalls).toEqual([{ enabled: false, publicBaseUrl: null, menuButton: 'app' }])
+  expect('botToken' in (putCalls[0] ?? {})).toBe(false)
+  expect(checkedMenuOption()).toBe('App')
+  expect(server.publicBaseUrl).toBeNull()
+})
+
+test('while the choice is saving the radio has already moved, and a second change is ignored', async () => {
+  connectedBot({ menuButton: 'app' })
+  await mount()
+  const release = holdPuts()
+  await click(menuRadio('Command menu'), 'Command menu radio')
+  expect(putCalls).toHaveLength(1)
+  expect(checkedMenuOption()).toBe('Command menu')
+  // Changing back while the first save is in flight sends nothing more.
+  await click(menuRadio('App'), 'App radio')
+  expect(putCalls).toHaveLength(1)
+  expect(checkedMenuOption()).toBe('Command menu')
+  await act(async () => {
+    release()
+  })
+  await settle()
+  expect(putCalls).toEqual([
+    { enabled: true, publicBaseUrl: 'https://agentoo.example.org', menuButton: 'commands' },
+  ])
+  expect(checkedMenuOption()).toBe('Command menu')
+})
+
+test('a successful choice is shown from the PUT response, written to the cache without a refetch', async () => {
+  connectedBot({ menuButton: 'app' })
+  await mount()
+  expect(getCalls).toBe(1)
+  await click(menuRadio('Command menu'), 'Command menu radio')
+  expect(putCalls).toHaveLength(1)
+  expect(checkedMenuOption()).toBe('Command menu')
+  expect(getCalls).toBe(1)
+  const cached = client.getQueryData<{ menuButton?: string }>([{ url: '/api/telegram/settings' }])
+  expect(cached?.menuButton).toBe('commands')
+  expect(menuAlerts()).toEqual([])
+})
+
+test('a successful save that the server answers with a different choice shows the server’s', async () => {
+  // What the page shows after a save is what the PUT answered, not what was
+  // clicked: a server that answers 'app' must be what the radio says.
+  connectedBot({ menuButton: 'app' })
+  await mount()
+  putAnswerOverride = { menuButton: 'app' }
+  await click(menuRadio('Command menu'), 'Command menu radio')
+  expect(putCalls).toHaveLength(1)
+  expect(putCalls[0]?.menuButton).toBe('commands')
+  expect(checkedMenuOption()).toBe('App')
+  expect(menuAlerts()).toEqual([])
+})
+
+test('a failed choice puts the stored option back and shows the error in an alert; the next one clears it', async () => {
+  connectedBot({ menuButton: 'app' })
+  await mount()
+  putFailure = { status: 500, code: 'Something odd happened' }
+  await click(menuRadio('Command menu'), 'Command menu radio')
+  expect(putCalls).toHaveLength(1)
+  expect(server.menuButton).toBe('app')
+  expect(checkedMenuOption()).toBe('App')
+  expect(menuAlerts()).toEqual(['Something odd happened'])
+  // The address form's own error slot is not where it went.
+  expect(fieldErrors(appLinkCard())).toEqual([])
+  // Trying again: the alert goes as the new save starts, and this one lands.
+  await click(menuRadio('Command menu'), 'Command menu radio')
+  expect(putCalls).toHaveLength(2)
+  expect(checkedMenuOption()).toBe('Command menu')
+  expect(menuAlerts()).toEqual([])
+})
+
+test('a failure with a known code shows its translated message', async () => {
+  connectedBot({ menuButton: 'commands' })
+  await mount()
+  putFailure = { status: 400, code: 'invalid_public_url' }
+  await click(menuRadio('App'), 'App radio')
+  expect(checkedMenuOption()).toBe('Command menu')
+  expect(menuAlerts()).toEqual([
+    'The app address must be a full https:// address, for example https://agentoo.example.org.',
+  ])
+})
+
+const needsLinkNote = () =>
+  [...menuGroup().querySelectorAll('[data-slot="field-description"]')].find(
+    (el) => text(el) === NEEDS_LINK,
+  ) ?? null
+
+test('App with no stored link: the needs-link note shows and describes the group', async () => {
+  server.menuButton = 'app'
+  await mount()
+  expect(needsLinkNote() ? 'note' : 'none').toBe('note')
+  expect(idrefText(menuGroup(), 'aria-describedby')).toBe(NEEDS_LINK)
+})
+
+test('Command menu with no stored link: no needs-link note', async () => {
+  server.menuButton = 'commands'
+  await mount()
+  expect(needsLinkNote() ? 'note' : 'none').toBe('none')
+  expect(text(appLinkCard())).not.toContain(NEEDS_LINK)
+  expect(menuGroup().hasAttribute('aria-describedby')).toBe(false)
+})
+
+test('App with a stored link: no needs-link note', async () => {
+  connectedBot({ menuButton: 'app' })
+  await mount()
+  expect(needsLinkNote() ? 'note' : 'none').toBe('none')
+  expect(text(appLinkCard())).not.toContain(NEEDS_LINK)
+})
+
+test('an unsaved draft in the address field does not count as a link for the note', async () => {
+  server.menuButton = 'app'
+  await mount()
+  await type(labelled(appLinkCard(), 'App address'), 'https://draft.example.net')
+  expect(needsLinkNote() ? 'note' : 'none').toBe('note')
+})
+
+test('switching from Command menu to App with no stored link brings the note up', async () => {
+  server.menuButton = 'commands'
+  await mount()
+  expect(needsLinkNote() ? 'note' : 'none').toBe('none')
+  await click(menuRadio('App'), 'App radio')
+  expect(checkedMenuOption()).toBe('App')
+  expect(needsLinkNote() ? 'note' : 'none').toBe('note')
+})
+
+test('the How to use card lists /app as a command', async () => {
+  await mount()
+  const commands = [...card('How to use it').querySelectorAll('li code')].map((el) => text(el))
+  expect(commands).toContain('/app')
 })
 
 // --- 6. allowed users -----------------------------------------------------------------

@@ -55,6 +55,7 @@ const TRANS_KEYS: Record<string, string[]> = {
   'telegram.howTo.new': ['cmd'],
   'telegram.howTo.sessions': ['cmd'],
   'telegram.howTo.mode': ['cmd'],
+  'telegram.howTo.app': ['cmd'],
 }
 
 const featureDir = fileURLToPath(new URL('../src/features/telegram', import.meta.url))

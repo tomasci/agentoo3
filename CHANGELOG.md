@@ -2,6 +2,12 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.183 — 2026-12-03
+
+### Improved
+- System → Telegram lets you choose what the bot chat's bottom-left button shows, agentoo itself or the command menu.
+- A new /app command opens agentoo from the bot (a session's own page when used in its topic); the Open in app buttons under answers work either way.
+
 ## 1.5.182 — 2026-12-03
 
 ### New

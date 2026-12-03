@@ -729,8 +729,9 @@ session its own topic:
   project's ten most recent sessions in a topic; `/help` lists the commands.
 - Text, photos and files in a topic go to that session (files up to 20 MB, and
   an album is one prompt). `/code` and `/qa` switch the topic's mode, `/stop`
-  interrupts the turn, and any other `/command` is passed to the agent as your
-  message. A session with no title is named after your first message.
+  interrupts the turn, `/app` opens that session in the app, and any other
+  `/command` is passed to the agent as your message. A session with no title is
+  named after your first message.
 - While a turn runs, a live "Thinking…" preview shows the agent's latest steps,
   with a Stop button that interrupts the turn. The final answer arrives as soon
   as the turn ends, as a message with "Open in app" and mode buttons. If you
@@ -740,8 +741,11 @@ session its own topic:
 - Renaming a session renames its topic. Deleting a session leaves a notice in
   its topic, which stays for you to delete. After downtime the bot sends the
   last three answers it missed, marked as sent while it was offline.
-- The bot's menu button opens agentoo itself as a Telegram Mini App (once the
-  app link is set).
+- The chat's bottom-left button is either agentoo itself as a Telegram Mini App
+  (the default, once the app link is set) or Telegram's command menu; choose on
+  **System → Telegram**. Telegram allows only one of the two, so with the command
+  menu chosen, `/app` (listed in it) opens agentoo, and in a topic it opens that
+  session.
 
 **Setup**
 

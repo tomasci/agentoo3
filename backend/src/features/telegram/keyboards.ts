@@ -31,6 +31,18 @@ export function openInAppButton(
   }
 }
 
+/** A lone "Open in app" button for one session, or nothing when the web UI has
+ * no address. What /app answers with inside a topic. */
+export function openSessionKeyboard(
+  publicBaseUrl: string | null,
+  projectId: string,
+  sessionId: string,
+  locale: Locale,
+): InlineKeyboardMarkup | undefined {
+  const open = openInAppButton(publicBaseUrl, projectId, sessionId, locale)
+  return open ? { inline_keyboard: [[open]] } : undefined
+}
+
 /** Shows the topic's current mode, and switches to the other one when pressed.
  * The callback names the mode to switch *to*, not "toggle": a press on a stale
  * keyboard then does what its label said, instead of undoing a newer change. */

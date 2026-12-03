@@ -30,6 +30,16 @@ export const telegramPollerStatusSchema = z.object({
   }),
 })
 
+/** What the bottom-left button of the bot's chat shows. Telegram has one such
+ * button and it is either the command menu or a Mini App launcher, never both,
+ * which is why the choice is stored rather than derived. */
+export const telegramMenuButtonSchema = z.enum(['app', 'commands'])
+export type TelegramMenuButton = z.infer<typeof telegramMenuButtonSchema>
+
+const menuButtonDescription =
+  '`app` opens agentoo as a Mini App (needs `publicBaseUrl`; without one Telegram’s default ' +
+  'button is used). `commands` shows the bot’s command menu, and `/app` then opens agentoo.'
+
 export const telegramSettingsResponseSchema = z.object({
   enabled: z.boolean(),
   configured: z
@@ -40,6 +50,9 @@ export const telegramSettingsResponseSchema = z.object({
   publicBaseUrl: z.string().nullable().openapi({
     description: 'Where the web UI is reachable from the phone, without a trailing slash',
     example: 'https://agentoo.example.org',
+  }),
+  menuButton: telegramMenuButtonSchema.openapi({
+    description: `What the bot chat’s menu button shows. ${menuButtonDescription}`,
   }),
   poller: telegramPollerStatusSchema.nullable().openapi({
     description: 'Null until the bot process has reported once',
@@ -63,6 +76,9 @@ export const updateTelegramSettingsSchema = z.object({
         'Absent keeps the stored token. A string is checked with Telegram (getMe) and stored. ' +
         'Null clears the token, the bot identity, and forces `enabled` off.',
     }),
+  menuButton: telegramMenuButtonSchema.optional().openapi({
+    description: `Absent keeps the stored choice. ${menuButtonDescription}`,
+  }),
 })
 export type UpdateTelegramSettingsInput = z.infer<typeof updateTelegramSettingsSchema>
 

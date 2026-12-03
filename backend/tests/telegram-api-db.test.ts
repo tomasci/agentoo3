@@ -98,13 +98,14 @@ dbTest('GET on a fresh database is the disabled, unconfigured default', () => {
       botId: null,
       botUsername: null,
       publicBaseUrl: null,
+      menuButton: 'app',
       poller: null,
     },
   })
 })
 
 dbTest(
-  'GET returns exactly the six documented fields once a token is stored, never the token',
+  'GET returns exactly the seven documented fields once a token is stored, never the token',
   () => {
     const f = fact('saveToken')
     expect(f.get.keys).toEqual([
@@ -112,6 +113,7 @@ dbTest(
       'botUsername',
       'configured',
       'enabled',
+      'menuButton',
       'poller',
       'publicBaseUrl',
     ])
@@ -152,6 +154,7 @@ dbTest('a new token is checked with getMe, trimmed, stored, and its bot identity
     botId: 4242,
     botUsername: 'agentoo_test_bot',
     publicBaseUrl: null,
+    menuButton: 'app',
     poller: null,
   })
   expect(f.save.telegramCalls).toEqual(['/bot<T>/getMe'])
@@ -226,6 +229,7 @@ dbTest('null clears the token, bot id and username, and forces enabled off', () 
       botId: null,
       botUsername: null,
       publicBaseUrl: 'https://x.example.org',
+      menuButton: 'app',
       poller: null,
     },
   })
@@ -319,6 +323,108 @@ for (const name of ['tooLong', 'wrongType', 'missingEnabled', 'malformedJson']) 
     expect(f.storedUnchanged).toBe(true)
     expect(f.telegramCalls).toEqual([])
   })
+}
+
+// --- menuButton ------------------------------------------------------------------------
+// See section 13 of the child. The legacy row is written straight into
+// system_settings in the shape every row had before menuButton existed.
+
+const LEGACY_URL = 'https://legacy.example.org'
+
+dbTest(
+  'a stored row from before menuButton reads as app, with the token and everything else kept',
+  () => {
+    const f = fact('menuButton')
+    expect(f.rawLegacyHasMenuButton).toBe(false)
+    expect(f.legacyGet).toEqual({
+      status: 200,
+      body: {
+        enabled: true,
+        configured: true,
+        botId: 4242,
+        botUsername: 'agentoo_test_bot',
+        publicBaseUrl: LEGACY_URL,
+        menuButton: 'app',
+        poller: expect.anything(),
+      },
+    })
+    expect(f.legacyRead).toEqual({
+      tokenKept: true,
+      enabled: true,
+      botId: 4242,
+      botUsername: 'agentoo_test_bot',
+      publicBaseUrl: LEGACY_URL,
+      menuButton: 'app',
+      enabledAt: '2026-06-01T10:00:00.000Z',
+      updatedAt: '2026-06-01T10:00:00.000Z',
+    })
+    expect(f.legacyWarned).toBe(false)
+  },
+)
+
+dbTest('the bot reading that old row starts with its token and the web_app menu button', () => {
+  const f = fact('menuButton').legacyBot
+  expect(f.tokensUsed).toEqual([true])
+  expect(f.menuButtons).toEqual([
+    { type: 'web_app', text: 'agentoo', web_app: { url: LEGACY_URL } },
+  ])
+  expect(f.state).toBe('running')
+})
+
+dbTest('a PUT without menuButton on the old row keeps the token and stores the default', () => {
+  const f = fact('menuButton')
+  expect(f.legacyPut.status).toBe(200)
+  expect(f.legacyPut.body.configured).toBe(true)
+  expect(f.legacyPut.body.menuButton).toBe('app')
+  expect(f.afterLegacyPut).toEqual({ tokenKept: true, menuButton: 'app' })
+})
+
+dbTest('PUT menuButton commands: stored, returned, updatedAt bumped, token kept', () => {
+  const f = fact('menuButton')
+  expect(f.toCommands.status).toBe(200)
+  expect(f.toCommands.body.menuButton).toBe('commands')
+  expect(f.commandsStored).toBe('commands')
+  expect(f.commandsTokenKept).toBe(true)
+  expect(f.updatedAtBumped).toBe(true)
+})
+
+dbTest('the bot re-applies a changed menuButton on its next tick, and only then', () => {
+  const f = fact('menuButton')
+  expect(f.commandsBot).toEqual([{ type: 'commands' }])
+  expect(f.unchangedTick).toEqual([])
+  expect(f.backBot).toEqual([{ type: 'web_app', text: 'agentoo', web_app: { url: LEGACY_URL } }])
+})
+
+dbTest('a PUT without menuButton keeps the stored choice (and still bumps updatedAt)', () => {
+  const f = fact('menuButton')
+  expect(f.keep).toEqual({ status: 200, menuButton: 'commands' })
+  expect(f.keepStored).toBe('commands')
+  expect(f.keepBumped).toBe(true)
+  expect(f.back).toEqual({ status: 200, menuButton: 'app' })
+  expect(f.backStored).toBe('app')
+})
+
+for (const name of ['unknown', 'null', 'capitalised', 'empty', 'number', 'object']) {
+  dbTest(`PUT menuButton ${name}: 400 Validation failed, nothing stored, nobody called`, () => {
+    expect(fact('menuButton').invalid[name]).toEqual({
+      status: 400,
+      error: 'Validation failed',
+      storedUnchanged: true,
+      telegramCalls: 0,
+    })
+  })
+}
+
+for (const name of ['unknown', 'null']) {
+  dbTest(
+    `a stored menuButton ${name} is a malformed row: the default, with a warning naming it`,
+    () => {
+      const f = fact('menuButton').storedInvalid[name]
+      expect(f.status).toBe(200)
+      expect(f.body).toMatchObject({ enabled: false, configured: false, menuButton: 'app' })
+      expect(f.warning).toContain('menuButton')
+    },
+  )
 }
 
 // --- token hygiene, across the whole run ---------------------------------------------
