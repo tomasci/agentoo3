@@ -272,6 +272,7 @@ test('the workspace opens as one system tab, showing system navigation only', as
     '/storage',
     '/ports',
     '/usage',
+    '/telegram',
     '/settings',
   ])
   expect(navLinks().some((href) => href?.startsWith('/projects'))).toBe(false)

@@ -774,6 +774,15 @@ export async function updateSession(id: string, input: UpdateSessionInput): Prom
     })
     .where(eq(sessions.id, id))
 
+  // After the row commits, and only for a title that was actually sent: the
+  // other two fields have no live reader, and an unconditional publish would
+  // announce a rename on a change of budget. A failure to publish costs a
+  // listener its live title, not the rename, so it never fails the request —
+  // `publishSessionEvent` swallows and logs it.
+  if (input.title !== undefined) {
+    await publishSessionEvent({ kind: 'session', sessionId: id, title: input.title })
+  }
+
   return getSession(id)
 }
 

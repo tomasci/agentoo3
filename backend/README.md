@@ -1,18 +1,24 @@
 # backend
 
-Hono API plus a separate worker, driving the **Claude Agent SDK**.
+Hono API, a separate worker and a Telegram bot, driving the **Claude Agent SDK**.
 
-## Why two processes
+## Why three processes
 
 A Claude session runs for minutes. It cannot live inside an HTTP request, so the
 worker owns sessions and the API only talks to it through Redis. Restarting the
 API never kills a running agent.
 
+The Telegram bot is a third process for a different reason: it holds one
+long-polling connection to Telegram and keeps a live "Thinking…" draft going in
+people's chats while a turn runs, and neither should be dropped by an API
+restart, which every deploy does. See "Telegram" below.
+
 ```
-API      (src/index.ts)   REST + SSE, owns Postgres reads/writes
-worker   (src/worker.ts)  project setup now, Claude sessions next
-Redis                     BullMQ queues + pub/sub for live output
-Postgres                  projects, sessions, and every SDK message
+API      (src/index.ts)     REST + SSE, owns Postgres reads/writes
+worker   (src/worker.ts)    project setup now, Claude sessions next
+telegram (src/telegram.ts)  the Telegram bot: long polling out, no listening port
+Redis                       BullMQ queues + pub/sub for live output (the bot follows it too)
+Postgres                    projects, sessions, and every SDK message
 ```
 
 ## Why the Agent SDK, not the Messages API
@@ -1170,11 +1176,249 @@ a session turn's own recovery follows (see "A turn that was killed is not a
 turn that failed" above). The next occurrence proceeds normally regardless.
 
 
+## Telegram
+
+A Telegram bot for driving sessions from a phone. It is configured entirely in
+the web UI (System → Telegram); there is nothing to set in `.env` and nothing
+for the installer to ask. The one optional variable, `TELEGRAM_API_BASE_URL`, is
+for development and tests only (see "Architecture").
+
+### Architecture
+
+- **A process of its own.** `bun src/telegram.ts` (`bun run start:telegram`, or
+  `bun run dev:telegram` in watch mode), installed as the systemd unit
+  `agentoo-telegram` next to `agentoo-api` and `agentoo-worker` (and as the
+  `telegram` service in the dev `compose.yaml`). It is small and independent of
+  the worker's memory settings: it runs no agents.
+- **Long polling, outbound only.** It calls `getUpdates` on Telegram's Bot API,
+  so nothing listens and nothing is exposed to the internet. Telegram allows
+  only one `getUpdates` client per bot, which is why a second poller on the same
+  token is a problem: see "Troubleshooting". Updates are consumed at most once:
+  the offset is stored before an update is handled, so a crash in the middle of
+  one loses that update instead of replaying a prompt as a second agent turn.
+  Messages sent before the bot was enabled are ignored, being a backlog Telegram
+  held while it was off.
+- **`TELEGRAM_API_BASE_URL` (optional, development and tests only).** Blank,
+  the default, means `api.telegram.org`. Set to an `http(s)` URL it is where both
+  the bot process and the token check on System → Telegram send their Bot API
+  calls, so a developer or a test can point them at a fake Telegram. The bot
+  token is part of every request path, so whatever host this names receives it:
+  never set it to a host you do not control. Production leaves it unset.
+- **Configuration is in `system_settings`, two keys, one writer each.**
+  `telegram` is written only by the API (the on/off switch, the bot token and
+  the identity `getMe` returned for it, and the app link, `publicBaseUrl`);
+  `telegram_poller` is written only by the bot (its state, a detail line, a
+  heartbeat, the bot it is polling, its resume point, and the allowlist as it
+  last saw it). The two processes never write the same row, so neither needs a
+  lock against the other. The bot re-reads `telegram` every five seconds and
+  notices a change by comparing `updatedAt`, so enabling it, rotating the token
+  or changing the app link takes effect without a restart; the allowlist is
+  checked on every update, so an edit applies at once. `GET
+  /api/telegram/settings` never returns the token: it says `configured` and
+  nothing more.
+- **The poller's state is one of four.** `idle`: the bot is off, has no token,
+  or its process stopped (the detail line then says so). `running`: polling; the
+  detail line carries any warning, such as a setting or the command menu that
+  Telegram refused, which the bot goes on without. `conflict`: another
+  `getUpdates` client holds the token (a second bot process, or a webhook), so
+  the bot backs off for 30 seconds and tries again. `error`: Telegram rejected
+  the token, could not be reached, or polling failed; it retries with a delay
+  that grows to 30 seconds, except for a token Telegram rejected at startup,
+  which waits until it is replaced.
+- **Two tables** (migration `0017`). `telegram_users` is the allowlist: the
+  Telegram user id (which is also the id of their private chat with the bot),
+  an operator's label, a default mode, and what the bot has learned about them
+  (display name, language, and `unreachable_at` when Telegram refused delivery
+  to them). `telegram_topics` binds one Telegram topic, `(chat_id,
+  message_thread_id)`, to one session, with the topic's mode and
+  `last_relayed_seq`, the position up to which the session's turns have been
+  relayed. Deleting a session
+  leaves its row behind with a null `session_id` (a tombstone): within a
+  supervisor tick the bot posts a notice in the topic ("This session was deleted
+  in agentoo. This topic is no longer linked; you can delete it.") and drops the
+  row. It does **not** delete or close the topic, which is left for the user to
+  delete. A notice that cannot be sent is retried on later ticks, five attempts
+  in all; if the user blocked the bot or already deleted the topic, the row goes
+  at once. Removing a user from the allowlist drops their bindings and leaves
+  the sessions.
+- **It consumes the session event stream.** One Redis connection
+  (`subscribeAllSessions`, a `PSUBSCRIBE agentoo:session:*`) filtered to the
+  sessions the bot follows, so the cost does not grow with the sessions. The
+  event kinds it acts on are `message` (a transcript entry was appended: the
+  agent's tool calls, summaries and remarks become the draft's step lines, and a
+  claimed prompt means a turn started), `status` (`running` or `queued` starts a
+  draft; `idle`, `completed`, `failed` or `interrupted` with no `turn` event
+  within ten seconds clears it, delivers whatever finished, and for a `failed`
+  session that sent nothing posts its error), `turn` (a turn ended, with how and,
+  when it went wrong, why) and `session` (the title changed, so the topic is
+  renamed). An answer is never taken from the events: on a `turn` event the bot
+  reads the ended turns after the topic's `last_relayed_seq` from the database,
+  sends them oldest first, and moves the cursor past each only after its message
+  went out. Delivery is best-effort, as for browsers (see "Streaming it out"),
+  and this is why a missed event costs only a delay: a restarted bot catches up
+  from the cursor by the same code, instead of trusting pub/sub.
+- **Topics are sessions.** Private chats run in Telegram's Threaded Mode: the root
+  chat is a lobby and each topic is one session, named `<project> · <title>`
+  ("new session" until it has a title). Only private chats with a user on the
+  allowlist are served; anyone else gets no reply and nothing of theirs is
+  stored. The bot's own messages are in Russian for a user whose Telegram
+  language is `ru` (or `ru-…`) and in English for everyone else.
+- **The lobby.** `/start` and `/help` show the help (with an "Open agentoo"
+  button when the app link is set). `/new [title]` offers the projects that are
+  ready, eight to a page, then an agent; `/sessions` offers any project, then its
+  ten most recently active sessions, each marked with its status. A menu left
+  idle for 30 minutes expires ("send the command again"). `/mode`, `/code`, `/qa`
+  and `/stop` answer that they work inside a topic, and anything else gets a
+  one-line hint. Telegram's own command menu lists only `/new`, `/sessions` and
+  `/help` (with Russian descriptions for Russian clients).
+- **The agent picker.** `/new` offers the library's agents with `role:
+  orchestrator`, read from the same place as the web UI's new-session form, with
+  `orchestrator` first and the rest in the order the library lists them. With
+  exactly one it does not ask and creates the session at once; with none it says
+  the library has no orchestrator yet. A title given to `/new` (one line, at most
+  200 characters) becomes the session's title.
+- **Opening an existing session.** `/sessions` makes a topic for it and shows its
+  last answer; if a turn is running, the topic shows its draft and receives its
+  answer when it ends. A session has at most one topic per chat: asking again
+  links to the one it has.
+- **Inside a topic.** Text goes to the session as a prompt. `/code` and `/qa`
+  switch the topic's mode, `/mode` shows it (`/mode code` and `/mode qa` set it),
+  and `/stop` interrupts the running turn, or says nothing is running. A topic
+  starts in its user's default mode (set per user on System → Telegram); in Q&A
+  the agent only answers and changes nothing. `/help` and `/start` show the help,
+  `/new` and `/sessions` ask to be used in the main chat, and any other slash
+  word, such as `/compact`, is not the bot's to refuse: it goes to the agent as
+  the prompt, as typed. A session with no title takes one from the first prompt
+  (one line of about 60 characters; the caption or the file name when the prompt
+  was a file), which renames the topic.
+- **Files.** A photo (its largest size) or a document is downloaded and attached
+  to the session; its caption is the prompt, or "See the attached file." when
+  there is none. Telegram does not let a bot download more than 20 MB, so a bigger
+  file gets a reply saying so; a file the app itself refuses (a size or type it
+  does not keep) is refused with the app's own message. An album is attached
+  picture by picture, but its prompt is sent once, 1.2 seconds after the last
+  picture, with the first caption it carried. Voice, audio, video (video
+  notes and GIFs too), stickers, locations, contacts, polls, venues and dice get a
+  "not supported" reply.
+- **While a turn runs** the bot shows a draft (`sendMessageDraft`), not a
+  message: empty at first, which Telegram displays as "Thinking…", then the last
+  six steps (tool calls with their main argument, summaries, and the agent's own
+  remarks), with a Stop button (`can_stop`) that interrupts the turn like `/stop`.
+  Updates to one chat are at least 1.5 seconds apart, and the draft is re-sent
+  every 20 seconds because Telegram lets it fade, along with a typing indicator.
+  If the Bot API does not know `sendMessageDraft` (a 404), the bot falls back to
+  the typing indicator alone. A draft with no sign of life for two minutes has
+  its session's status checked, so a lost event cannot leave "Thinking…" up for
+  ever.
+- **The answer** is sent when the turn ends: the agent's markdown converted to
+  Telegram's HTML and split at its length limit, or, when that would take more
+  than eight messages, a preview plus the whole text as `reply.md`. Under it go an
+  "Open in app" button (only when the app link is set; it opens agentoo as a Mini
+  App) and a button that shows the topic's mode and switches it. A turn that did
+  not end normally opens with a line saying how: "⚠️ Stopped: turn limit
+  reached", "…API error", "…execution error" or "…budget exhausted", "❌ Failed",
+  "⚠️ Stalled", "⏹ Interrupted", "⚠️ The turn was abandoned", "⚠️ The turn was
+  lost: the worker stopped", or "⚠️ The turn ended without a clear result" for an
+  outcome the bot does not know. All but the turn limit, the budget and an
+  interruption add the worker's detail, cut to 300 characters, and whatever text
+  the turn did produce follows. A turn that ended normally with no text says
+  "Done (no text reply)."
+- **Automatic continuations and queued messages.** `continuing` (the worker re-ran the
+  turn on its own after, say, a tool call the harness cancelled) is not an
+  answer: nothing is sent and the draft carries on into the next turn. `drained`
+  (the turn finished its own prompt, and a message sent meanwhile is queued as
+  the next turn) is one: its answer is sent at once, a `drained` turn that said
+  nothing is skipped, and a fresh draft opens for the next turn. A `status` event
+  for that turn that arrives before or after finds the draft already there, so a
+  topic never has two.
+- **Catching up and failing to send.** Whenever the bot starts or is
+  reconfigured it looks at every topic's cursor and sends what ended while nobody
+  was relaying: the three newest per topic at most, each marked "(while the bot
+  was offline)", the older ones skipped and the cursor moved past them. On the
+  live path, a topic with more than ten turns waiting gets the newest ten. A send
+  that fails is retried on the five-second tick, up to five attempts, and then
+  waits and goes out with the next answer in that topic. If the user blocked the
+  bot, they are marked unreachable (cleared when they next write) and the cursor
+  stays where it was, so the answers are still there to send. If they deleted the
+  topic in Telegram, the binding is dropped and the session is left alone.
+- **The bot configures Threaded Mode itself.** Each time it starts or is
+  reconfigured it turns on topics and the topic sidebar and disables user-created
+  topics (Bot API 10.5, `setMySettings`), publishes its command menu and sets the
+  menu button; a call Telegram refuses becomes a warning in the state's detail
+  line and the bot carries on. If a Telegram client is too old to show topics,
+  enable **Threaded Mode** in the @BotFather Mini App under Bot Settings →
+  Threads.
+- **The menu button is a Mini App.** With an app link set, it opens agentoo
+  itself there; without one it is Telegram's default. Telegram Web runs Mini Apps
+  in an iframe on web.telegram.org, which is why nginx sends
+  `Content-Security-Policy: frame-ancestors 'self' https://web.telegram.org`
+  instead of `X-Frame-Options: SAMEORIGIN` (`scripts/66-install-nginx.sh`). The
+  native apps use a webview and never needed it.
+
+### Setup
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token.
+2. In agentoo open **System → Telegram** and paste the token. Saving checks it
+   with Telegram (`getMe`) before anything is stored.
+3. Add your numeric Telegram user id to the allowlist. The page links to
+   **@userinfobot**, which tells you yours.
+4. Set the app link: the `https` address of agentoo your phone can reach. A
+   Tailscale-only install has one if `tailscale serve` is on
+   (`https://<name>.ts.net`), and so does one with its own domain. It is what
+   "Open in app" and the Mini App point at, and it must be `https`.
+5. Turn it on, open the bot in Telegram and press **Start**. A bot cannot start a
+   chat itself, so everyone on the allowlist has to do the same once.
+
+The bot itself works from anywhere, because it only makes outbound requests.
+The Mini App is a web page served by this server, so it loads only on devices
+that can reach it: on a Tailscale-only install, that means Tailscale is on.
+
+### Security
+
+**Anyone in the allowlist can run agents on this server, which is equivalent to
+shell access.** A session's agent runs commands as the service account, with the
+projects' checkouts and the deploy keys in reach. Treat the allowlist like the
+list of people with an SSH login, and add only ids you have checked. An id that
+is not on it is ignored. Changes to the allowlist are announced in Telegram to
+the users already on it, so an addition you did not make does not go unnoticed:
+every five seconds the bot compares the list with the one it last saw (kept in
+the poller's state, so a change made while it was down is reported when it comes
+back), and each person who was on both lists and is not marked unreachable gets
+a message naming the ids added and removed, with the label or name where it
+knows one, and pointing at the Telegram settings. The first look only records the list, and
+someone just added or removed is told nothing.
+
+The bot token is a credential and is stored in the database, so it is also in the
+database backups (`BACKUPS_DIR`, mode 0700). The API never returns it, and it is
+kept out of the logs. If it leaks, revoke it with @BotFather (`/revoke`) and paste the
+new one.
+
+### Troubleshooting
+
+The status panel on System → Telegram shows the poller's last report.
+
+| What you see | What it means |
+|---|---|
+| State `idle` | The bot is off or has no token, or its process was stopped (the detail line says "The bot process stopped."). |
+| State `conflict` | Another process is polling the same token, so this bot backed off. Telegram allows one `getUpdates` client per bot. Most often a dev stack (the repo's `compose.yaml`, or a second checkout) with the same token saved in its own database. Stop that one, or give it a bot of its own. |
+| "The bot process isn't running", or a heartbeat that stopped moving | `systemctl status agentoo-telegram` and `journalctl -u agentoo-telegram -n 50`. A state of `running` with an old heartbeat means it died without saying so. |
+| State `error` | The detail line says why. The bot only needs outbound HTTPS to Telegram, so also check that this host can reach it. A token Telegram rejects when the bot starts is not retried until you save a valid one; other errors are retried. |
+| Saving the token fails | `invalid_token`: Telegram does not know it, so check it for a stray space or a truncated paste. `telegram_unreachable`: Telegram did not answer within ten seconds, so nothing was stored and trying again is safe. |
+| No topics, or the bot talks only in the main chat | Threaded Mode is off for this bot: see "The bot configures Threaded Mode itself" above. |
+| A user stopped receiving messages | `unreachable_at` is set when Telegram refuses delivery because they blocked the bot or never pressed Start. It clears on their next message to it. |
+| An answer did not arrive | A failed send is retried five times; after that it goes out with the next answer in the topic, or when the bot next restarts (the last three, marked as sent while it was offline). The log names the topic. |
+| A topic says its session was deleted | The session is gone in agentoo. The bot leaves the topic in Telegram for you to delete. |
+
+Per Telegram's Bot Developer Terms §6.2.6, enabling topics in private chats adds a
+15% fee on Telegram Stars purchases in that bot. This bot sells nothing, so it
+never applies here.
+
 ## Commands
 
 ```
 bun run dev          # API, watch mode
 bun run dev:worker   # worker, watch mode
+bun run dev:telegram # Telegram bot, watch mode
 bun run typecheck
 bun run lint
 bun run db:generate  # after editing src/db/schema.ts

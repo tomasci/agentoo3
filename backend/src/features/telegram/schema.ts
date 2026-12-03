@@ -1,0 +1,112 @@
+// `@hono/zod-openapi`'s own `z`, not bare 'zod', for the reason
+// features/system/schema.ts opens with: importing it is what adds `.openapi()`
+// to every schema, and the bot process imports this module with no
+// OpenAPIHono anywhere in its import graph.
+import { z } from '@hono/zod-openapi'
+import { turnModeSchema } from '@/features/sessions/schema'
+
+// --- settings ----------------------------------------------------------------
+
+/** What the poller last reported. `conflict` means another getUpdates client
+ * is polling the same bot, so this one backed off. */
+export const telegramPollerStateNameSchema = z.enum(['idle', 'running', 'conflict', 'error'])
+
+export const telegramPollerStatusSchema = z.object({
+  state: telegramPollerStateNameSchema,
+  detail: z
+    .string()
+    .nullable()
+    .openapi({ description: 'Why, when the state is not a healthy one' }),
+  heartbeatAt: z.iso
+    .datetime()
+    .nullable()
+    .openapi({
+      description:
+        'When the bot last said it was alive. A state of `running` with an old heartbeat is a ' +
+        'bot that died without saying so; how old counts as old is the caller’s call.',
+    }),
+  botId: z.number().int().nullable().openapi({
+    description: 'The bot the poller is actually polling, which can lag a token change',
+  }),
+})
+
+export const telegramSettingsResponseSchema = z.object({
+  enabled: z.boolean(),
+  configured: z
+    .boolean()
+    .openapi({ description: 'Whether a bot token is stored. The token itself is never returned.' }),
+  botId: z.number().int().nullable(),
+  botUsername: z.string().nullable(),
+  publicBaseUrl: z.string().nullable().openapi({
+    description: 'Where the web UI is reachable from the phone, without a trailing slash',
+    example: 'https://agentoo.example.org',
+  }),
+  poller: telegramPollerStatusSchema.nullable().openapi({
+    description: 'Null until the bot process has reported once',
+  }),
+})
+export type TelegramSettingsDto = z.infer<typeof telegramSettingsResponseSchema>
+
+export const updateTelegramSettingsSchema = z.object({
+  enabled: z.boolean(),
+  publicBaseUrl: z.string().trim().max(2048).nullable().openapi({
+    description: 'An absolute https URL, or null for none',
+  }),
+  botToken: z
+    .string()
+    .trim()
+    .max(256)
+    .nullable()
+    .optional()
+    .openapi({
+      description:
+        'Absent keeps the stored token. A string is checked with Telegram (getMe) and stored. ' +
+        'Null clears the token, the bot identity, and forces `enabled` off.',
+    }),
+})
+export type UpdateTelegramSettingsInput = z.infer<typeof updateTelegramSettingsSchema>
+
+// --- allowlist ---------------------------------------------------------------
+
+export const telegramUserSchema = z.object({
+  telegramUserId: z.number().int().openapi({
+    description:
+      'Telegram’s numeric user id, which is also the id of their private chat with the bot',
+  }),
+  label: z.string().nullable().openapi({ description: 'The operator’s own note' }),
+  displayName: z.string().nullable().openapi({
+    description: 'Taken from Telegram by the bot the first time the user writes to it',
+  }),
+  defaultMode: turnModeSchema,
+  unreachableAt: z.iso.datetime().nullable().openapi({
+    description:
+      'When Telegram refused delivery because the user blocked the bot; cleared on their next message',
+  }),
+  createdAt: z.iso.datetime(),
+})
+export type TelegramUserDto = z.infer<typeof telegramUserSchema>
+
+const labelSchema = z.string().trim().max(100).nullable().openapi({
+  description: 'Free text. Blank is stored as no label.',
+})
+
+export const createTelegramUserSchema = z.object({
+  telegramUserId: z.number().int().positive().safe(),
+  label: labelSchema.optional(),
+})
+export type CreateTelegramUserInput = z.infer<typeof createTelegramUserSchema>
+
+export const updateTelegramUserSchema = z.object({
+  label: labelSchema.optional(),
+  defaultMode: turnModeSchema.optional(),
+})
+export type UpdateTelegramUserInput = z.infer<typeof updateTelegramUserSchema>
+
+export const telegramUserIdParamSchema = z.object({
+  telegramUserId: z.coerce
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .openapi({ param: { name: 'telegramUserId', in: 'path' }, example: 123456789 }),
+})

@@ -158,7 +158,7 @@ distro_pkgs_available() {
   # `|| true`: awk's early `exit` closes the pipe before apt-cache is done
   # writing the rest of its output, and the resulting SIGPIPE would otherwise
   # read as a real failure under `set -o pipefail` and take the whole script
-  # down with it (see backend_units_exist's comment above for the same trap).
+  # down with it (see unit_file_exists's comment above for the same trap).
   cand="$(apt-cache policy docker-compose-v2 2>/dev/null | awk '/Candidate:/{print $2; exit}' || true)"
   [[ -n "$cand" && "$cand" != "(none)" ]]
 }
@@ -170,13 +170,15 @@ distro_pkgs_available() {
 # script) that SIGPIPE shows up as a non-zero pipeline status even though the
 # match *was* found, which silently flips the `if` below to its else branch.
 # A one-shot capture has no live pipe for an early exit to break.
-backend_units_exist() {
+unit_file_exists() {
   local unit_files=""
   has_systemd && unit_files="$(systemctl list-unit-files 2>/dev/null || true)"
-  grep -q "^${APP_NAME}-api\.service" <<<"$unit_files"
+  grep -q "^${1}\.service" <<<"$unit_files"
 }
 
-# Same reasoning as backend_units_exist: capture, then grep, never pipe.
+backend_units_exist() { unit_file_exists "${APP_NAME}-api"; }
+
+# Same reasoning as unit_file_exists: capture, then grep, never pipe.
 docker_user_has_drop() {
   local rules
   rules="$(as_root iptables -w 5 -S DOCKER-USER 2>/dev/null || true)"
@@ -231,9 +233,9 @@ print_plan() {
   fi
 
   if backend_units_exist; then
-    log_info "[dry-run] Would restart ${APP_NAME}-api / ${APP_NAME}-worker only if group membership changed"
+    log_info "[dry-run] Would restart ${APP_NAME}-api / ${APP_NAME}-worker / ${APP_NAME}-telegram only if group membership changed"
   else
-    log_info "[dry-run] ${APP_NAME}-api/-worker do not exist yet; the backend step starts them with"
+    log_info "[dry-run] ${APP_NAME}-api/-worker/-telegram do not exist yet; the backend step starts them with"
     log_info "[dry-run]   the docker group already in place — no restart needed here"
   fi
 
@@ -533,12 +535,18 @@ svc_is_active docker || die "docker.service did not start. Check: journalctl -u 
 # --- restart the backend units if group membership changed --------------------
 if (( groups_changed )); then
   if backend_units_exist; then
-    log_warn "Restarting ${APP_NAME}-api and ${APP_NAME}-worker so they pick up the docker group now —"
+    log_warn "Restarting ${APP_NAME}-api, ${APP_NAME}-worker and ${APP_NAME}-telegram so they pick up the docker group now —"
     log_warn "a running service keeps its old group list until it restarts."
     svc_restart "${APP_NAME}-api"
     svc_restart "${APP_NAME}-worker"
+    # The bot unit arrived after api/worker, so a box upgraded in place has those
+    # two but not this one until the backend step runs next; restarting a unit
+    # that does not exist yet would fail this step over nothing.
+    if unit_file_exists "${APP_NAME}-telegram"; then
+      svc_restart "${APP_NAME}-telegram"
+    fi
   else
-    log_info "${APP_NAME}-api/-worker do not exist yet; the backend step will start them with the"
+    log_info "${APP_NAME}-api/-worker/-telegram do not exist yet; the backend step will start them with the"
     log_info "docker group already in place — no restart needed here."
   fi
 fi

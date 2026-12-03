@@ -323,6 +323,7 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
     '/storage',
     '/ports',
     '/usage',
+    '/telegram',
     '/settings',
   ])
 })

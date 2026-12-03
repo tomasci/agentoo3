@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Backend: install dependencies, run migrations, and start the API and worker.
+# Backend: install dependencies, run migrations, and start the API, the worker
+# and the Telegram bot.
 #
-# Two services on purpose. A Claude session runs for minutes and must survive
-# past any HTTP request, so the worker owns sessions and the API only talks to
-# it through Redis. Restarting the API never kills a running agent.
+# Separate services on purpose. A Claude session runs for minutes and must
+# survive past any HTTP request, so the worker owns sessions and the API only
+# talks to it through Redis. Restarting the API never kills a running agent.
+# The Telegram bot is a third so that restarting the API, which every deploy
+# does, does not drop its long-polling connection or the live previews it is
+# editing in people's chats.
 
 _dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/common.sh
@@ -56,7 +60,7 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
   log_info "[dry-run] would create $SSH_KEYS_DIR (0700) and adopt any keys from ~/.ssh/$APP_NAME"
   log_info "[dry-run] would create $ATTACHMENTS_DIR (0700) for session-scoped file attachments"
   log_info "[dry-run] would create $BACKUPS_DIR (0700) for the daily database backups"
-  log_info "[dry-run] would install ${APP_NAME}-api and ${APP_NAME}-worker services"
+  log_info "[dry-run] would install ${APP_NAME}-api, ${APP_NAME}-worker and ${APP_NAME}-telegram services"
   exit 0
 fi
 
@@ -332,7 +336,7 @@ fi
 # --- services -----------------------------------------------------------------
 if ! has_systemd; then
   log_warn "systemd unavailable; not installing services."
-  log_warn "Start them yourself:  cd $BACKEND_DIR && bun run start  /  bun run start:worker"
+  log_warn "Start them yourself:  cd $BACKEND_DIR && bun run start  /  bun run start:worker  /  bun run start:telegram"
   exit 0
 fi
 
@@ -419,11 +423,25 @@ fi
 write_unit "${APP_NAME}-worker" "${APP_NAME} worker (Claude sessions, project setup)" \
   "$bun_bin src/worker.ts" "$worker_extra"
 
+# The Telegram bot: a small process of its own, so none of the worker's cgroup
+# memory settings apply — it runs no agents. It uses outbound long polling only,
+# so nothing is listened on or exposed. Like the worker it creates sessions that
+# run git with the keys under ~/.ssh and writes attachments to disk, so
+# ProtectHome / ProtectSystem are deliberately not set here either.
+#
+# Always enabled, even before anyone has configured it: the token, the allowlist
+# and the on/off switch live in the database (System -> Telegram in the UI), not
+# in this unit, so the process has to be there to notice when they appear.
+write_unit "${APP_NAME}-telegram" "${APP_NAME} Telegram bot (long polling)" \
+  "$bun_bin src/telegram.ts"
+
 as_root systemctl daemon-reload
 svc_enable_now "${APP_NAME}-api"
 svc_enable_now "${APP_NAME}-worker"
+svc_enable_now "${APP_NAME}-telegram"
 svc_restart "${APP_NAME}-api"
 svc_restart "${APP_NAME}-worker"
+svc_restart "${APP_NAME}-telegram"
 
 # --- verify -------------------------------------------------------------------
 for _ in $(seq 1 25); do

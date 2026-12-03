@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import type { TurnMode } from '@/features/sessions/schema'
 
 // --- projects -----------------------------------------------------------------
 
@@ -1138,6 +1139,90 @@ export const sessionCompactions = pgTable(
     // `source_session_id = $1`.
     index('session_compactions_source_idx').on(t.sourceSessionId),
     index('session_compactions_result_idx').on(t.resultSessionId),
+  ],
+)
+
+// --- telegram ------------------------------------------------------------------
+//
+// The bot's side of the Telegram integration (features/telegram/): who may talk
+// to it, and which Telegram topic is which session. Private chats run in
+// Threaded Mode — one topic is one session, the root chat is a lobby — so the
+// binding is (chat, thread) <-> session. In a private chat the user id and the
+// chat id are the same number, which is why telegram_topics.chat_id references
+// the user table directly.
+//
+// Written only through features/telegram/bindings.ts. The bot's token and its
+// poller state are not here: they are system_settings keys (see
+// features/telegram/settings.ts).
+
+// The allowlist. Membership is the whole access model: a row means that Telegram
+// user may drive sessions through the bot; no row means the bot ignores them.
+export const telegramUsers = pgTable('telegram_users', {
+  // Telegram's own id: more than 32 bits but at most 52, so a JS number is exact.
+  telegramUserId: bigint('telegram_user_id', { mode: 'number' }).primaryKey(),
+  // The operator's note ("my phone"), for telling rows apart in the UI.
+  label: text('label'),
+  // Which mode a message from this user is sent in unless the topic says
+  // otherwise. Text rather than an enum, like session_compactions.method: the
+  // legal values are turnModeSchema's (features/sessions/schema.ts), which is
+  // what the API pins.
+  defaultMode: text('default_mode').$type<TurnMode>().notNull().default('code'),
+  // Written by the bot from Telegram's first/last name and username, never by
+  // the operator, so the UI can show who a numeric id actually is.
+  displayName: text('display_name'),
+  // Telegram's `from.language_code`, written by the bot on every update, so a
+  // message the bot sends unprompted (a relayed answer, an allowlist notice)
+  // can be in the user's language. Null until they have written once, and the
+  // bot treats null as English.
+  languageCode: text('language_code'),
+  // Set by the bot when Telegram answers 403 (the user blocked it), cleared on
+  // that user's next update. Kept rather than deleting the row: a block says
+  // nothing about whether the operator still wants this user allowed.
+  unreachableAt: timestamp('unreachable_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+export const telegramTopics = pgTable(
+  'telegram_topics',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    // CASCADE: removing someone from the allowlist drops their bindings with
+    // them. The sessions themselves are untouched.
+    chatId: bigint('chat_id', { mode: 'number' })
+      .notNull()
+      .references(() => telegramUsers.telegramUserId, { onDelete: 'cascade' }),
+    messageThreadId: bigint('message_thread_id', { mode: 'number' }).notNull(),
+    // SET NULL, not CASCADE: deleting a session leaves this row behind as a
+    // tombstone, so the bot still knows which chat and topic to tell. It finds
+    // these by `session_id is null`, posts a notice in the topic that it is no
+    // longer linked, then drops the row. It never closes or deletes the topic
+    // itself: that chat history is the user's to keep or delete.
+    sessionId: uuid('session_id').references(() => sessions.id, { onDelete: 'set null' }),
+    // The mode this topic's messages are sent in. Text for the same reason as
+    // telegram_users.default_mode.
+    mode: text('mode').$type<TurnMode>().notNull().default('code'),
+    // The highest session message seq already relayed to this topic. -1, not 0,
+    // for "nothing yet": seqs start at 0 (the first prompt of a fresh session
+    // is seq 0), so a 0 here would mean "the first message is already
+    // relayed" and catch-up after bot downtime would skip that first turn.
+    // No default: a binding always starts from the session's current position
+    // (bindTopic), never from a guess.
+    lastRelayedSeq: integer('last_relayed_seq').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // An incoming message names (chat, thread); this is how it finds its
+    // session. Its leading column also backs the chat_id cascade above.
+    uniqueIndex('telegram_topics_chat_thread_key').on(t.chatId, t.messageThreadId),
+    // A session has at most one topic per chat. Null session_ids (tombstones)
+    // never collide: Postgres treats nulls as distinct in a unique index.
+    uniqueIndex('telegram_topics_chat_session_key').on(t.chatId, t.sessionId),
+    // Backs the ON DELETE SET NULL above, and the lookup of "which topics
+    // mirror this session" the outbound relay does on every message (see
+    // migration 0014 for why a cascade without an index is a scan per row).
+    index('telegram_topics_session_idx').on(t.sessionId),
   ],
 )
 

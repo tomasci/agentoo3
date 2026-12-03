@@ -1,0 +1,906 @@
+// Fakes for driving the Telegram bot process end to end without a network,
+// a database or Redis: a virtual clock, a fake Bot API behind the client's
+// `fetch` seam, and an in-memory BotServices. Shared by the
+// telegram-bot-*.test.ts files. Import './setup-env' before this.
+
+import type { SessionFileDto } from '../src/features/attachments/schema'
+import type { ProjectDto } from '../src/features/projects/schema'
+import type { SessionDto, SessionMessageDto, TurnMode } from '../src/features/sessions/schema'
+import type { SessionSummary } from '../src/features/sessions/service'
+import {
+  BindingConflictError,
+  type EndedTurn,
+  type TelegramTopic,
+  type TelegramUser,
+} from '../src/features/telegram/bindings'
+import { createTelegramClient, type FetchLike } from '../src/features/telegram/client'
+import type { BotContext } from '../src/features/telegram/context'
+import type { BotLogger, Clock } from '../src/features/telegram/runtime'
+import { createChatSender } from '../src/features/telegram/sender'
+import type { BotServices, OrchestratorChoice } from '../src/features/telegram/services'
+import {
+  DEFAULT_POLLER_STATE,
+  type PollerState,
+  type TelegramSettings,
+} from '../src/features/telegram/settings'
+import { conflict, notFound } from '../src/lib/errors'
+import type { SessionEvent } from '../src/lib/events'
+
+export const TOKEN = '123456:TEST-not-a-real-token_abc'
+export const BOT_ID = 123456
+export const BOT_USERNAME = 'agentoo_test_bot'
+export const BASE_URL = 'https://agentoo.example.ts.net'
+export const T0 = Date.parse('2026-12-01T12:00:00.000Z')
+
+// --- time --------------------------------------------------------------------
+
+/** Lets every already-scheduled promise continuation, and the fake fetch's own
+ * async steps, run. Real macrotask turns, no real waiting. */
+export async function flush(rounds = 25): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+}
+
+export interface FakeClock extends Clock {
+  /** Moves virtual time forward, firing due timers in order. */
+  advance(ms: number): Promise<void>
+  pendingTimers(): number[]
+}
+
+export function createFakeClock(start = T0): FakeClock {
+  let now = start
+  let nextId = 0
+  const timers: { id: number; at: number; fn: () => void }[] = []
+  const remove = (id: number) => {
+    const index = timers.findIndex((timer) => timer.id === id)
+    if (index >= 0) timers.splice(index, 1)
+  }
+  const clock: FakeClock = {
+    now: () => now,
+    after(ms, fn) {
+      const id = nextId++
+      timers.push({ id, at: now + Math.max(0, ms), fn })
+      return () => remove(id)
+    },
+    sleep(ms, signal) {
+      return new Promise<void>((resolve) => {
+        if (signal?.aborted) return resolve()
+        const done = () => {
+          cancel()
+          signal?.removeEventListener('abort', done)
+          resolve()
+        }
+        const cancel = clock.after(ms, done)
+        signal?.addEventListener('abort', done, { once: true })
+      })
+    },
+    async advance(ms) {
+      const target = now + ms
+      for (;;) {
+        await flush()
+        timers.sort((a, b) => a.at - b.at || a.id - b.id)
+        const next = timers[0]
+        if (!next || next.at > target) break
+        timers.shift()
+        now = Math.max(now, next.at)
+        next.fn()
+      }
+      now = target
+      await flush()
+    },
+    pendingTimers: () => timers.map((timer) => timer.at - now),
+  }
+  return clock
+}
+
+/** A deterministic stand-in for the bot's `random` (a 31-bit LCG). */
+export function seededRandom(seed = 42): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0
+    return (state >>> 1) / 2 ** 31
+  }
+}
+
+export interface RecordingLog extends BotLogger {
+  lines: { level: string; message: string }[]
+}
+
+export function recordingLog(): RecordingLog {
+  const lines: { level: string; message: string }[] = []
+  const at = (level: string) => (message: string) => {
+    lines.push({ level, message })
+  }
+  return { lines, debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error') }
+}
+
+// --- a fake Telegram ---------------------------------------------------------
+
+export interface TgCall {
+  method: string
+  params: Record<string, unknown>
+  at: number
+}
+
+export interface TgFailure {
+  code: number
+  description: string
+  parameters?: { retry_after?: number }
+}
+
+type Rule = {
+  method: string
+  when: (params: Record<string, unknown>) => boolean
+  times: number
+  fail: TgFailure
+}
+
+/** What counts as the bot saying something to a chat. */
+export const SEND_METHODS = new Set([
+  'sendMessage',
+  'sendMessageDraft',
+  'sendChatAction',
+  'sendDocument',
+  'editMessageText',
+  'editMessageReplyMarkup',
+  'answerCallbackQuery',
+  'createForumTopic',
+  'editForumTopic',
+  'deleteForumTopic',
+  'deleteMessage',
+])
+
+export function createFakeTelegram(clock: Clock, opts: { botId?: number; username?: string } = {}) {
+  const calls: TgCall[] = []
+  const updates: unknown[][] = []
+  const rules: Rule[] = []
+  const files = new Map<string, Uint8Array>()
+  const handlers = new Map<string, (params: Record<string, unknown>) => unknown>()
+  let nextMessageId = 1000
+  let nextThreadId = 500
+  let botId = opts.botId ?? BOT_ID
+  /** When on, an empty getUpdates is held like a real long poll. */
+  let longPoll = false
+
+  const ok = (result: unknown) => new Response(JSON.stringify({ ok: true, result }))
+  const failure = (fail: TgFailure) =>
+    new Response(
+      JSON.stringify({
+        ok: false,
+        error_code: fail.code,
+        description: fail.description,
+        ...(fail.parameters && { parameters: fail.parameters }),
+      }),
+      { status: fail.code },
+    )
+
+  async function bodyOf(init: RequestInit | undefined): Promise<Record<string, unknown>> {
+    const body = init?.body
+    if (typeof body === 'string') return JSON.parse(body) as Record<string, unknown>
+    if (body instanceof FormData) {
+      const out: Record<string, unknown> = {}
+      for (const [key, value] of body.entries()) {
+        if (typeof value === 'string') out[key] = value
+        else {
+          const file = value as unknown as File
+          out[key] = { filename: file.name, text: await file.text() }
+        }
+      }
+      return out
+    }
+    return {}
+  }
+
+  const defaults: Record<string, (params: Record<string, unknown>) => unknown> = {
+    getMe: () => ({
+      id: botId,
+      is_bot: true,
+      first_name: 'Agentoo',
+      username: opts.username ?? BOT_USERNAME,
+    }),
+    getUpdates: () => updates.shift() ?? [],
+    sendMessage: (params) => ({
+      message_id: nextMessageId++,
+      ...(typeof params.message_thread_id === 'number' && {
+        message_thread_id: params.message_thread_id,
+      }),
+    }),
+    sendDocument: () => ({ message_id: nextMessageId++ }),
+    createForumTopic: (params) => ({ message_thread_id: nextThreadId++, name: params.name }),
+    getFile: (params) => {
+      const id = String(params.file_id)
+      return { file_path: `documents/${id}.bin`, file_size: files.get(id)?.byteLength }
+    },
+  }
+
+  const fetch: FetchLike = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const file = /\/file\/bot[^/]+\/documents\/(.+)\.bin$/.exec(url)
+    if (file) {
+      const id = decodeURIComponent(file[1] as string)
+      calls.push({ method: 'downloadFile', params: { file_id: id }, at: clock.now() })
+      const bytes = files.get(id)
+      return bytes ? new Response(bytes) : new Response('nope', { status: 404 })
+    }
+    const match = /\/bot[^/]+\/([A-Za-z]+)$/.exec(url)
+    const method = match?.[1] ?? '?'
+    const params = await bodyOf(init)
+    calls.push({ method, params, at: clock.now() })
+    const rule = rules.find((r) => r.method === method && r.times > 0 && r.when(params))
+    if (rule) {
+      rule.times -= 1
+      return failure(rule.fail)
+    }
+    if (method === 'getUpdates' && longPoll && updates.length === 0) {
+      // Like Telegram: hold an empty poll for its timeout (virtual time) or until aborted.
+      await clock.sleep(Number(params.timeout ?? 0) * 1000, init?.signal ?? undefined)
+    }
+    const handler = handlers.get(method) ?? defaults[method]
+    return ok(handler ? handler(params) : true)
+  }
+
+  return {
+    fetch,
+    calls,
+    files,
+    client: (token = TOKEN) => createTelegramClient(token, { fetch }),
+    /** Queues one getUpdates answer. */
+    queueUpdates(...batch: unknown[]) {
+      updates.push(batch)
+    },
+    /** Makes the next `times` calls of `method` (that match `when`) fail. */
+    fail(
+      method: string,
+      fail: TgFailure,
+      times = 1,
+      when: (params: Record<string, unknown>) => boolean = () => true,
+    ) {
+      rules.push({ method, fail, times, when })
+    },
+    handle(method: string, fn: (params: Record<string, unknown>) => unknown) {
+      handlers.set(method, fn)
+    },
+    setLongPoll(on: boolean) {
+      longPoll = on
+    },
+    setBotId(id: number) {
+      botId = id
+    },
+    of(method: string) {
+      return calls.filter((call) => call.method === method)
+    },
+    sends() {
+      return calls.filter((call) => SEND_METHODS.has(call.method))
+    },
+    clear() {
+      calls.length = 0
+    },
+  }
+}
+
+export type FakeTelegram = ReturnType<typeof createFakeTelegram>
+
+// --- data builders -----------------------------------------------------------
+
+export const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
+export const PROJECT2_ID = '22222222-2222-4222-8222-222222222222'
+export const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+export const SESSION2_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+export function projectDto(p: Partial<ProjectDto> & { id: string; name: string }): ProjectDto {
+  return {
+    slug: p.name.toLowerCase(),
+    source: 'empty',
+    remoteUrl: null,
+    sourceName: null,
+    sshKeyId: null,
+    defaultBranch: 'main',
+    status: 'ready',
+    lastError: null,
+    recoveryCommands: null,
+    path: `/tmp/projects/${p.id}`,
+    createdAt: new Date(T0).toISOString(),
+    updatedAt: new Date(T0).toISOString(),
+    ...p,
+  }
+}
+
+export function sessionDto(p: Partial<SessionDto> & { id: string; projectId: string }): SessionDto {
+  return {
+    ideaId: null,
+    automationId: null,
+    title: null,
+    status: 'idle',
+    orchestrator: 'orchestrator',
+    worktreePath: null,
+    branch: null,
+    baseBranch: null,
+    baseSha: null,
+    baseNote: null,
+    workingDir: '/tmp/wd',
+    isolated: false,
+    sdkSessionId: null,
+    maxBudgetUsd: null,
+    lastError: null,
+    messageCount: 0,
+    totalCostUsd: 0,
+    pendingPrompts: 0,
+    settledAt: null,
+    seenAt: null,
+    unchecked: false,
+    lastMessageAt: null,
+    createdAt: new Date(T0).toISOString(),
+    updatedAt: new Date(T0).toISOString(),
+    ...p,
+  }
+}
+
+export function userRow(id: number, p: Partial<TelegramUser> = {}): TelegramUser {
+  return {
+    telegramUserId: id,
+    label: null,
+    defaultMode: 'code',
+    displayName: null,
+    languageCode: null,
+    unreachableAt: null,
+    createdAt: new Date(T0),
+    updatedAt: new Date(T0),
+    ...p,
+  }
+}
+
+export function topicRow(
+  p: Partial<TelegramTopic> & { chatId: number; messageThreadId: number },
+): TelegramTopic {
+  return {
+    id: crypto.randomUUID(),
+    sessionId: SESSION_ID,
+    mode: 'code',
+    lastRelayedSeq: -1,
+    createdAt: new Date(T0),
+    updatedAt: new Date(T0),
+    ...p,
+  }
+}
+
+export function ended(promptSeq: number, p: Partial<EndedTurn> = {}): EndedTurn {
+  return {
+    promptSeq,
+    promptMessageId: crypto.randomUUID(),
+    outcome: 'completed',
+    detail: null,
+    finalText: `Answer ${promptSeq}`,
+    ...p,
+  }
+}
+
+export function messageDto(
+  sessionId: string,
+  seq: number,
+  type: string,
+  payload: unknown,
+  p: Partial<SessionMessageDto> = {},
+): SessionMessageDto {
+  return {
+    id: crypto.randomUUID(),
+    sessionId,
+    seq,
+    type,
+    parentToolUseId: null,
+    title: null,
+    pending: false,
+    payload,
+    files: [],
+    createdAt: new Date(T0).toISOString(),
+    ...p,
+  }
+}
+
+export const toolUseEvent = (
+  sessionId: string,
+  seq: number,
+  name: string,
+  input: unknown,
+): SessionEvent => ({
+  kind: 'message',
+  sessionId,
+  seq,
+  message: messageDto(sessionId, seq, 'assistant', {
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: `tu_${seq}`, name, input }] },
+  }),
+})
+
+export const statusEvent = (sessionId: string, status: string): SessionEvent => ({
+  kind: 'status',
+  sessionId,
+  status,
+})
+
+export const turnEvent = (
+  sessionId: string,
+  promptSeq: number,
+  outcome: Extract<SessionEvent, { kind: 'turn' }>['outcome'],
+): SessionEvent => ({
+  kind: 'turn',
+  sessionId,
+  promptMessageId: crypto.randomUUID(),
+  promptSeq,
+  outcome,
+  detail: null,
+})
+
+// --- in-memory services ------------------------------------------------------
+
+/** Service functions that change something. Reads are not in here. */
+export const WRITE_FNS = new Set([
+  'bindings.advanceCursor',
+  'bindings.bindTopic',
+  'bindings.dropBinding',
+  'bindings.markUnreachable',
+  'bindings.rewindToOpenTurns',
+  'bindings.setTopicMode',
+  'bindings.touchUser',
+  'sessions.createSession',
+  'sessions.interruptSession',
+  'sessions.sendMessage',
+  'sessions.updateSession',
+  'attachments.uploadFile',
+  'settings.writePollerState',
+])
+
+export interface ServiceCall {
+  fn: string
+  args: unknown[]
+}
+
+export function createWorld(init: { settings?: Partial<TelegramSettings> } = {}) {
+  const calls: ServiceCall[] = []
+  const users = new Map<number, TelegramUser>()
+  const topics = new Map<string, TelegramTopic>()
+  const sessions = new Map<string, SessionDto>()
+  const projects: ProjectDto[] = []
+  const turns = new Map<string, EndedTurn[]>()
+  const lastFinal = new Map<string, EndedTurn>()
+  const maxSeq = new Map<string, number>()
+  const agents: OrchestratorChoice[] = [{ name: 'orchestrator', description: 'Default' }]
+  const uploads: { sessionId: string; name: string; bytes: number; mime?: string }[] = []
+  /** Errors the next call of a service function throws, by "area.fn". */
+  const throws = new Map<string, unknown[]>()
+  let settings: TelegramSettings = {
+    enabled: true,
+    botToken: TOKEN,
+    botId: BOT_ID,
+    botUsername: BOT_USERNAME,
+    publicBaseUrl: BASE_URL,
+    enabledAt: new Date(T0 - 3_600_000).toISOString(),
+    updatedAt: new Date(T0 - 1_000).toISOString(),
+    ...init.settings,
+  }
+  let poller: PollerState | null = null
+  let subscriber: {
+    wants: (sessionId: string) => boolean
+    onEvent: (sessionId: string, event: SessionEvent) => void
+  } | null = null
+
+  /** Holds a service function's calls (matching `when`) until released. */
+  const gates: { fn: string; when: (args: unknown[]) => boolean; open: Promise<void> }[] = []
+
+  function record(fn: string, args: unknown[]): void {
+    calls.push({ fn, args })
+    const queue = throws.get(fn)
+    if (queue && queue.length > 0) throw queue.shift()
+  }
+
+  async function gated(fn: string, args: unknown[]): Promise<void> {
+    for (const gate of gates) if (gate.fn === fn && gate.when(args)) await gate.open
+  }
+
+  const summary = (s: SessionDto): SessionSummary => ({
+    id: s.id,
+    title: s.title,
+    status: s.status,
+    totalCostUsd: s.totalCostUsd,
+    unchecked: false,
+  })
+
+  const services: BotServices = {
+    bindings: {
+      async advanceCursor(topicId: string, seq: number) {
+        record('bindings.advanceCursor', [topicId, seq])
+        const topic = topics.get(topicId)
+        if (topic && topic.lastRelayedSeq < seq) topic.lastRelayedSeq = seq
+      },
+      async bindTopic(chatId: number, threadId: number, sessionId: string, mode: TurnMode) {
+        record('bindings.bindTopic', [chatId, threadId, sessionId, mode])
+        const byThread = [...topics.values()].find(
+          (t) => t.chatId === chatId && t.messageThreadId === threadId,
+        )
+        if (byThread?.sessionId === sessionId) return byThread
+        if (byThread) throw new BindingConflictError('thread already bound')
+        if ([...topics.values()].some((t) => t.chatId === chatId && t.sessionId === sessionId)) {
+          throw new BindingConflictError('session already has a topic here')
+        }
+        const row = topicRow({
+          chatId,
+          messageThreadId: threadId,
+          sessionId,
+          mode,
+          lastRelayedSeq: maxSeq.get(sessionId) ?? -1,
+        })
+        topics.set(row.id, row)
+        return row
+      },
+      async bindingsForSession(sessionId: string) {
+        record('bindings.bindingsForSession', [sessionId])
+        return [...topics.values()].filter((t) => t.sessionId === sessionId).map((t) => ({ ...t }))
+      },
+      async boundSessionIds() {
+        record('bindings.boundSessionIds', [])
+        return new Set(
+          [...topics.values()].flatMap((t) => (t.sessionId === null ? [] : [t.sessionId])),
+        )
+      },
+      async dropBinding(topicId: string) {
+        record('bindings.dropBinding', [topicId])
+        topics.delete(topicId)
+      },
+      async endedTurnsSince(sessionId: string, afterSeq: number) {
+        record('bindings.endedTurnsSince', [sessionId, afterSeq])
+        return (turns.get(sessionId) ?? []).filter((turn) => turn.promptSeq > afterSeq)
+      },
+      async findBySession(chatId: number, sessionId: string) {
+        record('bindings.findBySession', [chatId, sessionId])
+        const row = [...topics.values()].find(
+          (t) => t.chatId === chatId && t.sessionId === sessionId,
+        )
+        return row ? { ...row } : null
+      },
+      async findByThread(chatId: number, threadId: number) {
+        record('bindings.findByThread', [chatId, threadId])
+        const row = [...topics.values()].find(
+          (t) => t.chatId === chatId && t.messageThreadId === threadId,
+        )
+        return row ? { ...row } : null
+      },
+      async findTopicById(topicId: string) {
+        record('bindings.findTopicById', [topicId])
+        const row = topics.get(topicId)
+        return row ? { ...row } : null
+      },
+      async getUser(id: number) {
+        record('bindings.getUser', [id])
+        return users.get(id) ?? null
+      },
+      async isAllowed(userId: number) {
+        record('bindings.isAllowed', [userId])
+        return users.has(userId)
+      },
+      async lastFinalAnswer(sessionId: string) {
+        record('bindings.lastFinalAnswer', [sessionId])
+        return lastFinal.get(sessionId) ?? null
+      },
+      async listAllowedUsers() {
+        record('bindings.listAllowedUsers', [])
+        return [...users.values()]
+      },
+      async listBindings() {
+        record('bindings.listBindings', [])
+        return [...topics.values()].filter((t) => t.sessionId !== null).map((t) => ({ ...t }))
+      },
+      async listTombstones() {
+        record('bindings.listTombstones', [])
+        return [...topics.values()].filter((t) => t.sessionId === null).map((t) => ({ ...t }))
+      },
+      async markUnreachable(chatId: number) {
+        record('bindings.markUnreachable', [chatId])
+        const user = users.get(chatId)
+        if (user && user.unreachableAt === null) user.unreachableAt = new Date()
+      },
+      async rewindToOpenTurns(topicId: string) {
+        record('bindings.rewindToOpenTurns', [topicId])
+      },
+      async setTopicMode(topicId: string, mode: TurnMode) {
+        record('bindings.setTopicMode', [topicId, mode])
+        const topic = topics.get(topicId)
+        if (topic) topic.mode = mode
+      },
+      async touchUser(
+        id: number,
+        input: { displayName: string | null; languageCode?: string | null },
+      ) {
+        record('bindings.touchUser', [id, input])
+        const user = users.get(id)
+        if (!user) return
+        user.displayName = input.displayName
+        if (input.languageCode) user.languageCode = input.languageCode
+        user.unreachableAt = null
+      },
+    },
+    sessions: {
+      async createSession(projectId, input) {
+        record('sessions.createSession', [projectId, input])
+        const session = sessionDto({
+          id: crypto.randomUUID(),
+          projectId,
+          title: input.title ?? null,
+          orchestrator: input.orchestrator,
+        })
+        sessions.set(session.id, session)
+        return session
+      },
+      async getSessionLocation(id: string) {
+        record('sessions.getSessionLocation', [id])
+        const session = sessions.get(id)
+        if (!session) throw notFound('Session')
+        return { id, projectId: session.projectId, worktreePath: session.worktreePath }
+      },
+      async interruptSession(id: string) {
+        record('sessions.interruptSession', [id])
+        const session = sessions.get(id)
+        if (!session) throw notFound('Session')
+        if (session.status !== 'running' && session.status !== 'queued') {
+          throw conflict(`Session is "${session.status}", not running`)
+        }
+        return session
+      },
+      async listSessions(projectId: string) {
+        record('sessions.listSessions', [projectId])
+        return [...sessions.values()].filter((s) => s.projectId === projectId)
+      },
+      async sendMessage(sessionId: string, text: string, mode?: TurnMode) {
+        record('sessions.sendMessage', [sessionId, text, mode])
+        if (!sessions.has(sessionId)) throw notFound('Session')
+        const seq = (maxSeq.get(sessionId) ?? -1) + 1
+        maxSeq.set(sessionId, seq)
+        return messageDto(sessionId, seq, 'prompt', { text }, { pending: true })
+      },
+      async sessionSummariesFor(ids: string[]) {
+        record('sessions.sessionSummariesFor', [ids])
+        const out = new Map<string, SessionSummary>()
+        for (const id of ids) {
+          const session = sessions.get(id)
+          if (session) out.set(id, summary(session))
+        }
+        return out
+      },
+      async updateSession(id, input) {
+        record('sessions.updateSession', [id, input])
+        const session = sessions.get(id)
+        if (!session) throw notFound('Session')
+        if (input.title !== undefined) session.title = input.title
+        return session
+      },
+    },
+    projects: {
+      async getProject(id: string) {
+        record('projects.getProject', [id])
+        const project = projects.find((p) => p.id === id)
+        if (!project) throw notFound('Project')
+        return project
+      },
+      async listProjects() {
+        record('projects.listProjects', [])
+        return [...projects]
+      },
+    },
+    attachments: {
+      async uploadFile(sessionId, originalFilename, body, declaredType, sizeHint) {
+        record('attachments.uploadFile', [sessionId, originalFilename, declaredType, sizeHint])
+        const bytes = (await new Response(body).arrayBuffer()).byteLength
+        uploads.push({ sessionId, name: originalFilename, bytes, mime: declaredType })
+        const dto: SessionFileDto = {
+          id: crypto.randomUUID(),
+          sessionId,
+          originalFilename,
+          mimeType: declaredType ?? 'application/octet-stream',
+          sizeBytes: bytes,
+          checksum: '0'.repeat(64),
+          status: 'ready',
+          lineCount: null,
+          pageCount: null,
+          createdAt: new Date(T0).toISOString(),
+        }
+        return dto
+      },
+    },
+    agents: {
+      async listOrchestrators() {
+        record('agents.listOrchestrators', [])
+        return [...agents]
+      },
+    },
+    settings: {
+      async readPollerState() {
+        record('settings.readPollerState', [])
+        return poller ? { ...poller } : null
+      },
+      async readTelegramSettings() {
+        record('settings.readTelegramSettings', [])
+        return { ...settings }
+      },
+      async writePollerState(patch: Partial<PollerState>) {
+        record('settings.writePollerState', [patch])
+        await gated('settings.writePollerState', [patch])
+        poller = { ...(poller ?? DEFAULT_POLLER_STATE), ...patch }
+        return { ...poller }
+      },
+    },
+    subscribe(wants, onEvent) {
+      subscriber = { wants, onEvent }
+      return () => {
+        subscriber = null
+      }
+    },
+  }
+
+  return {
+    services,
+    calls,
+    users,
+    topics,
+    sessions,
+    projects,
+    turns,
+    lastFinal,
+    maxSeq,
+    agents,
+    uploads,
+    throws,
+    get settings() {
+      return settings
+    },
+    patchSettings(patch: Partial<TelegramSettings>) {
+      settings = { ...settings, ...patch }
+    },
+    get poller() {
+      return poller
+    },
+    set poller(value: PollerState | null) {
+      poller = value
+    },
+    get subscribed() {
+      return subscriber !== null
+    },
+    /** Publishes an event the way the Redis subscription would. */
+    emit(sessionId: string, event: SessionEvent): boolean {
+      if (!subscriber?.wants(sessionId)) return false
+      subscriber.onEvent(sessionId, event)
+      return true
+    },
+    callsOf(fn: string) {
+      return calls.filter((call) => call.fn === fn)
+    },
+    writes() {
+      return calls.filter((call) => WRITE_FNS.has(call.fn))
+    },
+    /** Blocks matching calls of `fn` until the returned function is called. */
+    gate(fn: string, when: (args: unknown[]) => boolean = () => true): () => void {
+      let release = () => {}
+      const open = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      gates.push({ fn, when, open })
+      return release
+    },
+    failNext(fn: string, error: unknown) {
+      const queue = throws.get(fn) ?? []
+      queue.push(error)
+      throws.set(fn, queue)
+    },
+  }
+}
+
+export type World = ReturnType<typeof createWorld>
+
+/** A BotContext over the fakes, for driving outbound/inbound/allowlist directly. */
+export function createContext(
+  world: World,
+  tg: FakeTelegram,
+  clock: FakeClock,
+  p: Partial<Pick<BotContext, 'botUsername' | 'publicBaseUrl' | 'random'>> = {},
+): BotContext & { log: RecordingLog } {
+  return {
+    client: tg.client(),
+    sender: createChatSender({ clock }),
+    services: world.services,
+    clock,
+    log: recordingLog(),
+    botUsername: BOT_USERNAME,
+    publicBaseUrl: BASE_URL,
+    random: seededRandom(),
+    ...p,
+  }
+}
+
+// --- updates -----------------------------------------------------------------
+
+export const ALICE = {
+  id: 7001,
+  is_bot: false,
+  first_name: 'Alice',
+  last_name: 'Liddell',
+  username: 'alice',
+  language_code: 'en',
+}
+export const BORIS = {
+  id: 7002,
+  is_bot: false,
+  first_name: 'Борис',
+  username: 'boris',
+  language_code: 'ru-RU',
+}
+export const MALLORY = {
+  id: 6666,
+  is_bot: false,
+  first_name: 'Mallory',
+  username: 'mallory',
+  language_code: 'en',
+}
+
+type From = typeof ALICE | typeof BORIS | typeof MALLORY
+
+let messageCounter = 1
+
+export function message(
+  from: From,
+  p: {
+    text?: string
+    thread?: number
+    chat?: { id: number; type: string }
+    date?: number
+    [key: string]: unknown
+  } = {},
+): Record<string, unknown> {
+  const { thread, chat, date, ...rest } = p
+  return {
+    message_id: messageCounter++,
+    date: date ?? Math.floor(T0 / 1000),
+    chat: chat ?? { id: from.id, type: 'private' },
+    from,
+    ...(thread !== undefined && { message_thread_id: thread, is_topic_message: true }),
+    ...rest,
+  }
+}
+
+export const update = (updateId: number, body: Record<string, unknown>) => ({
+  update_id: updateId,
+  ...body,
+})
+
+export function callback(
+  from: From,
+  data: string,
+  p: { chatId?: number; messageId?: number; thread?: number } = {},
+): Record<string, unknown> {
+  return {
+    callback_query: {
+      id: `cb${messageCounter++}`,
+      from,
+      data,
+      message: {
+        message_id: p.messageId ?? 900,
+        chat: { id: p.chatId ?? from.id },
+        ...(p.thread !== undefined && { message_thread_id: p.thread }),
+      },
+    },
+  }
+}
+
+/** Every callback_data in an inline keyboard, flattened. */
+export function callbackDataOf(params: Record<string, unknown>): string[] {
+  const markup = params.reply_markup as
+    | { inline_keyboard: { callback_data?: string; web_app?: { url: string } }[][] }
+    | undefined
+  return (markup?.inline_keyboard ?? [])
+    .flat()
+    .flatMap((b) => (b.callback_data ? [b.callback_data] : []))
+}
+
+export function buttonsOf(
+  params: Record<string, unknown>,
+): { text: string; callback_data?: string; web_app?: { url: string }; url?: string }[] {
+  const markup = params.reply_markup as
+    | { inline_keyboard: { text: string; callback_data?: string; web_app?: { url: string } }[][] }
+    | undefined
+  return (markup?.inline_keyboard ?? []).flat()
+}

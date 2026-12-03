@@ -210,6 +210,7 @@ test('the System sidebar has no Prompts item: exactly the expected hrefs, in ord
     '/storage',
     '/ports',
     '/usage',
+    '/telegram',
     '/settings',
   ])
   expect(sidebarHrefs().some((href) => href?.includes('prompts'))).toBe(false)

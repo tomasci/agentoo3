@@ -10,15 +10,31 @@
 // database rather than by us trying to make pub/sub reliable.
 
 import Redis from 'ioredis'
+import type { turnOutcomeEnum } from '@/db/schema'
 import { env } from '@/env'
 import type { SessionMessageDto } from '@/features/sessions/schema'
 import { logger } from './logger'
 
-/** Transcript events for one session: appended messages and status changes. */
-export const sessionChannel = (sessionId: string) => `agentoo:session:${sessionId}`
+// Split out so `subscribeAllSessions` can strip it back off a channel name: the
+// session id it filters on lives only in the channel, and building both from
+// one constant keeps the pattern, the publisher and the parser from drifting.
+const SESSION_CHANNEL_PREFIX = 'agentoo:session:'
+
+/**
+ * Events for one session: appended messages, status changes, turn outcomes and
+ * renames.
+ */
+export const sessionChannel = (sessionId: string) => `${SESSION_CHANNEL_PREFIX}${sessionId}`
 
 /** Control messages *to* a running session, for interrupts. */
 export const controlChannel = (sessionId: string) => `agentoo:control:${sessionId}`
+
+/**
+ * The turn_outcome enum's own value type, so a typo cannot compile. Exported
+ * because a consumer of the `turn` event below has to switch on it, and
+ * re-deriving it from the schema in each place is how two copies drift.
+ */
+export type TurnOutcome = (typeof turnOutcomeEnum.enumValues)[number]
 
 export type SessionEvent =
   // `message` is the same DTO every read path returns (see `toMessageDto` in
@@ -28,6 +44,35 @@ export type SessionEvent =
   // replayed one by which keys happen to be present.
   | { kind: 'message'; sessionId: string; seq: number; message: SessionMessageDto }
   | { kind: 'status'; sessionId: string; status: string; lastError?: string | null }
+  // A session's `status` says where it is, not how its last turn went: a turn
+  // that hit the turn limit or an API error still leaves the session
+  // `completed`. This is the verdict `endTurn` records on the prompt row,
+  // announced so a live consumer does not have to poll for it or infer it from
+  // the status. `promptSeq` is the prompt's position in the transcript, so a
+  // consumer can name the turn without a lookup.
+  //
+  // Not every outcome ends the conversation: `continuing` and `drained` are
+  // followed by another turn on the same session (an auto-continuation, and
+  // the next queued message, respectively), so a consumer that wants "the agent
+  // is done" must not treat them as final.
+  //
+  // No order is promised against the `status` event of the same moment. The
+  // branches that settle the status themselves record the outcome first, but
+  // the recovery branches (`continuing`, `stalled`) set the status inside
+  // `recover` before the outcome is known, and `abandoned` moves no status at
+  // all. A consumer has to cope with either arriving first.
+  | {
+      kind: 'turn'
+      sessionId: string
+      promptMessageId: string
+      promptSeq: number
+      outcome: TurnOutcome
+      detail: string | null
+    }
+  // The title changed. Only the title, deliberately: it is the one session
+  // field a client shows that nothing else announces, whereas status and the
+  // transcript already have their own events.
+  | { kind: 'session'; sessionId: string; title: string | null }
 
 export type ControlEvent = { kind: 'interrupt' }
 
@@ -112,6 +157,73 @@ export function subscribeSession(
       onEvent(JSON.parse(payload) as SessionEvent)
     } catch {
       logger.warn(`Dropped a malformed session event for ${sessionId}`)
+    }
+  })
+  return () => {
+    void sub.quit().catch(() => sub.disconnect())
+  }
+}
+
+/**
+ * One Redis connection with PSUBSCRIBE 'agentoo:session:*' for a long-lived consumer that
+ * follows every session (the Telegram bot), instead of one connection per session.
+ * `wants(sessionId)` is checked on the channel suffix BEFORE JSON.parse, so events for
+ * sessions the caller does not follow cost no parsing. Returns an unsubscribe/close function.
+ *
+ * `subscribeSession` is the wrong tool for that consumer: a connection per
+ * followed session is fine for a handful of browser tabs, but it would grow with
+ * every session the bot follows and has to be re-opened as that set changes. The
+ * trade here is the opposite one: Redis delivers every session's events to this
+ * connection, so the filter has to be cheap — hence checking the id before
+ * parsing, not after.
+ *
+ * Same best-effort contract as the rest of this module: a payload that does not
+ * parse is logged and skipped, and a handler that throws costs that one event,
+ * never the connection. A consumer that cannot afford a gap recovers by
+ * replaying from the database, exactly as a browser does.
+ */
+export function subscribeAllSessions(
+  wants: (sessionId: string) => boolean,
+  onEvent: (sessionId: string, event: SessionEvent) => void,
+): () => void {
+  const sub = subscriberConnection()
+  sub.on('error', (error) => logger.warn(`Redis subscriber: ${error.message}`))
+  // ioredis re-issues the pattern after a reconnect, so this is one call for the
+  // life of the connection; the catch is only for a connection torn down before
+  // the command was sent, which would otherwise be an unhandled rejection.
+  sub.psubscribe(`${SESSION_CHANNEL_PREFIX}*`).catch((error) => {
+    logger.warn(`Could not subscribe to session events: ${String(error)}`)
+  })
+  sub.on('pmessage', (_pattern, channel, payload) => {
+    const sessionId = channel.slice(SESSION_CHANNEL_PREFIX.length)
+    // A caller's predicate is outside this module, so a throw from it is
+    // contained like a throw from the handler below rather than left to
+    // surface as an uncaught exception on the socket.
+    try {
+      if (!wants(sessionId)) return
+    } catch (error) {
+      logger.warn(`Session event filter threw for ${sessionId}: ${String(error)}`)
+      return
+    }
+
+    let event: SessionEvent
+    try {
+      const parsed: unknown = JSON.parse(payload)
+      // `JSON.parse` accepts `null` and bare scalars, which would then fail on
+      // the consumer's first `event.kind` rather than here where they arrive.
+      if (typeof parsed !== 'object' || parsed === null || !('kind' in parsed)) {
+        throw new Error('not an event object')
+      }
+      event = parsed as SessionEvent
+    } catch {
+      logger.warn(`Dropped a malformed session event for ${sessionId}`)
+      return
+    }
+
+    try {
+      onEvent(sessionId, event)
+    } catch (error) {
+      logger.warn(`Session event handler threw for ${sessionId}: ${String(error)}`)
     }
   })
   return () => {

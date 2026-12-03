@@ -13,14 +13,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, notExists, or, sql } fro
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
-import {
-  messageFiles,
-  messages,
-  projects,
-  sessionFiles,
-  sessions,
-  type turnOutcomeEnum,
-} from '@/db/schema'
+import { messageFiles, messages, projects, sessionFiles, sessions } from '@/db/schema'
 import { env, hasClaudeCredential } from '@/env'
 import { announcementFor } from '@/features/attachments/manifest'
 import { toManifestFile } from '@/features/attachments/service'
@@ -35,7 +28,7 @@ import {
   turnModeOf,
   withCompactedContext,
 } from '@/features/sessions/turn-mode'
-import { publishSessionEvent, subscribeControl } from '@/lib/events'
+import { publishSessionEvent, subscribeControl, type TurnOutcome } from '@/lib/events'
 import { logger } from '@/lib/logger'
 import { sessionUploadsDir } from '@/lib/paths'
 // Imported as a namespace, not destructured: several tests hand-write a
@@ -130,9 +123,6 @@ async function setStatus(sessionId: string, status: string, lastError?: string |
   await publishSessionEvent({ kind: 'status', sessionId, status, lastError })
 }
 
-/** The turn_outcome enum's own value type, so a typo cannot compile. */
-type TurnOutcome = (typeof turnOutcomeEnum.enumValues)[number]
-
 /**
  * How often the running-turn heartbeat below touches `sessions.heartbeatAt`.
  * Also the unit the reconciler's staleness threshold is built from
@@ -174,6 +164,9 @@ export async function endTurn(
   detail?: string | null,
 ): Promise<boolean> {
   try {
+    // Computed once so the event below carries exactly what the row now says,
+    // not the raw string a NUL-bearing stderr would have been before cleaning.
+    const storedDetail = detail == null ? null : sanitizeForDb(detail)
     const [row] = await db
       .update(messages)
       .set({
@@ -181,10 +174,13 @@ export async function endTurn(
         turnOutcome: outcome,
         // Its own column, not sessions.lastError: the next turn's claim resets
         // that to null, the identical trap sessions.baseNote documents.
-        turnDetail: detail == null ? null : sanitizeForDb(detail),
+        turnDetail: storedDetail,
       })
       .where(and(eq(messages.id, promptMessageId), isNull(messages.turnEndedAt)))
-      .returning({ sessionId: messages.sessionId })
+      .returning({ sessionId: messages.sessionId, seq: messages.seq })
+    // The same guard that makes this idempotent also gates the announcement
+    // below: a second call finds no open row, so it publishes nothing and a
+    // consumer sees one `turn` event per turn, not one per call.
     if (!row) return false
 
     // Strictly after the row above commits: a lost job here degrades to the
@@ -195,6 +191,20 @@ export async function endTurn(
     } catch (error) {
       logger.warn(`Could not announce the end of turn ${promptMessageId}: ${String(error)}`)
     }
+    // A separate announcement from the queue job above, on purpose: that queue
+    // has exactly one consumer (idea-handoff.worker.ts) and a second consumer
+    // would steal its jobs, so live listeners follow the session's own channel
+    // instead. Independent of the enqueue's outcome, and best-effort like every
+    // publish here — `publishSessionEvent` logs and swallows a Redis failure,
+    // and the row above is already the record a listener replays from.
+    await publishSessionEvent({
+      kind: 'turn',
+      sessionId: row.sessionId,
+      promptMessageId,
+      promptSeq: row.seq,
+      outcome,
+      detail: storedDetail,
+    })
     return true
   } catch (error) {
     logger.error(`Could not record the end of turn ${promptMessageId}: ${String(error)}`)

@@ -2,6 +2,14 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.182 — 2026-12-03
+
+### New
+- agentoo has a Telegram bot for driving sessions from your phone, set up under System → Telegram: the bot token, an allowlist of Telegram user IDs and agentoo's address. Anyone on the allowlist can run agents on the server, which is the same as shell access, so add only people you trust (the people already on it are told when the list changes); the Telegram section of the README walks through the setup.
+- In the bot's private chat every session gets its own topic: /new [title] creates a session in a project and with an agent you pick, /sessions opens an existing one, text, photos and files (up to 20 MB) in a topic go to that session, /code and /qa switch its mode, /stop interrupts the turn, and any other /command is passed to the agent as your message.
+- While a turn runs, the topic shows a live "Thinking…" preview of the agent's steps with a Stop button; the answer arrives as soon as the turn ends, even if you have already sent another message, with Open in app and mode buttons, and a stopped or failed turn says so, with the reason. Renaming a session renames its topic, a deleted session leaves a notice in its topic, and after downtime the bot sends the last three answers it missed.
+- Once agentoo's address is set, the bot's menu button opens agentoo itself as a Telegram Mini App, on any device that can reach the server, for example with Tailscale on.
+
 ## 1.5.181 — 2026-12-03
 
 ### New

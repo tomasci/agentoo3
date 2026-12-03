@@ -47,6 +47,7 @@ import { sanitizeForDb } from '@/db/sanitize'
 import { messages, sessions } from '@/db/schema'
 import { reconcileOrphanedIdeaRuns } from '@/features/ideas/run-close'
 import { reconcileStaleLearningRuns } from '@/features/learning/stale'
+import { publishSessionEvent } from '@/lib/events'
 import { logger } from '@/lib/logger'
 import type { TurnReconcileJob } from './index'
 // Imported as a namespace, not destructured — see session-run.worker.ts's own
@@ -116,6 +117,7 @@ export async function reconcileStrandedTurns(now: Date = new Date()): Promise<nu
     // overwriting a healthy outcome with a stale one.
     const rendered = await endTurn(row.promptId, 'stranded', detail)
     if (!rendered) continue
+    const lastError = sanitizeForDb(detail)
     await db
       .update(sessions)
       .set({
@@ -126,10 +128,23 @@ export async function reconcileStrandedTurns(now: Date = new Date()): Promise<nu
         // directly rather than through that helper, so it has to set
         // settledAt itself too.
         settledAt: new Date(),
-        lastError: sanitizeForDb(detail),
+        lastError,
         updatedAt: new Date(),
       })
       .where(eq(sessions.id, row.sessionId))
+    // Writing the status directly also skips setStatus's publish, so it is
+    // repeated here: without it the session turns `failed` in the database
+    // while every live listener still believes it is `running`, and the worker
+    // that would normally have announced the change is the one that died. Only
+    // reached when `endTurn` above rendered the verdict, so a turn that
+    // finished on its own never gets a stale `failed` announced over its real
+    // status.
+    await publishSessionEvent({
+      kind: 'status',
+      sessionId: row.sessionId,
+      status: 'failed',
+      lastError,
+    })
     recovered++
   }
   return recovered

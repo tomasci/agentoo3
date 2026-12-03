@@ -141,6 +141,19 @@ const schema = z.object({
 
   LOG_LEVEL: z.coerce.number().int().min(0).max(5).default(3),
 
+  // Where the Telegram bot process dials the Bot API. Blank (the default, and
+  // what a blank line in .env parses to) means api.telegram.org. Exists so a
+  // developer or a test can point the bot at a fake server; production never
+  // sets it. The bot token travels in the request path, so whatever this names
+  // receives it: it must never be set to a host you do not control.
+  TELEGRAM_API_BASE_URL: z
+    .string()
+    .default('')
+    .refine((v) => v === '' || /^https?:\/\/[^\s/]+/i.test(v), {
+      message: 'TELEGRAM_API_BASE_URL must be an http(s) URL',
+    })
+    .transform((v) => (v === '' ? undefined : v)),
+
   // Docker feature: running a project's Dockerfile/compose IS arbitrary code
   // execution on the host (see backend/README.md's own paragraph on this),
   // so a kill switch exists independent of anything per-project. Default true

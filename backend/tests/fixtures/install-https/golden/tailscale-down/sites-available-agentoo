@@ -21,7 +21,7 @@ server {
     server_tokens off;
 
     add_header X-Content-Type-Options nosniff always;
-    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Content-Security-Policy "frame-ancestors 'self' https://web.telegram.org" always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
 
     access_log /var/log/nginx/agentoo.access.log;

@@ -1,8 +1,9 @@
 # Dev/test stack (Docker Compose)
 
 A compose stack that runs agentoo itself — postgres, redis, the backend API,
-the backend worker and the Vite frontend — for local development or CI-style
-testing, hot-reloading against whichever git worktree it is started from.
+the backend worker, the Telegram bot and the Vite frontend — for local
+development or CI-style testing, hot-reloading against whichever git worktree
+it is started from.
 
 This is **not** the per-project stack agentoo can start on behalf of a
 project it manages (that one is detected and driven by
@@ -20,9 +21,10 @@ discover and drive its own dev stack too.
 | `init` | `docker/dev.Dockerfile` | One-shot: `bun install` (both packages) + render `openapi.json` + generate the frontend's typed client + apply migrations |
 | `backend` | `docker/dev.Dockerfile` | `bun --watch src/index.ts` — the API |
 | `worker` | `docker/dev.Dockerfile` | `bun --watch src/worker.ts` — sessions, project setup, queues |
+| `telegram` | `docker/dev.Dockerfile` | `bun --watch src/telegram.ts` — the Telegram bot (outbound long polling; idles until a token is saved) |
 | `frontend` | `docker/dev.Dockerfile` | `vite` dev server |
 
-All four application services build from the same image
+All five application services build from the same image
 (`docker/dev.Dockerfile`): bun, git, openssh-client, ca-certificates and the
 `docker` CLI — nothing else, and no application code. The repo is bind-mounted
 at `/app` in every one of them; nothing is ever `COPY`'d in. That is the whole
@@ -41,8 +43,8 @@ docker compose down                # stop and remove containers (keeps volumes)
 docker compose down -v             # also drop node_modules/postgres/redis volumes — a full reset
 ```
 
-You do not need to run the `init` service yourself — `backend`, `worker` and
-`frontend` all wait on it (`condition: service_completed_successfully`), and it
+You do not need to run the `init` service yourself — `backend`, `worker`,
+`telegram` and `frontend` all wait on it (`condition: service_completed_successfully`), and it
 waits on `postgres`/`redis` being healthy first. First boot takes a couple of
 minutes (dependency install + codegen); after that, `init` reruns on every
 `up` but finishes in a few seconds (`bun install --frozen-lockfile` and
@@ -129,7 +131,7 @@ whole port, not an offset from anything.
 
 ## Hot reload — how it works, and its limits
 
-- **Backend / worker**: `bun --watch` restarts the process when a file it has
+- **Backend / worker / telegram**: `bun --watch` restarts the process when a file it has
   imported changes. Bind-mounted `/app`, so a host edit is a container-visible
   edit; no rebuild, no restart-the-container.
 - **Frontend**: Vite's own dev server + HMR, same bind mount.
@@ -202,7 +204,7 @@ as a default for a shared or CI box.
 - **First-run cost.** The very first `up` builds the image (a couple of
   minutes for the docker CLI download alone) and `init` does a real
   `bun install` for both packages plus a full `kubb` codegen — expect a
-  few minutes before `backend`/`worker`/`frontend` report ready. Every run
+  few minutes before `backend`/`worker`/`telegram`/`frontend` report ready. Every run
   after that is seconds, because the named volumes and `init`'s own
   idempotence carry over.
 - **`docker compose exec` runs as root** even though the long-running
@@ -231,6 +233,12 @@ as a default for a shared or CI box.
   `claudeCredential: false` in `/api/health` without one; agents simply
   cannot run until you set one (shell env or the root `.env` — see "Ports and
   overrides" above).
+- **The `telegram` service is idle unless you configure it.** Its token and
+  allowlist live in this stack's own database (System → Telegram in the dev
+  UI), which starts empty, so by default it polls nothing. If you do give it a
+  bot token, do not reuse the one the host install's bot is running on: Telegram
+  allows one poller per token, so the two would fight, and one would report
+  state `conflict`. Use a second bot from @BotFather for the dev stack.
 - **Tailscale is absent**, same as on a box that never installed it — the
   backend's own hosts/detection code already handles that gracefully
   (`backend/src/features/docker/hosts.ts`); nothing here needs to change for

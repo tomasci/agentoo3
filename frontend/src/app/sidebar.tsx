@@ -11,6 +11,7 @@ import {
   Lightbulb,
   MessagesSquare,
   Network,
+  Send,
   Settings,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -169,6 +170,19 @@ function SystemNav({ glass }: { glass: boolean }) {
               >
                 <Gauge />
                 <span>{t('nav.usage')}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={
+                  <Link
+                    to="/telegram"
+                    activeProps={{ 'aria-current': 'page', 'data-active': '' }}
+                  />
+                }
+              >
+                <Send />
+                <span>{t('nav.telegram')}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>
