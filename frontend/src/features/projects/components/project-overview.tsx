@@ -19,6 +19,7 @@ import { Input } from '@/shared/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/ui/select'
 import { Spinner } from '@/shared/ui/spinner'
 import {
+  isInFlight,
   type Project,
   useDeleteProject,
   useRetryProject,
@@ -65,6 +66,16 @@ export function ProjectOverview({
   const [branchError, setBranchError] = useState<string | null>(null)
   const updateBranch = useUpdateProject()
 
+  const [remoteInput, setRemoteInput] = useState(project.remoteUrl ?? '')
+  const [remoteError, setRemoteError] = useState<string | null>(null)
+  const updateRemote = useUpdateProject()
+
+  const remoteTrimmed = remoteInput.trim()
+  // The backend answers 409 for a project still being set up — its repository
+  // is being created or cloned under the setup worker, so origin is not ours
+  // to rewrite yet. Disabling the control says so before the request does.
+  const remoteLocked = isInFlight(project)
+
   // Keep the select honest if the project changes under us — a poll, or the
   // recovery panel swapping the key.
   useEffect(() => {
@@ -74,6 +85,10 @@ export function ProjectOverview({
   useEffect(() => {
     setBranchInput(project.defaultBranch ?? '')
   }, [project.defaultBranch])
+
+  useEffect(() => {
+    setRemoteInput(project.remoteUrl ?? '')
+  }, [project.remoteUrl])
 
   const changeKey = (next: string) => {
     setKeyId(next)
@@ -102,6 +117,20 @@ export function ProjectOverview({
     )
   }
 
+  const saveRemote = () => {
+    setRemoteError(null)
+    updateRemote.mutate(
+      // Never sent empty: the backend has no way to clear a remote, and Save
+      // is disabled for an empty value, so this is the trimmed, non-empty text.
+      { path: { id: project.id }, body: { remoteUrl: remoteTrimmed } },
+      {
+        onSuccess: () => toast.add({ title: t('projects.remoteSaved'), type: 'success' }),
+        onError: (error) =>
+          setRemoteError(apiErrorMessage(error, t('projects.remoteChangeFailed'))),
+      },
+    )
+  }
+
   const keyOptions = [
     { value: '', label: t('projects.form.sshKeyNone') },
     ...(sshKeys ?? []).map((k) => ({
@@ -122,15 +151,56 @@ export function ProjectOverview({
       term: t('projects.overview.source'),
       description: t(`projects.overview.source_${project.source}`),
     },
-    ...(project.remoteUrl
-      ? [
-          {
-            id: 'remote',
-            term: t('projects.meta.remote'),
-            description: <Code wrap>{project.remoteUrl}</Code>,
-          },
-        ]
-      : []),
+    {
+      id: 'remote',
+      term: t('projects.meta.remote'),
+      // Always listed, also with no remote: an empty project or an adopted
+      // repository without one is exactly where an operator adds the first.
+      description: (
+        <div className="flex flex-col items-start gap-2">
+          <div className="flex items-center gap-2">
+            <Input
+              className="font-mono"
+              aria-label={t('projects.meta.remote')}
+              value={remoteInput}
+              disabled={remoteLocked}
+              onChange={(e) => {
+                setRemoteInput(e.target.value)
+                setRemoteError(null)
+              }}
+              placeholder={t('projects.remotePlaceholder')}
+            />
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                remoteLocked ||
+                updateRemote.isPending ||
+                !remoteTrimmed ||
+                remoteTrimmed === project.remoteUrl
+              }
+              onClick={saveRemote}
+            >
+              {updateRemote.isPending && <Spinner data-icon="inline-start" />}
+              {t('common.save')}
+            </Button>
+          </div>
+          {remoteError ? (
+            <Alert variant="destructive">
+              <AlertDescription>{remoteError}</AlertDescription>
+            </Alert>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {remoteLocked
+                ? t('projects.remotePendingHint')
+                : project.status === 'ready'
+                  ? t('projects.remoteHint')
+                  : t('projects.remoteRetryHint')}
+            </p>
+          )}
+        </div>
+      ),
+    },
     {
       id: 'docker',
       term: t('projects.overview.docker.fact'),
@@ -200,7 +270,7 @@ export function ProjectOverview({
         </CardContent>
       </Card>
 
-      {project.source === 'clone' && isSshRemote(project.remoteUrl) && (
+      {isSshRemote(project.remoteUrl) && (
         <Card>
           <CardHeader>
             <CardTitle>{t('projects.overview.authentication')}</CardTitle>
@@ -237,7 +307,11 @@ export function ProjectOverview({
                 <AlertDescription>{keyError}</AlertDescription>
               </Alert>
             )}
-            <p className="text-xs text-muted-foreground">{t('projects.keyRetryHint')}</p>
+            <p className="text-xs text-muted-foreground">
+              {project.source === 'clone'
+                ? t('projects.keyRetryHint')
+                : t('projects.keyAppliesHint')}
+            </p>
           </CardContent>
         </Card>
       )}

@@ -543,6 +543,40 @@ export async function configureRepoIdentity(
 }
 
 /**
+ * Point the repository's `origin` at `url`, creating the remote if there is
+ * none yet.
+ *
+ * The project's `remote_url` column is only a record of what setup cloned
+ * from; what `git fetch` and `git push` actually use is `remote.origin.url` in
+ * the repository config, which every session worktree shares. So a remote
+ * changed in settings has to land here too, or the UI and git disagree and the
+ * change fixes nothing — a host that moved its ssh endpoint is the case that
+ * prompted this.
+ *
+ * `set-url` first and `add` only on "No such remote" (exit 2), rather than
+ * checking for the remote beforehand: one process on the usual path, and no
+ * gap between the check and the write for something else to slip into. The
+ * `add` branch is what an `empty` project and an adopted repository with no
+ * remote need. Only `remote.origin.url` is written — a separately configured
+ * `pushurl` or any other remote is the operator's own and stays as it is — and
+ * nothing here touches the network, so a wrong URL is found by the next fetch,
+ * not by this call.
+ *
+ * `--` keeps the URL from ever being read as an option. `checkRemoteUrl`
+ * already refuses a leading dash, so this is the second of two guards on an
+ * argument that comes from an unauthenticated endpoint.
+ *
+ * Goes through `gitConfigWrite` because both subcommands take the
+ * `.git/config` lock like any other config write. Callers hold `withRepoLock`
+ * so a concurrent call in this process cannot land between the two commands.
+ */
+export async function setOriginUrl(repoPath: string, url: string): Promise<GitResult> {
+  const set = await gitConfigWrite(['remote', 'set-url', '--', 'origin', url], repoPath)
+  if (set.ok || set.exitCode !== 2 || !set.stderr.includes('No such remote')) return set
+  return gitConfigWrite(['remote', 'add', '--', 'origin', url], repoPath)
+}
+
+/**
  * One chained promise per resolved repo path — every identity write
  * (`configureRepoIdentity`) runs inside this, via `writeIdentity` in
  * features/projects/service.ts, so two concurrent PUTs for the same project
@@ -555,6 +589,10 @@ export async function configureRepoIdentity(
  * requests then reporting 200 off whichever half of the pair they happened
  * to read back last. A `Map<string, Promise>` chain is enough: these writes
  * only ever happen inside the API process, never the worker.
+ *
+ * `setOriginUrl` (a `set-url` that may fall back to `add`) takes the same lock
+ * for the same reason: two commands that must not interleave with another
+ * caller's own pair.
  *
  * Keyed by `realpath(repoPath)`, not the path string a caller happened to
  * pass in — an adopted project's `repo/` is a symlink (see paths.ts), and
