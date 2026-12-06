@@ -1755,6 +1755,12 @@
       },
       "unreachable": "Unreachable",
       "unreachableHint": "This user blocked the bot or never pressed Start",
+      "autoLink": "Auto-link new sessions",
+      "autoLinkHint": "Every session created from now on gets its own topic in this user's chat, about 15–20 seconds later. Older sessions aren't linked.",
+      "autoLinkUnreachable": "Topics can't be created until this user opens the bot and presses Start.",
+      "autoLinkAutomations": "Include sessions started by automations",
+      "autoLinkAutomationsHint": "Only applies while auto-link is on. An automation can start a session on every run, which can create many topics.",
+      "forUser": "for user {{id}}",
       "remove": "Remove",
       "removeTitle": "Remove this user?",
       "removeConfirm": "{{name}} will no longer be able to use the bot. The bot forgets their topics, but the sessions behind them are kept.",
@@ -1783,7 +1789,8 @@
       "topic": "Messages, photos and files you send in a topic go to that session (files up to 20 MB). A /command the bot doesn't recognise goes to the agent as your message.",
       "stop": "While the agent works, one status message in the topic shows its progress: time, plan, running agents and recent steps. Its Stop button, or /stop in the topic, interrupts the turn. When the turn ends, that message becomes a “done” summary whose step log you can expand, and the answer arrives as a separate message, even if you have already sent another one.",
       "mode": "<cmd>/code</cmd> and <cmd>/qa</cmd> switch the topic's mode between working on the task and only answering. The mode button under a message does the same.",
-      "app": "<cmd>/app</cmd> shows a button that opens agentoo: in the bot's main chat it opens the app, and in a session's topic it opens that session."
+      "app": "<cmd>/app</cmd> shows a button that opens agentoo: in the bot's main chat it opens the app, and in a session's topic it opens that session.",
+      "autoLink": "Auto-link, which you switch on per user in the list above, puts every new session into Telegram as its own topic. A compacted session gets its own topic too, linked to the original."
     }
   }
 }

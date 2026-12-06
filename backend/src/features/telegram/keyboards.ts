@@ -101,6 +101,21 @@ export function statusKeyboard(args: {
   return { inline_keyboard: [open ? [stop, open] : [stop]] }
 }
 
+/** The button under "Compacted into a new session" for a user who does not
+ * auto-link: opens the session the compaction produced as a topic of this chat. */
+export function compactedKeyboard(resultSessionId: string, locale: Locale): InlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: t(locale, 'btn.openCompacted'),
+          callback_data: encodeCallback({ kind: 'compacted', sessionId: resultSessionId }),
+        },
+      ],
+    ],
+  }
+}
+
 /** The lobby's "Open agentoo" button, when the web UI has an address. */
 export function openAppKeyboard(
   publicBaseUrl: string | null,

@@ -17,6 +17,7 @@ import {
 import { subscribeAllSessions } from '@/lib/events'
 import { listAgents, orchestrators } from '@/library'
 import * as bindings from './bindings'
+import * as newSessions from './new-sessions'
 import type { BotServices } from './services'
 import * as settings from './settings'
 
@@ -33,6 +34,7 @@ export function createRealServices(): BotServices {
       sessionSummariesFor,
       updateSession,
     },
+    newSessions,
     projects: { getProject, listProjects },
     attachments: { uploadFile },
     agents: {

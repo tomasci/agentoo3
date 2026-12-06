@@ -9,15 +9,14 @@
 // A flow outlives neither the process nor 30 minutes; a press on a stale one
 // is answered with "expired, send the command again".
 
-import type { TurnMode } from '@/features/sessions/schema'
 import { BindingConflictError } from './bindings'
 import { type Callback, encodeCallback, newFlowToken } from './callbacks'
 import type { InlineKeyboardButton, InlineKeyboardMarkup } from './client'
 import type { BotContext } from './context'
-import { deliverMarkdown } from './deliver'
-import { escapeAttribute, escapeHtml, topicName, truncateText } from './format'
+import { truncateText } from './format'
 import { type Locale, t, tHtml } from './i18n'
-import { openAppKeyboard, topicKeyboard, topicLink } from './keyboards'
+import { openAppKeyboard } from './keyboards'
+import { createLinker, type Linker, type LinkHooks, topicAnchor } from './link'
 import { editHtml, reasonOf, replyHtml } from './messaging'
 import { describeError } from './runtime'
 import type { OrchestratorChoice } from './services'
@@ -56,11 +55,8 @@ interface Flow {
   expiresAt: number
 }
 
-/** What the lobby needs of the outbound half. */
-export interface LobbyHooks {
-  noteBound(sessionId: string): void
-  resume(sessionId: string): Promise<void>
-}
+/** What the lobby needs of the outbound half: what linking needs (link.ts). */
+export type LobbyHooks = LinkHooks
 
 // --- pure pieces -----------------------------------------------------------------
 
@@ -180,78 +176,19 @@ export interface Lobby {
   ): Promise<void>
 }
 
-export function createLobby(ctx: BotContext, hooks: LobbyHooks): Lobby {
+/** `linker` is passed in so inbound can share one with the compaction button. A
+ * lobby made without one builds its own, which is equivalent: the locks that make
+ * linking safe to repeat are module-level (link.ts). */
+export function createLobby(
+  ctx: BotContext,
+  hooks: LobbyHooks,
+  linker: Linker = createLinker(ctx, hooks),
+): Lobby {
   const { services, log } = ctx
   const flows = createFlowStore(() => ctx.clock.now(), ctx.random)
 
   const linkTo = (threadId: number, label: string): string | null =>
-    ctx.botUsername
-      ? `<a href="${escapeAttribute(topicLink(ctx.botUsername, threadId))}">${escapeHtml(label)}</a>`
-      : null
-
-  async function defaultMode(chatId: number): Promise<TurnMode> {
-    return (await services.bindings.getUser(chatId))?.defaultMode ?? 'code'
-  }
-
-  /** Makes a topic for `sessionId`, binds it, and says hello in it. The part of
-   * both flows that is the same once the session exists. Returns the topic's
-   * thread id. */
-  async function openTopic(args: {
-    chatId: number
-    locale: Locale
-    project: ProjectChoice
-    sessionId: string
-    sessionTitle: string | null
-    /** What stands in for a title until the session has one. */
-    untitled: string
-    existingSession: boolean
-  }): Promise<number> {
-    const { chatId, locale, project, sessionId } = args
-    const mode = await defaultMode(chatId)
-    const topic = await ctx.client.createForumTopic({
-      chat_id: chatId,
-      name: topicName(project.name, args.sessionTitle, args.untitled),
-    })
-    const binding = await services.bindings.bindTopic(
-      chatId,
-      topic.message_thread_id,
-      sessionId,
-      mode,
-    )
-    hooks.noteBound(sessionId)
-
-    const label = args.sessionTitle ?? args.untitled
-    const keyboard = topicKeyboard({
-      topicId: binding.id,
-      mode: binding.mode,
-      locale,
-      publicBaseUrl: ctx.publicBaseUrl,
-      projectId: project.id,
-      sessionId,
-    })
-    const to = { chatId, threadId: topic.message_thread_id }
-    const params = { project: project.name, session: label }
-    if (!args.existingSession) {
-      await replyHtml(ctx, to, tHtml(locale, 'topic.welcome', params), keyboard)
-      return topic.message_thread_id
-    }
-
-    // An existing session: the turn that is running right now was started before
-    // this binding, so the cursor (which starts at the newest message) would
-    // skip its answer. Pull it back, then show what the session last said.
-    await services.bindings.rewindToOpenTurns(binding.id)
-    const last = await services.bindings.lastFinalAnswer(sessionId)
-    const header = last
-      ? `${t(locale, 'topic.linked', params)}\n\n${t(locale, 'topic.lastAnswer')}`
-      : t(locale, 'topic.linked', params)
-    await deliverMarkdown({ client: ctx.client, sender: ctx.sender }, to, locale, {
-      markdown: last?.finalText ?? '',
-      header,
-      keyboard,
-    })
-    await hooks.resume(sessionId)
-    return topic.message_thread_id
-  }
+    topicAnchor(ctx.botUsername, threadId, label)
 
   // --- /new ----------------------------------------------------------------------
 
@@ -349,15 +286,17 @@ export function createLobby(ctx: BotContext, hooks: LobbyHooks): Lobby {
 
     let threadId: number
     try {
-      threadId = await openTopic({
-        chatId: at.chatId,
-        locale,
-        project,
-        sessionId: session.id,
-        sessionTitle: session.title,
-        untitled: t(locale, 'session.untitled'),
-        existingSession: false,
-      })
+      threadId = (
+        await linker.link({
+          chatId: at.chatId,
+          locale,
+          project,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          untitled: t(locale, 'session.untitled'),
+          kind: 'new',
+        })
+      ).threadId
     } catch (error) {
       log.warn(`/new made session ${session.id} but no topic: ${describeError(error)}`)
       await editHtml(
@@ -460,38 +399,27 @@ export function createLobby(ctx: BotContext, hooks: LobbyHooks): Lobby {
     await ack()
     flows.delete(flow.id)
 
-    const existing = await services.bindings.findBySession(at.chatId, choice.id)
-    if (existing) {
-      const link = linkTo(existing.messageThreadId, t(locale, 'new.openTopic'))
-      await editHtml(
-        ctx,
-        at.chatId,
-        at.messageId,
-        link
-          ? tHtml(locale, 'sessions.alreadyHere', {}, { link })
-          : tHtml(locale, 'sessions.alreadyHereNoLink'),
-      )
-      return
-    }
-
     try {
-      const threadId = await openTopic({
+      // The linker finds a topic this chat already has for the session and
+      // hands it back (`created` false), which is the "already here" answer.
+      const opened = await linker.link({
         chatId: at.chatId,
         locale,
         project,
         sessionId: choice.id,
         sessionTitle: choice.title?.trim() || null,
         untitled: shortId(choice.id),
-        existingSession: true,
+        kind: 'opened',
       })
-      const link = linkTo(threadId, t(locale, 'new.openTopic'))
+      const link = linkTo(opened.threadId, t(locale, 'new.openTopic'))
+      const [withLink, withoutLink] = opened.created
+        ? (['sessions.opened', 'sessions.openedNoLink'] as const)
+        : (['sessions.alreadyHere', 'sessions.alreadyHereNoLink'] as const)
       await editHtml(
         ctx,
         at.chatId,
         at.messageId,
-        link
-          ? tHtml(locale, 'sessions.opened', {}, { link })
-          : tHtml(locale, 'sessions.openedNoLink'),
+        link ? tHtml(locale, withLink, {}, { link }) : tHtml(locale, withoutLink),
       )
     } catch (error) {
       // Two presses (or two devices) racing for one session: the loser's topic
@@ -513,7 +441,9 @@ export function createLobby(ctx: BotContext, hooks: LobbyHooks): Lobby {
     locale: Locale,
     ack: (text?: string) => Promise<void>,
   ) {
-    if (callback.kind === 'mode' || callback.kind === 'stop') return // not ours; inbound handles them
+    // Not ours; inbound handles them.
+    if (callback.kind === 'mode' || callback.kind === 'stop' || callback.kind === 'compacted')
+      return
     const flow = flows.get(callback.flow, at.chatId)
     if (!flow) {
       await ack(t(locale, 'toast.expired'))

@@ -46,6 +46,9 @@ type User = {
   displayName: string | null
   defaultMode: 'code' | 'qa'
   unreachableAt: string | null
+  /** Both required on the GET, false by default, like the real route. */
+  autoLink: boolean
+  autoLinkAutomations: boolean
   createdAt: string
 }
 type MenuButton = 'app' | 'commands'
@@ -74,6 +77,7 @@ let server: {
 let users: User[] = []
 
 let getCalls = 0
+let usersGetCalls = 0
 let putCalls: PutBody[] = []
 let postCalls: unknown[] = []
 let patchCalls: unknown[] = []
@@ -103,6 +107,28 @@ function holdPuts(): () => void {
 /** When set, the next successful PUT answers with these fields overriding the stored state. */
 let putAnswerOverride: Record<string, unknown> | null = null
 let postFailure: { status: number; code: string } | null = null
+/** When set, the next PATCH (already recorded in `patchCalls`) rejects with this
+ * code and status, or, for 'network', with an axios error that has no response. */
+let patchFailure: { status: number; code: string } | 'network' | null = null
+/** When set, a PATCH (already recorded in `patchCalls`) waits on it before answering. */
+let patchGate: Promise<void> | null = null
+let releasePatchGate: (() => void) | null = null
+/** When set, the next successful PATCH stores these fields on top of the body,
+ * the way a server that keeps its own value would. */
+let patchStoreOverride: Partial<User> | null = null
+/** Holds every PATCH until the returned function is called; afterEach calls it too. */
+function holdPatches(): () => void {
+  let release = () => {}
+  patchGate = new Promise<void>((r) => {
+    release = r
+  })
+  releasePatchGate = () => {
+    patchGate = null
+    releasePatchGate = null
+    release()
+  }
+  return releasePatchGate
+}
 
 /** A real axios error, carrying the request body where axios carries it. */
 function httpError(status: number, data: unknown, requestBody: unknown): AxiosError {
@@ -178,7 +204,10 @@ await mockModule(`${CLIENTS}/putApiTelegramSettings`, () => ({
   },
 }))
 await mockModule(`${CLIENTS}/getApiTelegramUsers`, () => ({
-  getApiTelegramUsers: async () => ({ data: structuredClone(users) }),
+  getApiTelegramUsers: async () => {
+    usersGetCalls++
+    return { data: structuredClone(users) }
+  },
 }))
 await mockModule(`${CLIENTS}/postApiTelegramUsers`, () => ({
   postApiTelegramUsers: async (opts: { body: { telegramUserId: number; label?: string } }) => {
@@ -193,6 +222,8 @@ await mockModule(`${CLIENTS}/postApiTelegramUsers`, () => ({
       displayName: null,
       defaultMode: 'code',
       unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     }
     users.push(user)
@@ -205,10 +236,26 @@ await mockModule(`${CLIENTS}/patchApiTelegramUsersTelegramuserid`, () => ({
     body: Partial<User>
   }) => {
     patchCalls.push(structuredClone({ path: opts.path, body: opts.body }))
+    if (patchGate) await patchGate
+    if (patchFailure === 'network') {
+      patchFailure = null
+      throw new AxiosError('Network Error', AxiosError.ERR_NETWORK)
+    }
+    if (patchFailure) {
+      const { status, code } = patchFailure
+      patchFailure = null
+      throw httpError(status, { error: code }, opts.body)
+    }
     const user = users.find((u) => u.telegramUserId === opts.path.telegramUserId)
     if (!user) throw httpError(404, { error: 'not_found' }, opts.body)
-    Object.assign(user, opts.body)
-    return { data: user }
+    // Only the fields the body carries: an absent key keeps the stored value,
+    // as on the real route (and `undefined` would not survive JSON either).
+    for (const [k, v] of Object.entries(opts.body)) {
+      if (v !== undefined) (user as Record<string, unknown>)[k] = v
+    }
+    if (patchStoreOverride) Object.assign(user, patchStoreOverride)
+    patchStoreOverride = null
+    return { data: structuredClone(user) }
   },
 }))
 await mockModule(`${CLIENTS}/deleteApiTelegramUsersTelegramuserid`, () => ({
@@ -351,12 +398,16 @@ beforeEach(() => {
   }
   users = []
   getCalls = 0
+  usersGetCalls = 0
   putCalls = []
   postCalls = []
   patchCalls = []
   deleteCalls = []
   putFailure = null
   postFailure = null
+  patchFailure = null
+  patchGate = null
+  patchStoreOverride = null
   getGate = null
   putGate = null
   putAnswerOverride = null
@@ -366,6 +417,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => {
     releasePutGate?.()
+    releasePatchGate?.()
   })
   await act(async () => {
     root?.unmount()
@@ -1298,6 +1350,16 @@ test('the How to use card lists /app as a command', async () => {
 
 // --- 6. allowed users -----------------------------------------------------------------
 
+/** `toEqual` ignores keys whose value is `undefined`, so a body that carried
+ * `autoLink: undefined` would still pass it; this checks the keys themselves. */
+const patchBody = (call: unknown) => ((call as { body?: object } | undefined)?.body ?? {}) as object
+const expectNoAutoLinkKeys = (call: unknown) => {
+  const body = patchBody(call)
+  expect({ autoLink: 'autoLink' in body, autoLinkAutomations: 'autoLinkAutomations' in body }).toEqual(
+    { autoLink: false, autoLinkAutomations: false },
+  )
+}
+
 const userRow = (id: number) => {
   const row = [...usersCard().querySelectorAll('li')].find(
     (li) => text(li.querySelector('code')) === String(id),
@@ -1314,6 +1376,8 @@ test('the list shows each user’s id, label, display name, and an Unreachable b
       displayName: 'Vlad T.',
       defaultMode: 'code',
       unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
     {
@@ -1322,6 +1386,8 @@ test('the list shows each user’s id, label, display name, and an Unreachable b
       displayName: null,
       defaultMode: 'qa',
       unreachableAt: '2026-12-02T00:00:00.000Z',
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
   ]
@@ -1435,6 +1501,8 @@ test('409 already_exists shows "Already in the list" on the id field, keeps the 
       displayName: null,
       defaultMode: 'code',
       unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
   ]
@@ -1464,6 +1532,8 @@ test('changing a user’s default mode PATCHes it', async () => {
       displayName: null,
       defaultMode: 'code',
       unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
   ]
@@ -1475,6 +1545,7 @@ test('changing a user’s default mode PATCHes it', async () => {
   )
   await click(option, 'Q&A option')
   expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { defaultMode: 'qa' } }])
+  expectNoAutoLinkKeys(patchCalls[0])
   expect(text(userRow(42).querySelector('[data-slot="select-value"]'))).toBe('Q&A')
 })
 
@@ -1486,6 +1557,8 @@ test('remove asks first; confirmed, it DELETEs the user and the row goes', async
       displayName: null,
       defaultMode: 'code',
       unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
   ]
@@ -1509,6 +1582,8 @@ test('remove, cancelled, sends nothing', async () => {
       displayName: null,
       defaultMode: 'code',
       unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
   ]
@@ -1560,6 +1635,8 @@ const oneUser = (over: Partial<User> = {}): User => ({
   displayName: null,
   defaultMode: 'code',
   unreachableAt: null,
+  autoLink: false,
+  autoLinkAutomations: false,
   createdAt: '2026-12-01T00:00:00.000Z',
   ...over,
 })
@@ -1586,6 +1663,7 @@ test('a row’s label saves on blur, trimmed', async () => {
   await type(labelInput(), '  Anna K.  ')
   await blur(labelInput())
   expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { label: 'Anna K.' } }])
+  expectNoAutoLinkKeys(patchCalls[0])
   expect(labelInput().value).toBe('Anna K.')
 })
 
@@ -1595,6 +1673,7 @@ test('a row’s label emptied saves as null', async () => {
   await type(labelInput(), '   ')
   await blur(labelInput())
   expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { label: null } }])
+  expectNoAutoLinkKeys(patchCalls[0])
 })
 
 test('Escape abandons a label edit: nothing is sent and the old label is back', async () => {
@@ -1614,4 +1693,329 @@ test('blur with the label unchanged sends nothing', async () => {
   await type(labelInput(), 'Anna')
   await blur(labelInput())
   expect(patchCalls).toEqual([])
+})
+
+// --- 8. auto-link switches --------------------------------------------------------------
+//
+// Two switches under each allowed user. They are found by accessible name, the
+// way a screen reader announces them: Base UI points the switch's
+// `aria-labelledby` at the visible `<label for>`, whose screen-reader-only part
+// names the user. `[aria-label]` is only the fallback when nothing labels it.
+
+const AUTO_LINK = 'Auto-link new sessions'
+const AUTOMATIONS = 'Include sessions started by automations'
+const AUTO_LINK_HINT =
+  "Every session created from now on gets its own topic in this user's chat, about 15–20 seconds later. Older sessions aren't linked."
+const AUTOMATIONS_HINT =
+  'Only applies while auto-link is on. An automation can start a session on every run, which can create many topics.'
+const UNREACHABLE_NOTE =
+  "Topics can't be created until this user opens the bot and presses Start."
+
+/** A switch's accessible name: its aria-labelledby targets, else its aria-label. */
+const switchName = (el: Element) =>
+  el.hasAttribute('aria-labelledby')
+    ? idrefText(el, 'aria-labelledby')
+    : (el.getAttribute('aria-label') ?? '')
+const userSwitches = () => [...usersCard().querySelectorAll<HTMLElement>('[role="switch"]')]
+/** The one switch with exactly this accessible name; throws on none or several. */
+const switchNamed = (name: string): HTMLElement => {
+  const found = userSwitches().filter((s) => switchName(s) === name)
+  if (found.length !== 1) throw new Error(`${found.length} switches named "${name}"`)
+  return found[0] as HTMLElement
+}
+const autoLinkSwitch = (id = 42) => switchNamed(`${AUTO_LINK} for user ${id}`)
+const automationsSwitch = (id = 42) => switchNamed(`${AUTOMATIONS} for user ${id}`)
+const checked = (el: HTMLElement) => el.getAttribute('aria-checked')
+/** The alert directly under a switch's own field, or '' when there is none. */
+const alertUnder = (sw: HTMLElement) => {
+  const field = sw.closest('[data-slot="field"]')
+  const next = field?.nextElementSibling
+  return next?.getAttribute('role') === 'alert' ? text(next) : ''
+}
+const rowAlerts = (id = 42) =>
+  [...userRow(id).querySelectorAll('[role="alert"]')].map((el) => text(el))
+
+for (const [autoLink, autoLinkAutomations] of [
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+] as const) {
+  test(`both switches show the stored values (autoLink ${autoLink}, automations ${autoLinkAutomations})`, async () => {
+    users = [oneUser({ autoLink, autoLinkAutomations })]
+    await mount()
+    expect(checked(autoLinkSwitch())).toBe(String(autoLink))
+    expect(checked(automationsSwitch())).toBe(String(autoLinkAutomations))
+    expect(patchCalls).toEqual([])
+    expect(problems).toEqual([])
+  })
+}
+
+test('with auto-link off, the automations switch is still there and shows its stored "on", but is disabled', async () => {
+  users = [oneUser({ autoLink: false, autoLinkAutomations: true })]
+  await mount()
+  const sw = automationsSwitch()
+  expect(checked(sw)).toBe('true')
+  expect(isDisabled(sw)).toBe(true)
+  expect(isDisabled(autoLinkSwitch())).toBe(false)
+  // Its visible label and hint are on the row, and the hint is its description.
+  expect(text(userRow(42))).toContain(AUTOMATIONS)
+  expect(idrefText(sw, 'aria-describedby')).toBe(AUTOMATIONS_HINT)
+  // Pressing it does nothing.
+  await click(sw, 'automations switch')
+  expect(patchCalls).toEqual([])
+  expect(checked(automationsSwitch())).toBe('true')
+})
+
+test('with auto-link on, the automations switch is enabled', async () => {
+  users = [oneUser({ autoLink: true, autoLinkAutomations: false })]
+  await mount()
+  expect(isDisabled(automationsSwitch())).toBe(false)
+})
+
+test('the automations switch is indented beneath the auto-link one, in its own wrapper', async () => {
+  users = [oneUser()]
+  await mount()
+  const link = autoLinkSwitch()
+  const automations = automationsSwitch()
+  expect(
+    link.compareDocumentPosition(automations) & Node.DOCUMENT_POSITION_FOLLOWING ? 'after' : 'before',
+  ).toBe('after')
+  // Some ancestor of the automations switch, below the block both share,
+  // does not hold the auto-link switch: it is nested on its own.
+  let node = automations.parentElement
+  let nested = false
+  while (node && !node.contains(link)) {
+    if (/\b(ml|pl)-/.test(node.className)) nested = true
+    node = node.parentElement
+  }
+  expect(nested).toBe(true)
+})
+
+test('turning auto-link on sends ONE PATCH with only { autoLink: true }', async () => {
+  users = [oneUser({ autoLink: false, autoLinkAutomations: true })]
+  await mount()
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { autoLink: true } }])
+  expect(Object.keys(patchBody(patchCalls[0]))).toEqual(['autoLink'])
+  expect('autoLinkAutomations' in patchBody(patchCalls[0])).toBe(false)
+  // The automations choice the server already had is kept.
+  expect(users[0]?.autoLinkAutomations).toBe(true)
+  expect(checked(automationsSwitch())).toBe('true')
+  expect(isDisabled(automationsSwitch())).toBe(false)
+  expect(problems).toEqual([])
+})
+
+test('turning auto-link off sends only { autoLink: false } and disables the automations switch', async () => {
+  users = [oneUser({ autoLink: true, autoLinkAutomations: true })]
+  await mount()
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { autoLink: false } }])
+  expect('autoLinkAutomations' in patchBody(patchCalls[0])).toBe(false)
+  expect(checked(autoLinkSwitch())).toBe('false')
+  expect(isDisabled(automationsSwitch())).toBe(true)
+  expect(checked(automationsSwitch())).toBe('true')
+})
+
+test('flipping the automations switch sends ONE PATCH with only { autoLinkAutomations }', async () => {
+  users = [oneUser({ autoLink: true, autoLinkAutomations: false })]
+  await mount()
+  await click(automationsSwitch(), 'automations switch')
+  expect(patchCalls).toEqual([
+    { path: { telegramUserId: 42 }, body: { autoLinkAutomations: true } },
+  ])
+  expect(Object.keys(patchBody(patchCalls[0]))).toEqual(['autoLinkAutomations'])
+  expect('autoLink' in patchBody(patchCalls[0])).toBe(false)
+  expect(users[0]?.autoLink).toBe(true)
+  expect(checked(automationsSwitch())).toBe('true')
+  expect(checked(autoLinkSwitch())).toBe('true')
+})
+
+test('neither switch sends the label or the default mode', async () => {
+  users = [oneUser({ autoLink: true, defaultMode: 'qa', label: 'Anna' })]
+  await mount()
+  await click(autoLinkSwitch(), 'auto-link switch')
+  await click(autoLinkSwitch(), 'auto-link switch')
+  await click(automationsSwitch(), 'automations switch')
+  expect(patchCalls).toHaveLength(3)
+  for (const call of patchCalls) {
+    const body = patchBody(call)
+    expect({ label: 'label' in body, defaultMode: 'defaultMode' in body }).toEqual({
+      label: false,
+      defaultMode: false,
+    })
+  }
+})
+
+test('after a successful save the switch shows what the server stored, not what was asked', async () => {
+  users = [oneUser({ autoLink: false })]
+  await mount()
+  patchStoreOverride = { autoLink: false }
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toHaveLength(1)
+  expect(patchBody(patchCalls[0])).toEqual({ autoLink: true })
+  expect(checked(autoLinkSwitch())).toBe('false')
+  expect(rowAlerts()).toEqual([])
+})
+
+test('a successful save refetches the list and the switch keeps the saved value', async () => {
+  users = [oneUser({ autoLink: true, autoLinkAutomations: false })]
+  await mount()
+  const before = usersGetCalls
+  await click(automationsSwitch(), 'automations switch')
+  expect(usersGetCalls).toBeGreaterThan(before)
+  expect(checked(automationsSwitch())).toBe('true')
+  expect(rowAlerts()).toEqual([])
+})
+
+test('a failed auto-link save falls back to the stored value and shows an alert under that switch only', async () => {
+  users = [oneUser({ autoLink: false })]
+  await mount()
+  const before = usersGetCalls
+  patchFailure = { status: 500, code: 'Database is down' }
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toHaveLength(1)
+  expect(users[0]?.autoLink).toBe(false)
+  expect(checked(autoLinkSwitch())).toBe('false')
+  expect(isDisabled(automationsSwitch())).toBe(true)
+  expect(alertUnder(autoLinkSwitch())).toBe('Database is down')
+  expect(alertUnder(automationsSwitch())).toBe('')
+  expect(rowAlerts()).toEqual(['Database is down'])
+  // The list is re-read on settle.
+  expect(usersGetCalls).toBeGreaterThan(before)
+  // Trying again clears the alert, and this one lands.
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toHaveLength(2)
+  expect(checked(autoLinkSwitch())).toBe('true')
+  expect(rowAlerts()).toEqual([])
+})
+
+test('a failed automations save falls back and alerts under the automations switch only', async () => {
+  users = [oneUser({ autoLink: true, autoLinkAutomations: true })]
+  await mount()
+  patchFailure = { status: 500, code: 'Database is down' }
+  await click(automationsSwitch(), 'automations switch')
+  expect(checked(automationsSwitch())).toBe('true')
+  expect(checked(autoLinkSwitch())).toBe('true')
+  expect(alertUnder(automationsSwitch())).toBe('Database is down')
+  expect(alertUnder(autoLinkSwitch())).toBe('')
+  // The label field's own alert slot stays empty too.
+  expect(rowAlerts()).toEqual(['Database is down'])
+})
+
+test('a failure with no response (network down) still reverts and shows an alert', async () => {
+  users = [oneUser({ autoLink: false })]
+  await mount()
+  patchFailure = 'network'
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(checked(autoLinkSwitch())).toBe('false')
+  expect(alertUnder(autoLinkSwitch())).toBe('Network Error')
+})
+
+test('while saving, the switch shows the requested value and stays enabled, and a second flip is ignored', async () => {
+  users = [oneUser({ autoLink: false, autoLinkAutomations: false })]
+  await mount()
+  const release = holdPatches()
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toHaveLength(1)
+  expect(checked(autoLinkSwitch())).toBe('true')
+  expect(isDisabled(autoLinkSwitch())).toBe(false)
+  // The automations switch follows the requested value, not the stored one.
+  expect(isDisabled(automationsSwitch())).toBe(false)
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toHaveLength(1)
+  expect(checked(autoLinkSwitch())).toBe('true')
+  await act(async () => {
+    release()
+  })
+  await settle()
+  expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { autoLink: true } }])
+  expect(checked(autoLinkSwitch())).toBe('true')
+  expect(users[0]?.autoLink).toBe(true)
+})
+
+test('each switch has its own save: one in flight does not block or show on the other', async () => {
+  users = [oneUser({ autoLink: true, autoLinkAutomations: false })]
+  await mount()
+  const release = holdPatches()
+  await click(automationsSwitch(), 'automations switch')
+  expect(checked(automationsSwitch())).toBe('true')
+  // The auto-link switch is not pending, so its flip goes out.
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls.map(patchBody)).toEqual([{ autoLinkAutomations: true }, { autoLink: false }])
+  await act(async () => {
+    release()
+  })
+  await settle()
+  expect(users[0]).toMatchObject({ autoLink: false, autoLinkAutomations: true })
+  expect(checked(autoLinkSwitch())).toBe('false')
+  expect(checked(automationsSwitch())).toBe('true')
+})
+
+test('with two users, every switch has its own accessible name and acts on its own user', async () => {
+  users = [oneUser({ telegramUserId: 42 }), oneUser({ telegramUserId: 279058397, label: null })]
+  await mount()
+  const names = userSwitches().map(switchName)
+  expect(names).toEqual([
+    `${AUTO_LINK} for user 42`,
+    `${AUTOMATIONS} for user 42`,
+    `${AUTO_LINK} for user 279058397`,
+    `${AUTOMATIONS} for user 279058397`,
+  ])
+  expect(new Set(names).size).toBe(4)
+  // Each name lands inside its own user's row.
+  expect(userRow(42).contains(autoLinkSwitch(42))).toBe(true)
+  expect(userRow(279058397).contains(autoLinkSwitch(279058397))).toBe(true)
+  // The user part is screen-reader-only; the visible label is the same per row.
+  for (const id of [42, 279058397]) {
+    const labels = [...userRow(id).querySelectorAll('label')]
+    const visible = labels.map((l) => {
+      const clone = l.cloneNode(true) as HTMLElement
+      for (const sr of clone.querySelectorAll('.sr-only')) sr.remove()
+      return text(clone)
+    })
+    expect(visible).toContain(AUTO_LINK)
+    expect(visible).toContain(AUTOMATIONS)
+  }
+  await click(autoLinkSwitch(279058397), 'second user switch')
+  expect(patchCalls).toEqual([{ path: { telegramUserId: 279058397 }, body: { autoLink: true } }])
+  expect(checked(autoLinkSwitch(279058397))).toBe('true')
+  expect(checked(autoLinkSwitch(42))).toBe('false')
+})
+
+test('the unreachable note shows only for an unreachable user, and is part of that switch’s description', async () => {
+  users = [
+    oneUser({ telegramUserId: 42, unreachableAt: '2026-12-02T00:00:00.000Z' }),
+    oneUser({ telegramUserId: 7, label: null }),
+  ]
+  await mount()
+  expect(text(userRow(42))).toContain(UNREACHABLE_NOTE)
+  expect(text(userRow(7))).not.toContain(UNREACHABLE_NOTE)
+  expect(idrefText(autoLinkSwitch(42), 'aria-describedby')).toBe(
+    `${AUTO_LINK_HINT} ${UNREACHABLE_NOTE}`,
+  )
+  expect(idrefText(autoLinkSwitch(7), 'aria-describedby')).toBe(AUTO_LINK_HINT)
+  // The note sits under the auto-link hint, not the automations switch.
+  expect(idrefText(automationsSwitch(42), 'aria-describedby')).toBe(AUTOMATIONS_HINT)
+  // Every id an aria-describedby names exists, and none is shared across users.
+  const describedBy = userSwitches().flatMap((s) =>
+    (s.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean),
+  )
+  expect(describedBy.every((id) => document.getElementById(id) !== null)).toBe(true)
+  expect(new Set(describedBy).size).toBe(describedBy.length)
+})
+
+test('an unreachable user can still be switched on', async () => {
+  users = [oneUser({ unreachableAt: '2026-12-02T00:00:00.000Z' })]
+  await mount()
+  expect(isDisabled(autoLinkSwitch())).toBe(false)
+  await click(autoLinkSwitch(), 'auto-link switch')
+  expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { autoLink: true } }])
+  expect(checked(autoLinkSwitch())).toBe('true')
+})
+
+test('the How to use card explains auto-link', async () => {
+  await mount()
+  const items = [...card('How to use it').querySelectorAll('li')].map((el) => text(el))
+  expect(items).toContain(en.telegram.howTo.autoLink)
 })

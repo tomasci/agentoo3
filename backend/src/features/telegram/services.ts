@@ -13,6 +13,7 @@ import type * as projects from '@/features/projects/service'
 import type * as sessions from '@/features/sessions/service'
 import type { subscribeAllSessions } from '@/lib/events'
 import type * as bindings from './bindings'
+import type * as newSessions from './new-sessions'
 import type * as settings from './settings'
 
 /** An agent a session can be started with. */
@@ -58,6 +59,16 @@ export interface BotServices {
     | 'sendMessage'
     | 'sessionSummariesFor'
     | 'updateSession'
+  >
+  /** What auto-linking reads about sessions the bot did not make: the new ones,
+   * where they came from, and the compactions that finished. */
+  newSessions: Pick<
+    typeof newSessions,
+    | 'automationSessionIds'
+    | 'findCompactionByResult'
+    | 'listFinishedCompactionsAfter'
+    | 'listSessionsAfter'
+    | 'openAutomationDispatches'
   >
   projects: Pick<typeof projects, 'getProject' | 'listProjects'>
   attachments: Pick<typeof attachments, 'uploadFile'>

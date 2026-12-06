@@ -74,14 +74,36 @@ export async function addUser(input: {
 }
 
 /** Applies the fields present in `patch` (`label: null` clears the label).
- * Null if there is no such user. */
+ * Null if there is no such user.
+ *
+ * Switching `autoLink` on stamps `auto_link_since` with the database's own now(),
+ * the clock a session's `created_at` comes from, so "created after it was turned
+ * on" compares two readings of one clock. The stamp is decided inside the UPDATE
+ * from the row's *old* `auto_link` (a column on the right of a SET reads the row
+ * as it was), so two requests cannot both see "off" and both restamp, and
+ * sending `autoLink: true` to a user who already has it on keeps the original
+ * moment instead of silently dropping the sessions made since. A row that is on
+ * with no stamp (only a hand edit makes one) is stamped too: the bot reads that
+ * as "nothing is eligible", which is never what turning it on means. */
 export async function updateUser(
   id: number,
-  patch: { label?: string | null; defaultMode?: TurnMode },
+  patch: {
+    label?: string | null
+    defaultMode?: TurnMode
+    autoLink?: boolean
+    autoLinkAutomations?: boolean
+  },
 ): Promise<TelegramUser | null> {
   const set = {
     ...(patch.label !== undefined && { label: normalizeLabel(patch.label) }),
     ...(patch.defaultMode !== undefined && { defaultMode: patch.defaultMode }),
+    ...(patch.autoLink !== undefined && { autoLink: patch.autoLink }),
+    ...(patch.autoLink === true && {
+      autoLinkSince: sql`case when ${telegramUsers.autoLink} and ${telegramUsers.autoLinkSince} is not null then ${telegramUsers.autoLinkSince} else now() end`,
+    }),
+    ...(patch.autoLinkAutomations !== undefined && {
+      autoLinkAutomations: patch.autoLinkAutomations,
+    }),
   }
   if (Object.keys(set).length === 0) {
     const [current] = await db

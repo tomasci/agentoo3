@@ -31,6 +31,8 @@ const toDto = (user: TelegramUser): TelegramUserDto => ({
   displayName: user.displayName,
   defaultMode: user.defaultMode,
   unreachableAt: user.unreachableAt?.toISOString() ?? null,
+  autoLink: user.autoLink,
+  autoLinkAutomations: user.autoLinkAutomations,
   createdAt: user.createdAt.toISOString(),
 })
 
@@ -131,7 +133,12 @@ telegramRouter.openapi(
     path: '/telegram/users/{telegramUserId}',
     tags: ['telegram'],
     summary: 'Edit an allowed Telegram user',
-    description: 'Only the fields present are changed; `label: null` clears the label.',
+    description:
+      'Only the fields present are changed; `label: null` clears the label. `autoLink` and ' +
+      '`autoLinkAutomations` are optional booleans (anything else is a 400): switching `autoLink` ' +
+      'from off to on makes the bot link only sessions created from that moment, sending it ' +
+      'while it is already on changes nothing, and switching it off stops future links but ' +
+      'keeps the topics already made.',
     request: {
       params: telegramUserIdParamSchema,
       body: json(updateTelegramUserSchema, 'Fields to change'),

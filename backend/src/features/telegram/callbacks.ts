@@ -8,6 +8,7 @@
 // Formats (the part before the first `:` picks the kind):
 //   m:<topicId>:<c|q>        set a topic's mode to Code / Q&A
 //   st:<topicId>             stop the turn running in a topic (the status message's button)
+//   ck:<sessionId>           open the session a compaction produced, here (the note in the old topic)
 //   np:<flow>:<n>            /new: project number n of the snapshot
 //   nq:<flow>:<n>            /new: project page n
 //   na:<flow>:<n>            /new: agent number n of the snapshot
@@ -17,7 +18,10 @@
 //   x:<flow>                 cancel the flow
 // `<flow>` is the short token of an in-memory menu (see lobby.ts); `<n>` is an
 // index into the list that menu showed, so a stale button can only ever point
-// at something that menu really offered.
+// at something that menu really offered. `ck:` is the one that names a session
+// directly (a menu would not outlive the note it sits under, which is read days
+// later): the handler therefore proves the id is a compaction's result whose
+// source this chat has a topic for, instead of trusting it (compaction-links.ts).
 
 import type { TurnMode } from '@/features/sessions/schema'
 
@@ -26,6 +30,7 @@ export const MAX_CALLBACK_BYTES = 64
 export type Callback =
   | { kind: 'mode'; topicId: string; mode: TurnMode }
   | { kind: 'stop'; topicId: string }
+  | { kind: 'compacted'; sessionId: string }
   | { kind: 'newProject'; flow: string; index: number }
   | { kind: 'newPage'; flow: string; page: number }
   | { kind: 'newAgent'; flow: string; index: number }
@@ -59,6 +64,9 @@ export function encodeCallback(callback: Callback): string {
       break
     case 'stop':
       data = `st:${callback.topicId}`
+      break
+    case 'compacted':
+      data = `ck:${callback.sessionId}`
       break
     case 'newProject':
       data = `np:${callback.flow}:${callback.index}`
@@ -105,6 +113,13 @@ export function decodeCallback(data: string | undefined): Callback | null {
     // binding, and whose chat it is is checked against the chat it came from.
     if (!UUID.test(first) || second !== undefined) return null
     return { kind: 'stop', topicId: first.toLowerCase() }
+  }
+
+  if (kind === 'ck') {
+    // A session id and nothing else. Whose it is, and whether it is one a
+    // compaction made, is checked against the database by the handler.
+    if (!UUID.test(first) || second !== undefined) return null
+    return { kind: 'compacted', sessionId: first.toLowerCase() }
   }
 
   if (!FLOW.test(first)) return null

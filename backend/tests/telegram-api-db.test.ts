@@ -540,6 +540,8 @@ dbTest('POST /telegram/users returns 201 with the trimmed label and defaults', (
     displayName: null,
     defaultMode: 'code',
     unreachableAt: null,
+    autoLink: false,
+    autoLinkAutomations: false,
     createdAt: expect.stringMatching(ISO),
   })
 })
@@ -587,6 +589,64 @@ dbTest('PATCH: unknown mode 400, unknown user 404, non-positive or non-numeric i
   expect(f.patchMissing).toEqual({ status: 404, body: { error: 'Telegram user not found' } })
   expect(f.patchBadId).toBe(400)
   expect(f.patchZero).toBe(400)
+})
+
+const USER_KEYS = [
+  'autoLink',
+  'autoLinkAutomations',
+  'createdAt',
+  'defaultMode',
+  'displayName',
+  'label',
+  'telegramUserId',
+  'unreachableAt',
+]
+
+dbTest('GET, POST and PATCH user bodies carry autoLink and autoLinkAutomations, never the since stamp', () => {
+  const f = fact('users')
+  expect(Object.keys(f.add.body).sort()).toEqual(USER_KEYS)
+  expect(Object.keys(f.auto.on.body).sort()).toEqual(USER_KEYS)
+  for (const item of f.list1) expect(Object.keys(item).sort()).toEqual(USER_KEYS)
+  expect(f.list1.map((u: Record<string, unknown>) => [u.autoLink, u.autoLinkAutomations])).toEqual([
+    [false, false],
+    [false, false],
+  ])
+})
+
+dbTest('PATCH autoLink true switches it on and stamps auto_link_since; true again keeps the stamp', () => {
+  const a = fact('users').auto
+  expect(a.sinceBefore).toBeNull()
+  expect(a.on.status).toBe(200)
+  expect(a.on.body).toMatchObject({ autoLink: true, autoLinkAutomations: false })
+  expect(a.sinceOn).not.toBeNull()
+  expect(a.onAgain.status).toBe(200)
+  expect(a.onAgain.body).toMatchObject({ autoLink: true })
+  expect(a.sinceOnAgain).toBe(a.sinceOn)
+})
+
+dbTest('PATCH: absent booleans keep the stored choice', () => {
+  const a = fact('users').auto
+  expect(a.automations.body).toMatchObject({ autoLink: true, autoLinkAutomations: true })
+  expect(a.absent.status).toBe(200)
+  expect(a.absent.body).toMatchObject({ label: 'Renamed', autoLink: true, autoLinkAutomations: true })
+})
+
+dbTest('PATCH: a non-boolean autoLink or autoLinkAutomations is 400 and changes nothing', () => {
+  const a = fact('users').auto
+  expect(a.invalid).toEqual({ string: 400, number: 400, null: 400, automationsString: 400, automationsNull: 400 })
+  const row = a.afterInvalid.find((u: { telegramUserId: number }) => u.telegramUserId === 123456789)
+  expect(row).toMatchObject({ autoLink: true, autoLinkAutomations: true })
+})
+
+dbTest('PATCH false turns both off and keeps the stamp; on again restamps', () => {
+  const a = fact('users').auto
+  expect(a.off.status).toBe(200)
+  expect(a.off.body).toMatchObject({ autoLink: false, autoLinkAutomations: false })
+  expect(a.sinceOff).toBe(a.sinceOn)
+  expect(a.reOn.body).toMatchObject({ autoLink: true, autoLinkAutomations: false })
+  expect(a.sinceReOn).not.toBeNull()
+  expect(a.sinceReOn).not.toBe(a.sinceOn)
+  expect(a.finalOff.body).toMatchObject({ autoLink: false })
 })
 
 dbTest('GET /telegram/users lists oldest first', () => {

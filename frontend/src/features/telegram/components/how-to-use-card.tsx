@@ -28,6 +28,7 @@ export function HowToUseCard() {
           <li>
             <Trans i18nKey="telegram.howTo.sessions" components={{ cmd: COMMAND }} />
           </li>
+          <li>{t('telegram.howTo.autoLink')}</li>
           <li>{t('telegram.howTo.topic')}</li>
           <li>{t('telegram.howTo.stop')}</li>
           <li>

@@ -96,6 +96,16 @@ export type UpdateTelegramSettingsInput = z.infer<typeof updateTelegramSettingsS
 
 // --- allowlist ---------------------------------------------------------------
 
+const autoLinkDescription =
+  'Auto-link new sessions: the bot opens a topic in this user’s chat for every session created ' +
+  'anywhere (the web UI, Telegram, an idea handoff, a compaction) after this was switched on. ' +
+  'Sessions that already existed are never linked, and switching it off keeps the topics it ' +
+  'made. A topic appears about 15 to 20 seconds after the session is created. Off by default.'
+
+const autoLinkAutomationsDescription =
+  'Include sessions started by automations. Only matters while `autoLink` is on, and off by ' +
+  'default: a busy schedule would otherwise open a topic per firing.'
+
 export const telegramUserSchema = z.object({
   telegramUserId: z.number().int().openapi({
     description:
@@ -110,6 +120,8 @@ export const telegramUserSchema = z.object({
     description:
       'When Telegram refused delivery because the user blocked the bot; cleared on their next message',
   }),
+  autoLink: z.boolean().openapi({ description: autoLinkDescription }),
+  autoLinkAutomations: z.boolean().openapi({ description: autoLinkAutomationsDescription }),
   createdAt: z.iso.datetime(),
 })
 export type TelegramUserDto = z.infer<typeof telegramUserSchema>
@@ -127,6 +139,16 @@ export type CreateTelegramUserInput = z.infer<typeof createTelegramUserSchema>
 export const updateTelegramUserSchema = z.object({
   label: labelSchema.optional(),
   defaultMode: turnModeSchema.optional(),
+  autoLink: z
+    .boolean()
+    .optional()
+    .openapi({
+      description: `Absent keeps the stored choice. Switching it from off to on starts counting from now. ${autoLinkDescription}`,
+    }),
+  autoLinkAutomations: z
+    .boolean()
+    .optional()
+    .openapi({ description: `Absent keeps the stored choice. ${autoLinkAutomationsDescription}` }),
 })
 export type UpdateTelegramUserInput = z.infer<typeof updateTelegramUserSchema>
 

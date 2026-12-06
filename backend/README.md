@@ -1251,7 +1251,9 @@ for development and tests only (see "Architecture").
   delete. A notice that cannot be sent is retried on later ticks, five attempts
   in all; if the user blocked the bot or already deleted the topic, the row goes
   at once. Removing a user from the allowlist drops their bindings and leaves
-  the sessions.
+  the sessions. Migration `0019` added three columns to `telegram_users` for
+  auto-linking: `auto_link` and `auto_link_automations` (both `false` by
+  default) and a nullable `auto_link_since` (see "Auto-linking new sessions").
 - **It consumes the session event stream.** One Redis connection
   (`subscribeAllSessions`, a `PSUBSCRIBE agentoo:session:*`) filtered to the
   sessions the bot follows, so the cost does not grow with the sessions. The
@@ -1421,6 +1423,89 @@ for development and tests only (see "Architecture").
   `PUT` takes it as an optional boolean (absent keeps the stored choice, anything
   that is not a boolean is a 400). A change reconfigures the bot, which re-renders
   the running statuses with it.
+
+### Auto-linking new sessions
+
+A topic can appear on its own for every session that is created, so a session
+started in the web UI, by an idea handoff or by another chat shows up on the
+phone without `/sessions`. It is a choice per allowlisted Telegram ID (there are
+no accounts, so the allowlist row is the user), made on **System → Telegram** or
+with `PATCH /api/telegram/users/{telegramUserId}`:
+
+- **`autoLink`**, "Auto-link new sessions", off by default. On, the bot creates a
+  topic in that user's private chat for each new session and binds it, named
+  like any topic (`<project> · <title>`, or "new session" until the session has a
+  title, which renames it through the usual `session` event). Its first message
+  says it was linked automatically, shows the session's last answer if it has one,
+  and, for a session that is mid-turn, starts the status message and pulls the
+  cursor back so the answer is relayed, exactly as "Open here" does (both go
+  through `link.ts`).
+- **`autoLinkAutomations`**, "Include sessions started by automations", off by
+  default and only read while `autoLink` is on. An automation fires into a
+  brand-new session every time, so a busy schedule would otherwise open a topic
+  per firing. A session is an automation's if an `automation_runs` row names it.
+  Idea handoff, web and Telegram sessions, and the sessions a compaction makes,
+  are ordinary sessions.
+- **No backfill.** Only sessions created at or after the moment `autoLink` went
+  from off to on are linked: `telegram_users.auto_link_since` (migration `0019`,
+  with `auto_link` and `auto_link_automations`) is stamped with the database's
+  `now()` in that same UPDATE, kept while it stays on, and left in place when it
+  is switched off (the next switch-on overwrites it). Switching off stops future
+  links and leaves the topics that exist.
+- **A scan, not an event.** On the five-second tick the bot reads the sessions
+  after a watermark (`sessionWatermark` in the `telegram_poller` row: the
+  `(created_at, id)` of the last session it finished with, compared at the
+  millisecond because a JS Date has no microseconds) and links them. It runs
+  whenever the bot does, even if nobody has the option on, so the watermark keeps
+  up and switching it on cannot link a pile of old sessions; the first look
+  starts it at "now". Because the position is stored, a session created while the
+  bot was down is linked when it comes back, and a restart links nothing twice
+  (the linker finds the topic already there). A stored poller row from before
+  this field existed reads as "no watermark yet" rather than failing, since a row
+  that fails its schema would drop `lastUpdateId` with it.
+- **A delay, on purpose.** A session is looked at only once it is 15 seconds old,
+  so a topic appears 15 to 20 seconds after the session. The reason is that the
+  marker that says where a session came from is written after the session row:
+  the scheduler records the automation run, then `createSession` inserts the
+  session and cuts a git worktree, and only then is `automation_runs.session_id`
+  written. A session read too early looks ordinary, and an automation session
+  linked for someone who excluded automations cannot be taken back. A fixed delay
+  cannot bound a slow worktree, so while an automation of the session's project
+  has a run still `dispatching` with no session recorded (started before the
+  session was created) the session is held, and everything after it in the scan,
+  until the run records its session or ten minutes pass (the scheduler fails a run
+  that old itself). A session the bot's own `/new` just made is bound by that
+  flow, and by the time the scan looks it is found bound and left alone.
+- **Who is skipped.** A user marked unreachable (blocked, or never pressed Start:
+  Telegram answers 403, or 400 "chat not found", and the bot marks them), and a
+  chat that already has a topic for the session. Several chats are linked side
+  by side; one that fails does not hold up the others.
+- **A failure is retried, within limits.** A topic that could not be made (the
+  network, a 5xx, flood control that outlasted the send queue's retries) leaves
+  the watermark in front of that session and is tried again after 5, 10, 20 and
+  40 seconds. After the fifth failure a warning is logged and the session is
+  given up on; the scan moves on, so one stuck session delays the rest for about
+  75 seconds and no longer. A pass stops starting new sessions after 20 seconds
+  and carries on next tick.
+
+**Compaction.** Compacting a session never moves a topic: the new session is a
+second session, the old one stays usable, and both are linked. A compaction is
+announced from its own `session_compactions` row (a second watermark,
+`compactionWatermark`, by `finished_at`), because that row is written last, after
+the result session and its marker exist, so the notes need no guess about timing.
+In every chat that has a topic for the source session:
+
+- If that user auto-links and the result is newer than the moment they switched
+  it on, the result gets its own topic by the same path as any new session; the
+  old topic then says "Compacted into a new session → link" and the new one says
+  "Continued from → link" (`https://t.me/<bot>/<thread>`).
+- Otherwise the old topic gets "Compacted into a new session." with an **Open
+  compacted session here** button. Its callback data is `ck:<result session id>`.
+  The id is believed only as far as the database confirms it: it has to be a
+  compaction's result, and the pressing chat has to have a topic for the source.
+  The press makes the topic and the binding once, says "Continued from → link"
+  in it, and rewrites the note into the link; a second press finds the topic and
+  only links.
 
 ### Setup
 

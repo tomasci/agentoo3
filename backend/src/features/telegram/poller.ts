@@ -4,10 +4,11 @@
 // Two loops run side by side. The *tick* (every 5 s) is the supervisor: it
 // writes the heartbeat, reads the settings, (re)configures the bot when they
 // changed, and does the periodic upkeep (which sessions have topics, topics
-// whose session was deleted, the allowlist). The *poll* loop is the worker: it
-// long-polls for as long as there is a configuration to poll for. They only
-// meet through `active`, so a slow Telegram during configuration never stops
-// the heartbeat, and a settings change aborts a poll that is mid-flight.
+// whose session was deleted, the allowlist, topics for newly created sessions).
+// The *poll* loop is the worker: it long-polls for as long as there is a
+// configuration to poll for. They only meet through `active`, so a slow
+// Telegram during configuration never stops the heartbeat, and a settings
+// change aborts a poll that is mid-flight.
 //
 // Updates are consumed at most once, on purpose. The offset is stored before an
 // update is handled, so a crash in the middle of one loses that update instead
@@ -15,6 +16,7 @@
 
 import { logger } from '@/lib/logger'
 import { createAllowlistWatcher } from './allowlist'
+import { type AutoLinker, createAutoLinker } from './autolink'
 import {
   type BotInfo,
   type MenuButton,
@@ -97,6 +99,7 @@ interface Active {
   outbound: Outbound
   inbound: Inbound
   allowlist: ReturnType<typeof createAllowlistWatcher>
+  autolink: AutoLinker
   /** Aborts this configuration's in-flight getUpdates. */
   abort: AbortController
   lastUpdateId: number | null
@@ -167,6 +170,7 @@ export function createBot(options: BotOptions): Bot {
   function teardown(config: Active): void {
     config.abort.abort()
     config.outbound.stop()
+    config.autolink.stop()
     // An album still waiting for its last picture is sent now rather than lost
     // (its files are already attached), through the services, which outlive
     // this configuration.
@@ -284,6 +288,7 @@ export function createBot(options: BotOptions): Bot {
         repost: outbound.repost,
       }),
       allowlist: createAllowlistWatcher(ctx),
+      autolink: createAutoLinker(ctx, { noteBound: outbound.noteBound, resume: outbound.resume }),
       abort: new AbortController(),
       lastUpdateId: null,
       enabledAtMs: settings.enabledAt ? Date.parse(settings.enabledAt) : null,
@@ -352,6 +357,7 @@ export function createBot(options: BotOptions): Bot {
       ['Cleaning up deleted sessions', () => config.outbound.sweepTombstones()],
       ['Outbound upkeep', () => config.outbound.tick()],
       ['Checking the allowlist', () => config.allowlist.check()],
+      ['Linking new sessions', () => config.autolink.tick()],
     ]
     const results = await Promise.allSettled(upkeep.map(([, run]) => run()))
     for (const [index, result] of results.entries()) {

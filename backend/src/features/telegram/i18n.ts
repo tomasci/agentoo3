@@ -29,6 +29,7 @@ const en = {
   'btn.openApp': 'Open agentoo',
   'btn.openInApp': 'Open in app',
   'btn.openHere': 'Open here',
+  'btn.openCompacted': 'Open compacted session here',
   'btn.stop': '⏹ Stop',
   'btn.cancel': 'Cancel',
   'btn.prev': '‹ Back',
@@ -42,6 +43,7 @@ const en = {
   'toast.expired': 'This menu has expired. Send the command again.',
   'toast.failed': 'That did not work. Try again.',
   'toast.stopping': 'Stopping…',
+  'toast.opening': 'Opening…',
 
   'mode.name.code': 'Code',
   'mode.name.qa': 'Q&A',
@@ -67,6 +69,7 @@ const en = {
     'The session behind this topic was deleted in agentoo, so this topic is no longer linked. You can delete it.',
   'topic.welcome': 'Linked to {project} / {session}. Send your first message here.',
   'topic.linked': 'Linked to {project} / {session}.',
+  'topic.autoLinked': 'New session linked automatically: {project} / {session}.',
   'topic.lastAnswer': 'Its last answer:',
   'session.untitled': 'new session',
 
@@ -94,6 +97,16 @@ const en = {
   'sessions.opened': 'Opened in {link}',
   'sessions.openedNoLink': 'Opened. Its topic is in this chat.',
   'sessions.openFailed': 'Could not open that session: {reason}',
+
+  // Compaction: the session a compaction started is a second session, and the
+  // old one stays usable, so neither topic is moved. Each one says where the
+  // other is. `{link}` is the other topic, named like the topic itself.
+  'compaction.intoNew': 'Compacted into a new session → {link}',
+  'compaction.intoNewNoLink': 'Compacted into a new session. Its topic is in this chat.',
+  'compaction.intoNewOffer': 'Compacted into a new session.',
+  'compaction.continuedFrom': 'Continued from → {link}',
+  'compaction.continuedFromNoLink':
+    'Continued from the previous session, whose topic is in this chat.',
 
   'status.idle': 'idle',
   'status.queued': 'queued',
@@ -181,6 +194,7 @@ const ru: Record<MessageKey, string> = {
   'btn.openApp': 'Открыть agentoo',
   'btn.openInApp': 'Открыть в приложении',
   'btn.openHere': 'Открыть здесь',
+  'btn.openCompacted': 'Открыть сжатую сессию здесь',
   'btn.stop': '⏹ Стоп',
   'btn.cancel': 'Отмена',
   'btn.prev': '‹ Назад',
@@ -194,6 +208,7 @@ const ru: Record<MessageKey, string> = {
   'toast.expired': 'Меню устарело. Отправьте команду ещё раз.',
   'toast.failed': 'Не получилось. Попробуйте ещё раз.',
   'toast.stopping': 'Останавливаю…',
+  'toast.opening': 'Открываю…',
 
   'mode.name.code': 'Code',
   'mode.name.qa': 'Q&A',
@@ -219,6 +234,7 @@ const ru: Record<MessageKey, string> = {
     'Сессия этой темы удалена в agentoo, поэтому тема больше не связана с сессией. Её можно удалить.',
   'topic.welcome': 'Связано: {project} / {session}. Напишите здесь первое сообщение.',
   'topic.linked': 'Связано: {project} / {session}.',
+  'topic.autoLinked': 'Новая сессия подключена автоматически: {project} / {session}.',
   'topic.lastAnswer': 'Её последний ответ:',
   'session.untitled': 'новая сессия',
 
@@ -246,6 +262,12 @@ const ru: Record<MessageKey, string> = {
   'sessions.opened': 'Открыто в {link}',
   'sessions.openedNoLink': 'Открыто. Её тема — в этом чате.',
   'sessions.openFailed': 'Не удалось открыть сессию: {reason}',
+
+  'compaction.intoNew': 'Сжато в новую сессию → {link}',
+  'compaction.intoNewNoLink': 'Сжато в новую сессию. Её тема — в этом чате.',
+  'compaction.intoNewOffer': 'Сжато в новую сессию.',
+  'compaction.continuedFrom': 'Продолжение сессии → {link}',
+  'compaction.continuedFromNoLink': 'Продолжение предыдущей сессии, её тема — в этом чате.',
 
   'status.idle': 'ожидает',
   'status.queued': 'в очереди',

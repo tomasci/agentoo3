@@ -754,6 +754,25 @@ session its own topic:
   menu chosen, `/app` (listed in it) opens agentoo, and in a topic it opens that
   session.
 
+**Auto-linking new sessions.** Each Telegram ID on the allowlist can switch on
+**Auto-link new sessions** (on **System → Telegram**, off by default): the bot
+then opens a topic in that person's chat for every session created after they
+switched it on, whether it was started in the web UI, in Telegram or by an idea
+handoff. Sessions that already existed are never linked, so switching it on
+brings in nothing old, and switching it off keeps the topics it made. A second
+option, **Include sessions started by automations**, is off by default, so a busy
+schedule does not open a topic per run. A topic appears about 15 to 20 seconds
+after the session is created (the bot waits a moment so it can tell where a
+session came from), and sessions created while the bot was down are linked when it
+comes back. Someone who blocked the bot, or never pressed Start, is skipped.
+
+Compacting a session never moves its topic: the compacted session is a new one and
+the old one stays usable. In a chat where the old session has a topic, someone who
+auto-links gets a topic for the new session too, and the two topics link to each
+other ("Compacted into a new session →", "Continued from →"). Someone who does not
+gets a note in the old topic with an **Open compacted session here** button, which
+makes the topic when tapped.
+
 **Setup**
 
 1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token.
