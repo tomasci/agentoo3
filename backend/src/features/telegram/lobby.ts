@@ -513,7 +513,7 @@ export function createLobby(ctx: BotContext, hooks: LobbyHooks): Lobby {
     locale: Locale,
     ack: (text?: string) => Promise<void>,
   ) {
-    if (callback.kind === 'mode') return // not ours; inbound handles it
+    if (callback.kind === 'mode' || callback.kind === 'stop') return // not ours; inbound handles them
     const flow = flows.get(callback.flow, at.chatId)
     if (!flow) {
       await ack(t(locale, 'toast.expired'))

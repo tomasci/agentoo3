@@ -19,6 +19,7 @@ import {
   createFakeClock,
   createFakeTelegram,
   createWorld,
+  MALLORY,
   message,
   PROJECT_ID,
   PROJECT2_ID,
@@ -525,22 +526,109 @@ describe('in a topic', () => {
     ])
   })
 
-  test("a Stop carrying another chat's draft_id interrupts nothing", async () => {
-    const s = await running({
-      topics: [topicRow({ chatId: BORIS.id, messageThreadId: 8, sessionId: SESSION_ID })],
-    })
+  /** A running session with a status message in Alice's topic; returns its Stop data. */
+  async function withStatus(s: Awaited<ReturnType<typeof running>>) {
     s.world.sessions.set(
       SESSION_ID,
       sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }),
     )
-    s.world.emit(SESSION_ID, statusEvent(SESSION_ID, 'running'))
+    expect(s.world.emit(SESSION_ID, statusEvent(SESSION_ID, 'running'))).toBe(true)
     await s.bot.idle()
-    const borisDraft = s.tg.of('sendMessageDraft')[0]?.params.draft_id
-    expect(typeof borisDraft).toBe('number')
-    await s.deliver({
-      stopped_message_generation: { chat: { id: ALICE.id }, draft_id: borisDraft },
-    })
+    const status = s.tg
+      .of('sendMessage')
+      .find((c) => c.params.disable_notification === true && c.params.message_thread_id === THREAD)
+    if (!status) throw new Error('no status message was sent')
+    const stop = buttonsOf(status.params).find((b) => b.text === t('en', 'btn.stop'))
+    if (!stop?.callback_data) throw new Error('the status message has no Stop button')
+    const messageId = s.world.topics.get(stop.callback_data.slice(3))?.statusMessageId
+    if (typeof messageId !== 'number') throw new Error('the status message id was not stored')
+    return { status, data: stop.callback_data, messageId }
+  }
+
+  test('the status message’s Stop button interrupts the session, with a "Stopping…" toast', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    const { data, messageId } = await withStatus(s)
+    expect(data).toBe(`st:${topic.id}`)
+    await s.deliver(callback(ALICE, data, { messageId, thread: THREAD }))
+    expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION_ID]])
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([t('en', 'toast.stopping')])
+    // A toast, not a message in the topic.
+    expect(s.tg.of('sendMessage').filter((c) => c.params.disable_notification !== true)).toEqual([])
+  })
+
+  test('Stop when the turn has already ended: "Nothing is running right now." as the toast', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    const { data } = await withStatus(s)
+    s.world.sessions.set(SESSION_ID, sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'idle' }))
+    await s.deliver(callback(ALICE, data))
+    expect(s.world.callsOf('sessions.interruptSession')).toHaveLength(1)
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([t('en', 'stop.idle')])
+    expect(t('en', 'stop.idle')).toBe('Nothing is running right now.')
+  })
+
+  test("a Stop button naming another chat's topic interrupts nothing", async () => {
+    const theirs = topicRow({ chatId: BORIS.id, messageThreadId: 8, sessionId: SESSION_ID })
+    const s = await running({ topics: [theirs] })
+    s.world.sessions.set(SESSION_ID, sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }))
+    // Alice presses (or forges) the button of Boris's status message in her own chat.
+    await s.deliver(callback(ALICE, `st:${theirs.id}`))
     expect(s.world.callsOf('sessions.interruptSession')).toEqual([])
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([t('en', 'toast.failed')])
+  })
+
+  test('a stranger, or a press from someone else’s chat, interrupts nothing and gets no answer', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    const { data } = await withStatus(s)
+    s.tg.clear()
+    await s.deliver(callback(MALLORY, data))
+    // Boris is allowlisted, but the message he presses is in Alice's chat.
+    await s.deliver(callback(BORIS, data, { chatId: ALICE.id }))
+    expect(s.world.callsOf('sessions.interruptSession')).toEqual([])
+    expect(s.world.callsOf('bindings.findTopicById')).toEqual([])
+    expect(s.tg.of('answerCallbackQuery')).toEqual([])
+  })
+
+  test('forged st: data is answered and harmless', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    s.world.sessions.set(SESSION_ID, sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }))
+    for (const data of [
+      'st:',
+      'st:not-a-uuid',
+      `st:${topic.id}:extra`,
+      `st:${topic.id.replace(/-/g, '')}`,
+      'st:../../etc/passwd',
+      `st:${crypto.randomUUID()}`,
+    ]) {
+      await s.deliver(callback(ALICE, data))
+    }
+    expect(s.world.callsOf('sessions.interruptSession')).toEqual([])
+    // Every press answered, so no spinner is left on a button.
+    expect(s.tg.of('answerCallbackQuery')).toHaveLength(6)
+  })
+
+  test('a prompt mid-turn moves the status message below it (deleted, sent again)', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    const { messageId } = await withStatus(s)
+    await s.clock.advance(3_000)
+    await s.deliver({ message: message(ALICE, { text: 'also check the logout', thread: THREAD }) })
+    await s.bot.idle()
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, 'also check the logout', 'code'],
+    ])
+    const deleted = s.tg.of('deleteMessage')
+    expect(deleted.map((c) => c.params.message_id)).toEqual([messageId])
+    const statuses = s.tg.of('sendMessage').filter((c) => c.params.disable_notification === true)
+    expect(statuses).toHaveLength(2)
+    expect(s.tg.calls.indexOf(deleted[0] as TgCall)).toBeLessThan(s.tg.calls.indexOf(statuses[1] as TgCall))
+    const newId = s.world.topics.get(topic.id)?.statusMessageId
+    expect(typeof newId).toBe('number')
+    expect(newId).not.toBe(messageId)
+    expect(s.tg.of('sendMessageDraft')).toEqual([])
   })
 
   test('stopped_message_generation with a thread interrupts that topic’s session', async () => {
@@ -559,33 +647,17 @@ describe('in a topic', () => {
     expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION_ID]])
   })
 
-  test('stopped_message_generation without message_thread_id finds the session by draft_id', async () => {
+  test('stopped_message_generation without a thread (no draft to look up any more) is harmless', async () => {
     const s = await running({
-      topics: [
-        boundTopic(),
-        topicRow({ chatId: ALICE.id, messageThreadId: 43, sessionId: SESSION2_ID }),
-      ],
+      topics: [boundTopic(), topicRow({ chatId: ALICE.id, messageThreadId: 43, sessionId: SESSION2_ID })],
     })
-    s.world.sessions.set(
-      SESSION_ID,
-      sessionDto({ id: SESSION_ID, projectId: PROJECT_ID, status: 'running' }),
-    )
-    s.world.sessions.set(
-      SESSION2_ID,
-      sessionDto({ id: SESSION2_ID, projectId: PROJECT_ID, status: 'running' }),
-    )
-    expect(s.world.emit(SESSION_ID, statusEvent(SESSION_ID, 'running'))).toBe(true)
-    await s.bot.idle()
-    await s.clock.advance(2_000)
-    expect(s.world.emit(SESSION2_ID, statusEvent(SESSION2_ID, 'running'))).toBe(true)
-    await s.bot.idle()
-    const drafts = s.tg.of('sendMessageDraft')
-    const second = drafts.find((d) => d.params.message_thread_id === 43)
-    expect(second).toBeDefined()
-    await s.deliver({
-      stopped_message_generation: { chat: { id: ALICE.id }, draft_id: second?.params.draft_id },
-    })
-    expect(s.world.callsOf('sessions.interruptSession').map((c) => c.args)).toEqual([[SESSION2_ID]])
+    for (const id of [SESSION_ID, SESSION2_ID]) {
+      s.world.sessions.set(id, sessionDto({ id, projectId: PROJECT_ID, status: 'running' }))
+    }
+    await s.deliver({ stopped_message_generation: { chat: { id: ALICE.id }, draft_id: 12345 } })
+    expect(s.world.callsOf('sessions.interruptSession')).toEqual([])
+    expect(s.tg.sends()).toEqual([])
+    expect(s.log.lines.filter((l) => l.level === 'warn' || l.level === 'error')).toEqual([])
   })
 })
 

@@ -19,6 +19,7 @@ import {
   createFakeTelegram,
   createWorld,
   ended,
+  messageDto,
   PROJECT_ID,
   projectDto,
   recordingLog,
@@ -69,70 +70,156 @@ function setup(p: { random?: () => number; twoChats?: boolean } = {}) {
 const inThread = (calls: TgCall[], thread: number) =>
   calls.filter((c) => c.params.message_thread_id === thread)
 
-// --- drafts --------------------------------------------------------------------------------
+// --- the status message ----------------------------------------------------------------------
+// What replaced the "Thinking…" draft: one silent message per bound topic,
+// edited as the turn goes (see also telegram-bot-status.test.ts).
 
-describe('drafts', () => {
+/** The relayed turn of prompt 4 (cursor 4) with its tool call (5) and result
+ * (6), then, if given, the next turn's prompt. */
+const earlierTurnThenPrompt = (next: number | null) => [
+  messageDto(SESSION_ID, 4, 'prompt', { text: 'earlier' }),
+  messageDto(SESSION_ID, 5, 'assistant', {
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'tu_5', name: 'Glob', input: { pattern: '*.ts' } }] },
+  }),
+  messageDto(SESSION_ID, 6, 'result', { type: 'result', subtype: 'success' }),
+  ...(next === null ? [] : [messageDto(SESSION_ID, next, 'prompt', { text: 'now' })]),
+]
+
+/** The status messages sent (silent), as opposed to answers. */
+const statusSends = (calls: TgCall[]) =>
+  calls.filter((c) => c.method === 'sendMessage' && c.params.disable_notification === true)
+
+describe('status message', () => {
   for (const status of ['running', 'queued']) {
-    test(`status ${status}: typing + an empty stoppable draft in every bound topic`, async () => {
+    test(`status ${status}: typing + one silent status message with Stop and Open in app in every bound topic`, async () => {
       const s = setup({ twoChats: true })
+      // The cursor (4) is the last prompt relayed; 5 and 6 are still that turn's
+      // tool call and result, and this turn's prompt is 7.
+      s.world.transcripts.set(SESSION_ID, earlierTurnThenPrompt(7))
       await s.event(statusEvent(SESSION_ID, status))
-      for (const [chat, thread] of [
-        [ALICE.id, A_THREAD],
-        [BORIS.id, B_THREAD],
+      for (const [chat, thread, topic, locale] of [
+        [ALICE.id, A_THREAD, s.a, 'en'],
+        [BORIS.id, B_THREAD, s.b, 'ru'],
       ] as const) {
         const typing = s.tg.of('sendChatAction').filter((c) => c.params.chat_id === chat)
         expect(typing.map((c) => c.params)).toEqual([
           { chat_id: chat, message_thread_id: thread, action: 'typing' },
         ])
-        const drafts = s.tg.of('sendMessageDraft').filter((c) => c.params.chat_id === chat)
-        expect(drafts).toHaveLength(1)
-        const draft = drafts[0]?.params ?? {}
-        expect(draft.message_thread_id).toBe(thread)
-        expect(draft.text).toBe('')
-        expect(draft.can_stop).toBe(true)
-        expect(typeof draft.draft_id).toBe('number')
-        expect(draft.draft_id).not.toBe(0)
+        const sent = statusSends(s.tg.calls).filter((c) => c.params.chat_id === chat)
+        expect(sent).toHaveLength(1)
+        const params = sent[0]?.params ?? {}
+        expect(params.message_thread_id).toBe(thread)
+        expect(params.parse_mode).toBe('HTML')
+        expect(String(params.text).startsWith(`⏳ <b>${t(locale, 'progress.working')}</b> · 0:00`)).toBe(true)
+        expect(params.reply_markup).toEqual({
+          inline_keyboard: [
+            [
+              { text: t(locale, 'btn.stop'), callback_data: `st:${topic.id}` },
+              {
+                text: t(locale, 'btn.openInApp'),
+                web_app: { url: `${BASE_URL}/projects/${PROJECT_ID}/sessions/${SESSION_ID}` },
+              },
+            ],
+          ],
+        })
       }
+      // Each id is stored with its topic and the turn's prompt seq. The database
+      // names no open prompt here, so it is the first prompt after the cursor
+      // (7), not the cursor + 1 (5, a message of the turn already relayed).
+      // The fake answers sendMessage with ids from 1000 up, in send order.
+      expect(s.world.callsOf('bindings.setStatusMessage').map((c) => c.args)).toEqual(
+        statusSends(s.tg.calls).map((c, i) => [
+          c.params.chat_id === ALICE.id ? s.a.id : s.b.id,
+          1000 + i,
+          7,
+        ]),
+      )
+      expect(s.world.topics.get(s.a.id)?.statusMessageId).toBeNumber()
+      expect(s.tg.of('sendMessageDraft')).toEqual([])
     })
   }
 
-  test('draft_id is never 0, even when random() returns 0', async () => {
-    const s = setup({ random: () => 0 })
+  test('no open prompt and no prompt after the cursor: the status is stored with a null prompt seq, never cursor + 1', async () => {
+    const s = setup()
+    // Only the relayed turn's own messages follow the cursor.
+    s.world.transcripts.set(SESSION_ID, earlierTurnThenPrompt(null))
     await s.event(statusEvent(SESSION_ID, 'running'))
-    expect(s.tg.of('sendMessageDraft')[0]?.params.draft_id).not.toBe(0)
+    expect(s.world.callsOf('bindings.firstPromptAfter').map((c) => c.args)).toEqual([[SESSION_ID, 4]])
+    expect(s.world.callsOf('bindings.setStatusMessage').map((c) => c.args)).toEqual([[s.a.id, 1000, null]])
+    expect(s.world.topics.get(s.a.id)?.statusPromptSeq).toBeNull()
+    expect(s.world.topics.get(s.a.id)?.statusMessageId).toBe(1000)
   })
 
-  test('a second running/queued status does not open a second draft', async () => {
+  test('the fallback lookup failing stores null too, with a warning; the status is still shown', async () => {
+    const s = setup()
+    s.world.transcripts.set(SESSION_ID, earlierTurnThenPrompt(7))
+    s.world.failNext('bindings.firstPromptAfter', new Error('db down'))
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
+    expect(s.world.callsOf('bindings.setStatusMessage').map((c) => c.args)).toEqual([[s.a.id, 1000, null]])
+    expect(s.ctx.log.lines.some((l) => l.level === 'warn' && l.message.includes('db down'))).toBe(true)
+  })
+
+  test('an open prompt the database names wins: the fallback is not asked', async () => {
+    const s = setup()
+    s.world.transcripts.set(SESSION_ID, earlierTurnThenPrompt(7))
+    s.world.openPrompts.set(SESSION_ID, 9)
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    expect(s.world.callsOf('bindings.firstPromptAfter')).toEqual([])
+    expect(s.world.callsOf('bindings.setStatusMessage').map((c) => c.args)).toEqual([[s.a.id, 1000, 9]])
+  })
+
+  test('without a public URL the keyboard is Stop alone', async () => {
+    const s = setup()
+    const ctx = createContext(s.world, s.tg, s.clock, { publicBaseUrl: null })
+    const outbound = createOutbound(ctx)
+    await outbound.handleEvent(SESSION_ID, statusEvent(SESSION_ID, 'running'))
+    await outbound.idle()
+    expect(statusSends(s.tg.calls).map((c) => c.params.reply_markup)).toEqual([
+      { inline_keyboard: [[{ text: t('en', 'btn.stop'), callback_data: `st:${s.a.id}` }]] },
+    ])
+  })
+
+  test('a second running/queued status does not open a second status message', async () => {
     const s = setup()
     await s.event(statusEvent(SESSION_ID, 'queued'))
     await s.event(statusEvent(SESSION_ID, 'running'))
-    expect(s.tg.of('sendMessageDraft')).toHaveLength(1)
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
+    expect(s.world.callsOf('bindings.setStatusMessage')).toHaveLength(1)
   })
 
-  test('tool calls update the draft with step lines, at most one per 1.5 s per chat', async () => {
+  test('tool calls edit that same message at most once per 4 s, never once per event', async () => {
     const s = setup()
     await s.event(statusEvent(SESSION_ID, 'running'))
-    const draftId = s.tg.of('sendMessageDraft')[0]?.params.draft_id
+    const opened = statusSends(s.tg.calls)[0] as TgCall
+    const messageId = 1000
     for (let i = 0; i < 40; i += 1) {
       await s.event(toolUseEvent(SESSION_ID, 10 + i, 'Bash', { command: `step ${i}` }))
       await s.clock.advance(250)
     }
-    await s.clock.advance(3_000)
+    await s.clock.advance(5_000)
     await s.settle()
-    const drafts = s.tg.of('sendMessageDraft')
-    expect(drafts.every((d) => d.params.draft_id === draftId)).toBe(true)
-    for (let i = 1; i < drafts.length; i += 1) {
-      expect((drafts[i] as TgCall).at - (drafts[i - 1] as TgCall).at).toBeGreaterThanOrEqual(1_500)
+    const edits = s.tg.of('editMessageText')
+    expect(edits.length).toBeGreaterThan(0)
+    expect(edits.every((e) => e.params.message_id === messageId)).toBe(true)
+    expect((edits[0] as TgCall).at - opened.at).toBeGreaterThanOrEqual(4_000)
+    for (let i = 1; i < edits.length; i += 1) {
+      expect((edits[i] as TgCall).at - (edits[i - 1] as TgCall).at).toBeGreaterThanOrEqual(4_000)
     }
-    // 10 s of activity: about 10_000 / 1_500 drafts, never one per event.
-    expect(drafts.length).toBeLessThanOrEqual(9)
-    const latest = drafts[drafts.length - 1]?.params
+    // 15 s of activity: at most ceil(15_000 / 4_000) edits, against 40 events.
+    expect(edits.length).toBeLessThanOrEqual(4)
+    const latest = edits[edits.length - 1]?.params
     expect(latest?.parse_mode).toBe('HTML')
     expect(String(latest?.text)).toContain('⚡ Bash step 39')
-    expect(latest?.can_stop).toBe(true)
+    expect(String(latest?.text)).toContain(t('en', 'progress.stepsCount', { n: 40 }))
+    // The keyboard stays on every live edit.
+    expect(callbackDataOf(latest ?? {})).toEqual([`st:${s.a.id}`])
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
   }, 30_000)
 
-  test('two sessions in one chat share the 1.5 s draft throttle', async () => {
+  test('two sessions in one chat: a status message each, each throttled on its own', async () => {
     const s = setup()
     s.world.sessions.set(
       SESSION2_ID,
@@ -142,66 +229,91 @@ describe('drafts', () => {
     s.world.topics.set(other.id, other)
     await s.event(statusEvent(SESSION_ID, 'running'))
     await s.event(statusEvent(SESSION2_ID, 'running'))
-    const initial = s.tg.of('sendMessageDraft').length
+    const opened = statusSends(s.tg.calls)
+    expect(opened.map((c) => c.params.message_thread_id)).toEqual([A_THREAD, 43])
     for (let i = 0; i < 40; i += 1) {
       const session = i % 2 === 0 ? SESSION_ID : SESSION2_ID
       await s.event(toolUseEvent(session, 10 + i, 'Grep', { pattern: `p${i}` }))
       await s.clock.advance(200)
     }
-    await s.clock.advance(3_000)
+    await s.clock.advance(5_000)
     await s.settle()
-    const updates = s.tg.of('sendMessageDraft').slice(initial)
-    expect(updates.length).toBeGreaterThan(0)
-    const times = [s.tg.of('sendMessageDraft')[initial - 1] as TgCall, ...updates].map((c) => c.at)
-    for (let i = 1; i < times.length; i += 1) {
-      expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(1_500)
+    for (const [index, messageId] of [1000, 1001].entries()) {
+      const edits = s.tg.of('editMessageText').filter((e) => e.params.message_id === messageId)
+      expect(edits.length).toBeGreaterThan(0)
+      const times = [(opened[index] as TgCall).at, ...edits.map((e) => e.at)]
+      for (let i = 1; i < times.length; i += 1) {
+        expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(4_000)
+      }
     }
+    // Each message shows its own session's steps only.
+    const last = (id: number) =>
+      String(s.tg.of('editMessageText').filter((e) => e.params.message_id === id).pop()?.params.text)
+    expect(last(1000)).toContain('p38')
+    expect(last(1000)).not.toContain('p39')
+    expect(last(1001)).toContain('p39')
   }, 30_000)
 
-  test('keepalive: a quiet running draft is re-sent within ~20 s', async () => {
+  test('a quiet running status is refreshed within ~20 s, so its clock moves', async () => {
     const s = setup()
     await s.event(statusEvent(SESSION_ID, 'running'))
     await s.clock.advance(19_000)
     await s.outbound.tick()
     await s.settle()
-    expect(s.tg.of('sendMessageDraft')).toHaveLength(1)
+    expect(s.tg.of('editMessageText')).toHaveLength(0)
     await s.clock.advance(1_000)
     await s.outbound.tick()
     await s.settle()
-    const drafts = s.tg.of('sendMessageDraft')
-    expect(drafts).toHaveLength(2)
-    expect(drafts[1]?.params.draft_id).toBe(drafts[0]?.params.draft_id)
+    const edits = s.tg.of('editMessageText')
+    expect(edits).toHaveLength(1)
+    expect(edits[0]?.params.message_id).toBe(1000)
+    expect(String(edits[0]?.params.text)).toContain('· 0:20')
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
   })
 })
 
 // --- finals --------------------------------------------------------------------------------
 
 describe('turn finals', () => {
-  test('completed: final as HTML with Open in app + mode keyboard; cursor advanced after the send', async () => {
+  test('completed: the status becomes the summary, then the final as HTML with Open in app + mode keyboard; cursor advanced after the send', async () => {
     const s = setup()
     s.world.turns.set(SESSION_ID, [ended(5, { finalText: '**Fixed** it: `a < b`' })])
     let cursorAtSend: number | undefined
-    s.tg.handle('sendMessage', () => {
-      cursorAtSend = s.world.topics.get(s.a.id)?.lastRelayedSeq
-      return { message_id: 1 }
+    s.tg.handle('sendMessage', (params) => {
+      if (params.disable_notification !== true) {
+        cursorAtSend = s.world.topics.get(s.a.id)?.lastRelayedSeq
+      }
+      return { message_id: params.disable_notification === true ? 77 : 1 }
     })
     await s.event(statusEvent(SESSION_ID, 'running'))
     await s.event(turnEvent(SESSION_ID, 5, 'completed'))
     const sent = s.tg.of('sendMessage')
-    expect(sent).toHaveLength(1)
-    expect(sent[0]?.params.parse_mode).toBe('HTML')
-    expect(sent[0]?.params.message_thread_id).toBe(A_THREAD)
-    expect(sent[0]?.params.text).toBe('<b>Fixed</b> it: <code>a &lt; b</code>')
-    const buttons = buttonsOf(sent[0]?.params ?? {})
+    expect(sent).toHaveLength(2)
+    expect(sent[0]?.params.disable_notification).toBe(true)
+    const answer = sent[1]
+    expect(answer?.params.disable_notification).toBeUndefined()
+    expect(answer?.params.parse_mode).toBe('HTML')
+    expect(answer?.params.message_thread_id).toBe(A_THREAD)
+    expect(answer?.params.text).toBe('<b>Fixed</b> it: <code>a &lt; b</code>')
+    const buttons = buttonsOf(answer?.params ?? {})
     expect(buttons.find((b) => b.web_app)?.web_app?.url).toBe(
       `${BASE_URL}/projects/${PROJECT_ID}/sessions/${SESSION_ID}`,
     )
-    expect(callbackDataOf(sent[0]?.params ?? {})).toEqual([`m:${s.a.id}:q`])
+    expect(callbackDataOf(answer?.params ?? {})).toEqual([`m:${s.a.id}:q`])
     expect(cursorAtSend).toBe(4)
     expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
-    // No draft after the answer.
-    const lastCall = s.tg.calls[s.tg.calls.length - 1]
-    expect(lastCall?.method).toBe('sendMessage')
+    // The summary edit came before the answer and took the buttons away.
+    const methods = s.tg.calls.map((c) => c.method)
+    const summaryAt = methods.indexOf('editMessageText')
+    expect(summaryAt).toBeGreaterThan(-1)
+    expect(summaryAt).toBeLessThan(s.tg.calls.indexOf(answer as TgCall))
+    const summary = s.tg.calls[summaryAt]?.params ?? {}
+    expect(summary.message_id).toBe(77)
+    expect(summary.reply_markup).toEqual({ inline_keyboard: [] })
+    expect(String(summary.text).startsWith(t('en', 'summary.done', { time: '0:00' }))).toBe(true)
+    // Nothing touches the chat after the answer, and the stored id is gone.
+    expect(s.tg.calls[s.tg.calls.length - 1]).toBe(answer as TgCall)
+    expect(s.world.topics.get(s.a.id)?.statusMessageId).toBeNull()
   })
 
   test('a failed send does not advance the cursor, and a later tick retries it', async () => {
@@ -221,50 +333,67 @@ describe('turn finals', () => {
     expect(s.tg.of('sendMessage')).toHaveLength(2)
   })
 
-  test('continuing: nothing relayed, the same draft carries on', async () => {
+  test('continuing: nothing relayed, the same status message carries on', async () => {
     const s = setup()
     s.world.turns.set(SESSION_ID, [ended(5, { outcome: 'continuing', finalText: 'half way' })])
     await s.event(statusEvent(SESSION_ID, 'running'))
     await s.event(turnEvent(SESSION_ID, 5, 'continuing'))
     await s.clock.advance(2_000)
     await s.event(toolUseEvent(SESSION_ID, 20, 'Read', { file_path: 'a.ts' }))
-    await s.clock.advance(2_000)
+    await s.clock.advance(3_000)
     await s.settle()
-    expect(s.tg.of('sendMessage')).toEqual([])
-    const ids = new Set(s.tg.of('sendMessageDraft').map((d) => d.params.draft_id))
-    expect(ids.size).toBe(1)
-    expect(s.tg.of('sendMessageDraft').length).toBeGreaterThanOrEqual(2)
+    // The one status message, and no answer.
+    expect(s.tg.of('sendMessage')).toHaveLength(1)
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
+    const edits = s.tg.of('editMessageText')
+    expect(edits.length).toBeGreaterThanOrEqual(1)
+    expect(edits.every((e) => e.params.message_id === 1000)).toBe(true)
+    // Still live: it shows the new step and keeps its Stop button.
+    expect(String(edits[edits.length - 1]?.params.text)).toContain('📖 Read a.ts')
+    expect(callbackDataOf(edits[edits.length - 1]?.params ?? {})).toEqual([`st:${s.a.id}`])
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(4)
+    expect(s.world.topics.get(s.a.id)?.statusMessageId).toBe(1000)
   })
 
-  test('drained: that answer is relayed at once, then one fresh draft for the next turn', async () => {
+  test('drained: the summary, that answer at once, then one fresh status for the next turn', async () => {
     const s = setup()
     s.world.turns.set(SESSION_ID, [ended(5, { outcome: 'drained', finalText: 'first answer' })])
     await s.event(statusEvent(SESSION_ID, 'running'))
-    const first = s.tg.of('sendMessageDraft')[0]?.params.draft_id
+    s.world.openPrompts.set(SESSION_ID, 6)
     await s.event(turnEvent(SESSION_ID, 5, 'drained'))
+    // Opened by the drained turn itself, before any status event for the next one.
+    expect(statusSends(s.tg.calls)).toHaveLength(2)
     await s.event(statusEvent(SESSION_ID, 'queued'))
     await s.event(statusEvent(SESSION_ID, 'running'))
-    const methods = s.tg.calls.map((c) => c.method)
-    const answerAt = methods.indexOf('sendMessage')
-    expect(s.tg.of('sendMessage').map((c) => c.params.text)).toEqual(['first answer'])
-    const draftsAfter = s.tg.calls.slice(answerAt).filter((c) => c.method === 'sendMessageDraft')
-    expect(draftsAfter).toHaveLength(1)
-    expect(draftsAfter[0]?.params.draft_id).not.toBe(first)
-    expect(draftsAfter[0]?.params.text).toBe('')
+    const answers = s.tg.of('sendMessage').filter((c) => c.params.disable_notification !== true)
+    expect(answers.map((c) => c.params.text)).toEqual(['first answer'])
+    const answerAt = s.tg.calls.indexOf(answers[0] as TgCall)
+    const summaryAt = s.tg.calls.findIndex(
+      (c) => c.method === 'editMessageText' && c.params.message_id === 1000,
+    )
+    expect(summaryAt).toBeGreaterThan(-1)
+    expect(summaryAt).toBeLessThan(answerAt)
+    const fresh = statusSends(s.tg.calls.slice(answerAt))
+    expect(fresh).toHaveLength(1)
+    expect(String(fresh[0]?.params.text)).toContain(t('en', 'progress.working'))
     expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
+    // The new message is the one stored now, for the next turn's prompt.
+    expect(s.world.topics.get(s.a.id)?.statusMessageId).toBe(1002)
+    expect(s.world.topics.get(s.a.id)?.statusPromptSeq).toBe(6)
   })
 
-  test('drained arriving after the next turn already said running: still one fresh draft', async () => {
+  test('drained arriving after the next turn already said running: still one fresh status', async () => {
     const s = setup()
     s.world.turns.set(SESSION_ID, [ended(5, { outcome: 'drained', finalText: 'first answer' })])
     await s.event(statusEvent(SESSION_ID, 'running'))
     await s.event(statusEvent(SESSION_ID, 'running'))
     await s.event(turnEvent(SESSION_ID, 5, 'drained'))
-    const answerAt = s.tg.calls.findIndex((c) => c.method === 'sendMessage')
-    expect(answerAt).toBeGreaterThan(0)
-    expect(s.tg.calls.slice(answerAt).filter((c) => c.method === 'sendMessageDraft')).toHaveLength(
-      1,
+    const answerAt = s.tg.calls.findIndex(
+      (c) => c.method === 'sendMessage' && c.params.disable_notification !== true,
     )
+    expect(answerAt).toBeGreaterThan(0)
+    expect(statusSends(s.tg.calls.slice(answerAt))).toHaveLength(1)
+    expect(statusSends(s.tg.calls)).toHaveLength(2)
   })
 
   test('non-completed outcomes lead with a localized outcome line', async () => {

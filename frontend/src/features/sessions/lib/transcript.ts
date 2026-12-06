@@ -505,6 +505,13 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
     // consumed.
     if (!message.title) continue
 
+    // Rows stored before the backend stopped titling an empty thinking block
+    // keep their "<agent>: thinking" title and would open onto the raw-JSON
+    // fallback. Dropped ahead of anything that registers the message: a
+    // subagent's one would otherwise make `listFor` create a partial group for
+    // its parent just to hold nothing.
+    if (isEmptyThinkingOnly(message)) continue
+
     const node: EventNode = {
       kind: 'event',
       id: message.id,
@@ -577,17 +584,39 @@ export function textOf(message: SessionMessage): string {
     .join('\n\n')
 }
 
-/** Extended thinking, so a "thinking" row shows the reasoning, not a payload dump. */
+/** Extended thinking, so a "thinking" row shows the reasoning, not a payload dump.
+ * A blank block is dropped: the model can return one that is only a signature,
+ * and keeping it made the row render a "Thinking" header over nothing. */
 export function thinkingOf(message: SessionMessage): string {
   const content = ((message.payload ?? {}) as { message?: { content?: unknown } }).message?.content
   if (!Array.isArray(content)) return ''
   return content
     .filter(
       (b): b is { type: string; thinking: string } =>
-        b?.type === 'thinking' && typeof b?.thinking === 'string',
+        b?.type === 'thinking' && typeof b?.thinking === 'string' && b.thinking.trim() !== '',
     )
     .map((b) => b.thinking)
     .join('\n\n')
+}
+
+/**
+ * An assistant message whose content is a non-empty array made up solely of
+ * thinking blocks with nothing to read: a `thinking` block whose text is
+ * missing, not a string or blank (the model returned only a signature), or a
+ * `redacted_thinking` block. Such a message has no body to show, so its row
+ * would expand to the raw payload. Anything else — text, a tool call, readable
+ * thinking, or a payload with no content array or an unrecognised shape — is
+ * not matched and keeps its row.
+ */
+function isEmptyThinkingOnly(message: SessionMessage): boolean {
+  if (message.type !== 'assistant') return false
+  const content = ((message.payload ?? {}) as { message?: { content?: unknown } }).message?.content
+  if (!Array.isArray(content) || content.length === 0) return false
+  return content.every(
+    (b) =>
+      b?.type === 'redacted_thinking' ||
+      (b?.type === 'thinking' && (typeof b.thinking !== 'string' || b.thinking.trim() === '')),
+  )
 }
 
 /** The model that produced an assistant message — only ever on an

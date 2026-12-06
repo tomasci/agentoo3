@@ -1688,7 +1688,9 @@
       "notRunningHint": "The bot runs as its own service, {{service}}. Check that it is started on the server.",
       "conflict": "Another process is polling this bot token",
       "error": "Error",
-      "openBot": "Open @{{username}} in Telegram"
+      "openBot": "Open @{{username}} in Telegram",
+      "showThoughts": "Show agent thoughts",
+      "showThoughtsHint": "While an agent works, its status message in Telegram also shows its latest thought."
     },
     "token": {
       "heading": "Bot token",
@@ -1779,7 +1781,7 @@
       "new": "<cmd>/new</cmd> in the bot's main chat creates a session: pick a project, then an agent if there is more than one. Add a title after the command to name it. Each session gets its own topic.",
       "sessions": "<cmd>/sessions</cmd> opens an existing session in a topic: pick a project, then one of its ten most recent sessions.",
       "topic": "Messages, photos and files you send in a topic go to that session (files up to 20 MB). A /command the bot doesn't recognise goes to the agent as your message.",
-      "stop": "The “Thinking…” preview shows the agent's latest steps. Its Stop button, or /stop in the topic, interrupts the turn. The answer arrives as soon as the turn ends, even if you have already sent another message.",
+      "stop": "While the agent works, one status message in the topic shows its progress: time, plan, running agents and recent steps. Its Stop button, or /stop in the topic, interrupts the turn. When the turn ends, that message becomes a “done” summary whose step log you can expand, and the answer arrives as a separate message, even if you have already sent another one.",
       "mode": "<cmd>/code</cmd> and <cmd>/qa</cmd> switch the topic's mode between working on the task and only answering. The mode button under a message does the same.",
       "app": "<cmd>/app</cmd> shows a button that opens agentoo: in the bot's main chat it opens the app, and in a session's topic it opens that session."
     }

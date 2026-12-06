@@ -7,6 +7,7 @@
 //
 // Formats (the part before the first `:` picks the kind):
 //   m:<topicId>:<c|q>        set a topic's mode to Code / Q&A
+//   st:<topicId>             stop the turn running in a topic (the status message's button)
 //   np:<flow>:<n>            /new: project number n of the snapshot
 //   nq:<flow>:<n>            /new: project page n
 //   na:<flow>:<n>            /new: agent number n of the snapshot
@@ -24,6 +25,7 @@ export const MAX_CALLBACK_BYTES = 64
 
 export type Callback =
   | { kind: 'mode'; topicId: string; mode: TurnMode }
+  | { kind: 'stop'; topicId: string }
   | { kind: 'newProject'; flow: string; index: number }
   | { kind: 'newPage'; flow: string; page: number }
   | { kind: 'newAgent'; flow: string; index: number }
@@ -54,6 +56,9 @@ export function encodeCallback(callback: Callback): string {
   switch (callback.kind) {
     case 'mode':
       data = `m:${callback.topicId}:${callback.mode === 'qa' ? 'q' : 'c'}`
+      break
+    case 'stop':
+      data = `st:${callback.topicId}`
       break
     case 'newProject':
       data = `np:${callback.flow}:${callback.index}`
@@ -93,6 +98,13 @@ export function decodeCallback(data: string | undefined): Callback | null {
   if (kind === 'm') {
     if (!UUID.test(first) || (second !== 'c' && second !== 'q')) return null
     return { kind: 'mode', topicId: first.toLowerCase(), mode: second === 'q' ? 'qa' : 'code' }
+  }
+
+  if (kind === 'st') {
+    // The topic id is all it carries: which session to stop is read from the
+    // binding, and whose chat it is is checked against the chat it came from.
+    if (!UUID.test(first) || second !== undefined) return null
+    return { kind: 'stop', topicId: first.toLowerCase() }
   }
 
   if (!FLOW.test(first)) return null

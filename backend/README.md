@@ -9,8 +9,8 @@ worker owns sessions and the API only talks to it through Redis. Restarting the
 API never kills a running agent.
 
 The Telegram bot is a third process for a different reason: it holds one
-long-polling connection to Telegram and keeps a live "Thinking…" draft going in
-people's chats while a turn runs, and neither should be dropped by an API
+long-polling connection to Telegram and keeps a live status message up to date
+in people's chats while a turn runs, and neither should be dropped by an API
 restart, which every deploy does. See "Telegram" below.
 
 ```
@@ -1206,8 +1206,9 @@ for development and tests only (see "Architecture").
   never set it to a host you do not control. Production leaves it unset.
 - **Configuration is in `system_settings`, two keys, one writer each.**
   `telegram` is written only by the API (the on/off switch, the bot token and
-  the identity `getMe` returned for it, the app link, `publicBaseUrl`, and the
-  menu button choice, `menuButton`);
+  the identity `getMe` returned for it, the app link, `publicBaseUrl`, the
+  menu button choice, `menuButton`, and whether the status message shows the
+  agent's thoughts, `showThoughts`);
   `telegram_poller` is written only by the bot (its state, a detail line, a
   heartbeat, the bot it is polling, its resume point, and the allowlist as it
   last saw it). The two processes never write the same row, so neither needs a
@@ -1233,7 +1234,16 @@ for development and tests only (see "Architecture").
   to them). `telegram_topics` binds one Telegram topic, `(chat_id,
   message_thread_id)`, to one session, with the topic's mode and
   `last_relayed_seq`, the position up to which the session's turns have been
-  relayed. Deleting a session
+  relayed. Migration `0018` added two nullable columns to it, `status_message_id`
+  and `status_prompt_seq`: the Telegram message that is the running turn's
+  status, and the seq of that turn's prompt, which is where its transcript is
+  replayed from after a restart. Both are null while nothing is running, and
+  both are cleared together. They are not always set together: `status_prompt_seq`
+  may be null while a status message is stored, when the turn's prompt could not
+  be identified. Then nothing is replayed after a restart (a guessed seq could
+  put another turn's steps into this one's summary), so that summary has no step
+  log, and its header gives no elapsed time, since the start is not known.
+  Deleting a session
   leaves its row behind with a null `session_id` (a tombstone): within a
   supervisor tick the bot posts a notice in the topic ("This session was deleted
   in agentoo. This topic is no longer linked; you can delete it.") and drops the
@@ -1246,11 +1256,12 @@ for development and tests only (see "Architecture").
   (`subscribeAllSessions`, a `PSUBSCRIBE agentoo:session:*`) filtered to the
   sessions the bot follows, so the cost does not grow with the sessions. The
   event kinds it acts on are `message` (a transcript entry was appended: the
-  agent's tool calls, summaries and remarks become the draft's step lines, and a
-  claimed prompt means a turn started), `status` (`running` or `queued` starts a
-  draft; `idle`, `completed`, `failed` or `interrupted` with no `turn` event
-  within ten seconds clears it, delivers whatever finished, and for a `failed`
-  session that sent nothing posts its error), `turn` (a turn ended, with how and,
+  agent's tool calls, plan, helper agents and remarks are folded into the status
+  message, and a claimed prompt means a turn started), `status` (`running` or
+  `queued` starts a status message; `idle`, `completed`, `failed` or
+  `interrupted` with no `turn` event within ten seconds finishes it as failed
+  (or done), delivers whatever finished, and for a `failed` session that sent
+  nothing posts its error), `turn` (a turn ended, with how and,
   when it went wrong, why) and `session` (the title changed, so the topic is
   renamed). An answer is never taken from the events: on a `turn` event the bot
   reads the ended turns after the topic's `last_relayed_seq` from the database,
@@ -1281,8 +1292,9 @@ for development and tests only (see "Architecture").
   the library has no orchestrator yet. A title given to `/new` (one line, at most
   200 characters) becomes the session's title.
 - **Opening an existing session.** `/sessions` makes a topic for it and shows its
-  last answer; if a turn is running, the topic shows its draft and receives its
-  answer when it ends. A session has at most one topic per chat: asking again
+  last answer; if a turn is running, the topic shows its status message (rebuilt
+  from the transcript, so it already has the steps taken so far) and receives
+  its answer when it ends. A session has at most one topic per chat: asking again
   links to the one it has.
 - **Inside a topic.** Text goes to the session as a prompt. `/code` and `/qa`
   switch the topic's mode, `/mode` shows it (`/mode code` and `/mode qa` set it),
@@ -1304,16 +1316,40 @@ for development and tests only (see "Architecture").
   picture, with the first caption it carried. Voice, audio, video (video
   notes and GIFs too), stickers, locations, contacts, polls, venues and dice get a
   "not supported" reply.
-- **While a turn runs** the bot shows a draft (`sendMessageDraft`), not a
-  message: empty at first, which Telegram displays as "Thinking…", then the last
-  six steps (tool calls with their main argument, summaries, and the agent's own
-  remarks), with a Stop button (`can_stop`) that interrupts the turn like `/stop`.
-  Updates to one chat are at least 1.5 seconds apart, and the draft is re-sent
-  every 20 seconds because Telegram lets it fade, along with a typing indicator.
-  If the Bot API does not know `sendMessageDraft` (a 404), the bot falls back to
-  the typing indicator alone. A draft with no sign of life for two minutes has
-  its session's status checked, so a lost event cannot leave "Thinking…" up for
-  ever.
+- **While a turn runs** the bot keeps one status message in the topic (silent:
+  no notification) and edits it as the agent works, with a typing indicator
+  alongside. It is one detailed layout, built from the session's transcript by
+  `progress.ts`, a pure fold of the messages (so it can be replayed from the
+  database), and it shows: the time spent and the steps taken; the agent's own
+  plan, when it has made one with `TodoWrite` or the task tools (`Plan 3/7
+  (43%) · Running the tests`, the percentage being that list's done over total
+  and nothing else); its helper agents, running ones first, each with its type,
+  what it was asked and how long it has run, a finished one only in the count
+  once there are many; background shell commands, as their own line and never
+  as agents; the agent's latest readable thought, from any agent and marked with
+  the agent's name when it is a helper's (a thinking block that is empty or only
+  a signature, and redacted thinking, are ignored); and its last five steps,
+  each a tool call with its main argument, marked with the helper that took it.
+  A section with nothing to say is left out, and the message is held under 3,500
+  characters by dropping the least important lines first. The **Show agent
+  thoughts** setting (`showThoughts`, on by default) drops only the thought line.
+  The message has a **Stop** button (`st:<topic id>`, which interrupts like
+  `/stop` and answers with a toast, or says nothing is running) next to "Open in
+  app" when the app link is set. It is edited at most once every four seconds
+  and only when what it shows changed, and at least every twenty so its clock
+  moves; every send and edit goes through the chat's send queue. If the user
+  deletes it, the next edit sends a new one; if they write in the topic while the
+  turn runs, it is deleted and sent again below their message, so it stays the
+  last thing in the chat. A status with no sign of life for two minutes has its
+  session's status checked, so a lost event cannot leave "Working" up for ever.
+  The old `sendMessageDraft` is no longer used.
+- **When the turn ends** the status message stays and is edited into a summary
+  without buttons: "✅ Done in 4:12", with the number of agents and steps, the
+  plan as it stood, and the full list of steps inside an expandable quotation;
+  a turn that failed or was stopped says so instead ("❌ Failed after 1:03" and
+  the worker's reason, "⏹ Stopped after …", "⚠️ Stopped: turn limit reached · …").
+  A log too long for one message drops its oldest steps behind a line that says
+  how many. Then the answer follows as its own message, as below.
 - **The answer** is sent when the turn ends: the agent's markdown converted to
   Telegram's HTML and split at its length limit, or, when that would take more
   than eight messages, a preview plus the whole text as `reply.md`. Under it go an
@@ -1329,12 +1365,26 @@ for development and tests only (see "Architecture").
   "Done (no text reply)."
 - **Automatic continuations and queued messages.** `continuing` (the worker re-ran the
   turn on its own after, say, a tool call the harness cancelled) is not an
-  answer: nothing is sent and the draft carries on into the next turn. `drained`
-  (the turn finished its own prompt, and a message sent meanwhile is queued as
-  the next turn) is one: its answer is sent at once, a `drained` turn that said
-  nothing is skipped, and a fresh draft opens for the next turn. A `status` event
-  for that turn that arrives before or after finds the draft already there, so a
-  topic never has two.
+  answer: nothing is sent and the status message carries on into the turn that
+  follows. `drained` (the turn finished its own prompt, and a message sent
+  meanwhile is queued as the next turn) is one: its status becomes a summary and
+  its answer is sent at once, a `drained` turn that said nothing is skipped, and
+  a fresh status message opens for the next turn. A `status` event for that turn
+  that arrives before or after finds the status already there, so a topic never
+  has two.
+- **Restarts and reconfiguring.** The status message's id and the turn's prompt
+  seq are stored on the topic (`status_message_id`, `status_prompt_seq`), so the
+  bot, whenever it starts or is reconfigured (a settings change rebuilds it), takes
+  over what the last run left. For each stored status it replays the session's
+  messages from the stored prompt seq. A turn that has ended (its prompt has a
+  verdict) has its message edited into the summary, which is cut from the turns
+  after it at the engine's `result` messages; one still running is adopted and
+  edited on, from the replayed state (a live event for a message the replay
+  already covered is skipped); one whose message cannot be edited (deleted, too
+  old) gets a new message while it runs, and just has its id forgotten once it
+  has ended. None of this sends an answer: those come only from the cursor, as
+  before, so nothing is sent twice. A summary that failed to write because
+  Telegram was down leaves its id stored for the next start.
 - **Catching up and failing to send.** Whenever the bot starts or is
   reconfigured it looks at every topic's cursor and sends what ended while nobody
   was relaying: the three newest per topic at most, each marked "(while the bot
@@ -1363,6 +1413,14 @@ for development and tests only (see "Architecture").
   `Content-Security-Policy: frame-ancestors 'self' https://web.telegram.org`
   instead of `X-Frame-Options: SAMEORIGIN` (`scripts/66-install-nginx.sh`). The
   native apps use a webview and never needed it.
+- **Showing the agent's thoughts is a setting, `showThoughts` (System →
+  Telegram, "Show agent thoughts").** On by default, and what a row saved before
+  the setting existed reads as (such a row must not fail its schema, which would
+  drop the bot token with it). Off leaves the 💭 line out of the status message
+  and changes nothing else. `GET /api/telegram/settings` returns it;
+  `PUT` takes it as an optional boolean (absent keeps the stored choice, anything
+  that is not a boolean is a 400). A change reconfigures the bot, which re-renders
+  the running statuses with it.
 
 ### Setup
 

@@ -93,6 +93,9 @@ export class TelegramApiError extends Error {
   readonly isNotModified: boolean
   /** 400 "can't parse entities": the text did not parse in its parse_mode. */
   readonly isParseError: boolean
+  /** 400 "message to edit not found" (or to delete): the message was deleted, or
+   * is one Telegram will no longer let the bot touch. */
+  readonly isMessageGone: boolean
   /** 401, or 404: Telegram does not know this token. A token of the wrong
    * shape gets a 404 rather than a 401. */
   readonly isInvalidToken: boolean
@@ -117,6 +120,9 @@ export class TelegramApiError extends Error {
     this.isConflict = code === 409
     this.isNotModified = code === 400 && /message is not modified/i.test(clean)
     this.isParseError = code === 400 && /can't parse entities/i.test(clean)
+    this.isMessageGone =
+      code === 400 &&
+      /message to (edit|delete) not found|message can't be (edited|deleted)/i.test(clean)
     this.isInvalidToken = code === 401 || code === 404
   }
 }
@@ -273,7 +279,8 @@ export const telegramCallbackQuerySchema = z.looseObject({
 })
 export type TelegramCallbackQuery = z.infer<typeof telegramCallbackQuerySchema>
 
-/** The user pressed "stop" on a draft the bot was streaming (sendMessageDraft's `can_stop`). */
+/** The user pressed "stop" on a draft the bot was streaming (sendMessageDraft's `can_stop`).
+ * The bot sends none now; the update is still read, so a draft an older run left can be stopped. */
 export const messageGenerationStoppedSchema = z.looseObject({
   chat: chatRefSchema,
   message_thread_id: z.number().int().optional(),
@@ -554,8 +561,13 @@ export function createTelegramClient(token: string, opts: TelegramClientOptions 
       parse_mode?: ParseMode
       reply_markup?: InlineKeyboardMarkup
       link_preview_options?: LinkPreviewOptions
+      /** Delivers without a sound or a notification. */
+      disable_notification?: boolean
     }): Promise<SentMessage> => call('sendMessage', params, sentMessageSchema),
 
+    // Not called by the bot any more: a running turn is shown as an edited
+    // status message instead (outbound.ts). Kept because it is a method of the
+    // Bot API this client mirrors.
     sendMessageDraft: async (params: {
       chat_id: number
       message_thread_id?: number

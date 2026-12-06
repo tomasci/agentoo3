@@ -13,7 +13,7 @@ export interface BotLogger {
 }
 
 /**
- * Time, as a seam. The bot throttles drafts, backs off after failures, waits
+ * Time, as a seam. The bot throttles status edits, backs off after failures, waits
  * out Telegram's flood control and debounces albums; a test that had to wait
  * those out in real time would take minutes, and one that faked the global
  * timers would fake them for everything else in the process too.

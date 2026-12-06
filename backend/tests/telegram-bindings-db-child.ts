@@ -1,7 +1,8 @@
 // features/telegram/bindings.ts against the throwaway Postgres its parent
 // (telegram-bindings-db.test.ts) started: migration 0017's tables, indexes and
 // foreign keys, bindTopic's starting cursor and conflicts, tombstones,
-// the allowlist cascade, advanceCursor, and endedTurnsSince's turn windows.
+// the allowlist cascade, advanceCursor, endedTurnsSince's turn windows, and
+// migration 0018's status message columns with their three functions.
 // Prints what happened as JSON; every assertion lives in the parent. Same
 // child/parent split as notifications-db-child.ts, for the same reason:
 // `@/env` parses DATABASE_URL once, at first import.
@@ -399,6 +400,167 @@ async function main() {
       afterSecond: shape(await bindings.endedTurnsSince(s, 2)),
       afterAll: shape(await bindings.endedTurnsSince(s, 11)),
       otherSession: shape(await bindings.endedTurnsSince(await newSession(projectId), -1)),
+    }
+  }
+
+  // --- 8. the status message (migration 0018) --------------------------------
+  {
+    const columns = (await db.execute(sql`
+      select column_name, data_type, is_nullable, column_default
+        from information_schema.columns
+       where table_name = 'telegram_topics'
+         and column_name in ('status_message_id', 'status_prompt_seq')
+       order by column_name`)) as unknown as {
+      column_name: string
+      data_type: string
+      is_nullable: string
+      column_default: string | null
+    }[]
+
+    const s = await newSession(projectId)
+    const fresh = await bindings.bindTopic(CHAT_A, 800, s, 'code')
+    const freshRow = await topicRow(fresh.id)
+    const other = await bindings.bindTopic(CHAT_B, 800, s, 'code')
+
+    // Above 2^31: the column is a bigint, read back as a number.
+    const BIG = 2 ** 40 + 7
+    await bindings.setStatusMessage(fresh.id, BIG, 12)
+    const afterSet = await topicRow(fresh.id)
+    const viaFind = await bindings.findTopicById(fresh.id)
+    const viaList = (await bindings.listBindings()).find((t) => t.id === fresh.id)
+    const viaSession = (await bindings.bindingsForSession(s)).find((t) => t.id === fresh.id)
+    const otherAfterSet = await topicRow(other.id)
+
+    // Last write wins (a re-post).
+    await bindings.setStatusMessage(fresh.id, 501, 13)
+    const afterReset = await topicRow(fresh.id)
+
+    // A stale clear (an older message id) must not erase the newer one.
+    await bindings.clearStatusMessage(fresh.id, BIG)
+    const afterStaleClear = await topicRow(fresh.id)
+    await bindings.clearStatusMessage(fresh.id, 501)
+    const afterMatchingClear = await topicRow(fresh.id)
+    await bindings.setStatusMessage(fresh.id, 502, 14)
+    await bindings.clearStatusMessage(fresh.id)
+    const afterUnconditionalClear = await topicRow(fresh.id)
+    // Clearing what is already clear, or an unknown topic, is a no-op, not an error.
+    const clearAgain = await attempt(() => bindings.clearStatusMessage(fresh.id, 502))
+    const clearUnknown = await attempt(() => bindings.clearStatusMessage(randomUUID()))
+    const setUnknown = await attempt(() => bindings.setStatusMessage(randomUUID(), 1, 1))
+
+    // dropBinding with a status stored still drops the row, and only it.
+    await bindings.setStatusMessage(other.id, 900, 3)
+    await bindings.dropBinding(other.id)
+    const droppedGone = (await topicRow(other.id)) === null
+    const freshStill = (await topicRow(fresh.id)) !== null
+
+    // A tombstone keeps whatever status it had; it is listed as a tombstone.
+    const doomed = await newSession(projectId)
+    const doomedTopic = await bindings.bindTopic(CHAT_B, 801, doomed, 'code')
+    await bindings.setStatusMessage(doomedTopic.id, 4242, 2)
+    const del = await attempt(() => db.delete(sessions).where(eq(sessions.id, doomed)))
+    const tomb = await topicRow(doomedTopic.id)
+    const tombListed = (await bindings.listTombstones()).some((t) => t.id === doomedTopic.id)
+    const tombLive = (await bindings.listBindings()).some((t) => t.id === doomedTopic.id)
+
+    // openTurnPromptSeq: the oldest prompt that is waiting, or claimed and unfinished, within a day.
+    const q = await newSession(projectId)
+    const none = await bindings.openTurnPromptSeq(q)
+    const now = Date.now()
+    const ago = (ms: number) => new Date(now - ms)
+    await addMessages(q, [
+      // Ended: not open.
+      { seq: 0, type: 'prompt', createdAt: ago(60_000), turnStartedAt: ago(60_000), turnEndedAt: ago(50_000), turnOutcome: 'completed' },
+      // Too old to be a live turn, though it never ended.
+      { seq: 1, type: 'prompt', createdAt: ago(2 * 86_400_000), turnStartedAt: ago(2 * 86_400_000) },
+      // Neither waiting nor claimed (pending false, never started): not open.
+      { seq: 2, type: 'prompt', createdAt: ago(40_000), pending: false },
+      // An assistant message: not a prompt.
+      { seq: 3, type: 'assistant', createdAt: ago(39_000) },
+    ])
+    const onlyClosed = await bindings.openTurnPromptSeq(q)
+    await addMessages(q, [
+      { seq: 5, type: 'prompt', createdAt: ago(20_000), pending: true },
+    ])
+    const pendingOnly = await bindings.openTurnPromptSeq(q)
+    await addMessages(q, [
+      { seq: 4, type: 'prompt', createdAt: ago(30_000), pending: false, turnStartedAt: ago(30_000) },
+    ])
+    const claimedAndPending = await bindings.openTurnPromptSeq(q)
+    const otherSession = await bindings.openTurnPromptSeq(await newSession(projectId))
+
+    // firstPromptAfter: the first prompt past a seq, whatever its age or state.
+    // Session r: an ended turn three days old (0..2), a turn two days old that
+    // never ended (3..5, past openTurnPromptSeq's horizon), a waiting prompt (7).
+    const r = await newSession(projectId)
+    await addMessages(r, [
+      { seq: 0, type: 'prompt', createdAt: ago(3 * 86_400_000), turnStartedAt: ago(3 * 86_400_000), turnEndedAt: ago(3 * 86_400_000 - 5_000), turnOutcome: 'completed' },
+      { seq: 1, type: 'assistant', createdAt: ago(3 * 86_400_000 - 1_000) },
+      { seq: 2, type: 'result', createdAt: ago(3 * 86_400_000 - 2_000) },
+      { seq: 3, type: 'prompt', createdAt: ago(2 * 86_400_000), turnStartedAt: ago(2 * 86_400_000) },
+      { seq: 4, type: 'assistant', createdAt: ago(2 * 86_400_000 - 1_000) },
+      { seq: 5, type: 'user', createdAt: ago(2 * 86_400_000 - 2_000) },
+      { seq: 7, type: 'prompt', createdAt: ago(1_000), pending: true },
+    ])
+    // Another session whose prompts are past every seq of r's.
+    const other2 = await newSession(projectId)
+    await addMessages(other2, [{ seq: 10, type: 'prompt', createdAt: ago(1_000), pending: true }])
+    const empty = await newSession(projectId)
+    const firstAfter = {
+      fromStart: await bindings.firstPromptAfter(r, -1),
+      // Cursor 0: 1 and 2 are that turn's own messages; the answer is 3, two days old.
+      afterEndedTurn: await bindings.firstPromptAfter(r, 0),
+      afterItsResult: await bindings.firstPromptAfter(r, 2),
+      strictlyAfter: await bindings.firstPromptAfter(r, 3),
+      afterLast: await bindings.firstPromptAfter(r, 7),
+      openTurnMissesIt: await bindings.openTurnPromptSeq(r),
+      otherSessionOwn: await bindings.firstPromptAfter(other2, -1),
+      emptySession: await bindings.firstPromptAfter(empty, -1),
+      unknownSession: await bindings.firstPromptAfter(randomUUID(), -1),
+    }
+
+    // A status stored without a prompt seq (neither lookup could name one).
+    await bindings.setStatusMessage(fresh.id, 600, null)
+    const nullSeq = await topicRow(fresh.id)
+    await bindings.clearStatusMessage(fresh.id, 600)
+
+    facts.statusMessage = {
+      columns: columns.map((c) => ({
+        name: c.column_name,
+        type: c.data_type,
+        nullable: c.is_nullable,
+        default: c.column_default,
+      })),
+      fresh: { id: freshRow?.statusMessageId, seq: freshRow?.statusPromptSeq },
+      bindTopicReturned: { id: fresh.statusMessageId, seq: fresh.statusPromptSeq },
+      big: BIG,
+      afterSet: { id: afterSet?.statusMessageId, seq: afterSet?.statusPromptSeq },
+      viaFind: { id: viaFind?.statusMessageId, seq: viaFind?.statusPromptSeq },
+      viaList: { id: viaList?.statusMessageId, seq: viaList?.statusPromptSeq },
+      viaSession: { id: viaSession?.statusMessageId, seq: viaSession?.statusPromptSeq },
+      otherAfterSet: { id: otherAfterSet?.statusMessageId, seq: otherAfterSet?.statusPromptSeq },
+      afterReset: { id: afterReset?.statusMessageId, seq: afterReset?.statusPromptSeq },
+      afterStaleClear: { id: afterStaleClear?.statusMessageId, seq: afterStaleClear?.statusPromptSeq },
+      afterMatchingClear: { id: afterMatchingClear?.statusMessageId, seq: afterMatchingClear?.statusPromptSeq },
+      afterUnconditionalClear: {
+        id: afterUnconditionalClear?.statusMessageId,
+        seq: afterUnconditionalClear?.statusPromptSeq,
+      },
+      cursorUntouched: afterUnconditionalClear?.lastRelayedSeq === fresh.lastRelayedSeq,
+      noOps: { clearAgain: clearAgain.ok, clearUnknown: clearUnknown.ok, setUnknown: setUnknown.ok },
+      droppedGone,
+      freshStill,
+      tombstone: {
+        deleteOk: del.ok,
+        sessionId: tomb?.sessionId,
+        id: tomb?.statusMessageId,
+        seq: tomb?.statusPromptSeq,
+        listed: tombListed,
+        live: tombLive,
+      },
+      openTurn: { none, onlyClosed, pendingOnly, claimedAndPending, otherSession },
+      firstAfter,
+      nullSeq: { id: nullSeq?.statusMessageId, seq: nullSeq?.statusPromptSeq },
     }
   }
 

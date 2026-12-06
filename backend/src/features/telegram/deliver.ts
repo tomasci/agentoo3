@@ -43,18 +43,21 @@ const thread = (to: Destination) =>
 /**
  * One message of `html`. If Telegram will not parse it (a construct the
  * converter let through that the API rejects), it is sent again as plain text:
- * the user gets the words rather than nothing.
+ * the user gets the words rather than nothing. `silent` sends it without a
+ * notification, for a message that is a display and not news (the status).
  */
 export async function sendHtml(
   ctx: DeliveryContext,
   to: Destination,
   html: string,
   keyboard?: InlineKeyboardMarkup,
+  options: { silent?: boolean } = {},
 ): Promise<SentMessage> {
   const base = {
     chat_id: to.chatId,
     ...thread(to),
     ...(keyboard && { reply_markup: keyboard }),
+    ...(options.silent && { disable_notification: true }),
     link_preview_options: { is_disabled: true },
   }
   try {

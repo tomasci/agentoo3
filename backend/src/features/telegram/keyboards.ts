@@ -76,6 +76,31 @@ export function topicKeyboard(args: {
   }
 }
 
+/**
+ * The buttons under a turn's status message: Stop, and a link to the session
+ * when the web UI has an address and the session's project is known. The one
+ * message of a topic that has no mode toggle, because it is replaced by a
+ * summary when the turn ends and the answer that follows carries the toggle.
+ */
+export function statusKeyboard(args: {
+  topicId: string
+  locale: Locale
+  publicBaseUrl: string | null
+  /** Null when the session's location could not be read: Stop alone is still useful. */
+  projectId: string | null
+  sessionId: string
+}): InlineKeyboardMarkup {
+  const stop: InlineKeyboardButton = {
+    text: t(args.locale, 'btn.stop'),
+    callback_data: encodeCallback({ kind: 'stop', topicId: args.topicId }),
+  }
+  const open =
+    args.projectId === null
+      ? null
+      : openInAppButton(args.publicBaseUrl, args.projectId, args.sessionId, args.locale)
+  return { inline_keyboard: [open ? [stop, open] : [stop]] }
+}
+
 /** The lobby's "Open agentoo" button, when the web UI has an address. */
 export function openAppKeyboard(
   publicBaseUrl: string | null,

@@ -127,6 +127,13 @@
       "when": 1796313181357,
       "tag": "0017_spicy_ego",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796551089062,
+      "tag": "0018_telegram_status_message",
+      "breakpoints": true
     }
   ]
 }

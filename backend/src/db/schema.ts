@@ -1209,6 +1209,14 @@ export const telegramTopics = pgTable(
     // No default: a binding always starts from the session's current position
     // (bindTopic), never from a guess.
     lastRelayedSeq: integer('last_relayed_seq').notNull(),
+    // The live status message of the turn running in this topic, and the seq of
+    // that turn's prompt. Persisted so a restart (or a settings change, which
+    // rebuilds the bot) can take the message over instead of leaving it saying
+    // "Working" forever: the prompt seq is where the transcript is replayed from
+    // to rebuild what it shows. Both null while nothing is running; set and
+    // cleared together. Not a foreign key: it names a message in Telegram.
+    statusMessageId: bigint('status_message_id', { mode: 'number' }),
+    statusPromptSeq: integer('status_prompt_seq'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

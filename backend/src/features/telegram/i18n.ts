@@ -23,11 +23,13 @@ const en = {
     '/help shows this message.\n' +
     '/app opens agentoo itself.\n\n' +
     'Inside a topic: /code and /qa switch the mode (Q&A is read-only), /stop interrupts the running turn. ' +
-    'While the agent works you see a draft; its Stop button interrupts too.',
+    'While the agent works, a status message shows its progress (plan, helper agents, recent steps) and has a Stop button; ' +
+    'when the turn ends it becomes a short summary with the full step log folded away.',
 
   'btn.openApp': 'Open agentoo',
   'btn.openInApp': 'Open in app',
   'btn.openHere': 'Open here',
+  'btn.stop': '⏹ Stop',
   'btn.cancel': 'Cancel',
   'btn.prev': '‹ Back',
   'btn.next': 'More ›',
@@ -39,6 +41,7 @@ const en = {
   'toast.modeQa': 'Mode: Q&A (read-only)',
   'toast.expired': 'This menu has expired. Send the command again.',
   'toast.failed': 'That did not work. Try again.',
+  'toast.stopping': 'Stopping…',
 
   'mode.name.code': 'Code',
   'mode.name.qa': 'Q&A',
@@ -120,6 +123,34 @@ const en = {
   'outcome.abandoned': '⚠️ The turn was abandoned',
   'outcome.stranded': '⚠️ The turn was lost: the worker stopped',
 
+  // The status message of a running turn (progress.ts). Counts are written as
+  // "label: n" so no phrase depends on how a number inflects, which Russian
+  // would need a plural form for.
+  'progress.working': 'Working',
+  'progress.stepsCount': 'steps: {n}',
+  'progress.plan': 'Plan',
+  'progress.agents': 'Agents',
+  'progress.agent': 'agent',
+  'progress.background': 'Background',
+  'progress.running': '{n} running',
+  'progress.done': '{n} done',
+  'progress.failed': '{n} failed',
+  'progress.stopped': '{n} stopped',
+  'progress.moreRunning': '+{n} more',
+  'progress.recent': 'Recent',
+  'progress.earlier': '… earlier steps: {n}',
+
+  // What it turns into when the turn ends. The `Untimed` forms are for a turn
+  // whose start is not known (a restart that could not tell which prompt it was
+  // for): a duration would be made up, so none is given.
+  'summary.done': '✅ Done in {time}',
+  'summary.failed': '❌ Failed after {time}',
+  'summary.stopped': '⏹ Stopped after {time}',
+  'summary.doneUntimed': '✅ Done',
+  'summary.failedUntimed': '❌ Failed',
+  'summary.stoppedUntimed': '⏹ Stopped',
+  'summary.agents': 'agents: {n}',
+
   'final.noText': 'Done (no text reply).',
   'final.offline': '(while the bot was offline)',
   'final.attached': 'full reply attached',
@@ -144,11 +175,13 @@ const ru: Record<MessageKey, string> = {
     '/help — это сообщение.\n' +
     '/app — открыть agentoo.\n\n' +
     'Внутри темы: /code и /qa переключают режим (Q&A — только чтение), /stop прерывает текущий ход. ' +
-    'Пока агент работает, вы видите черновик; его кнопка «Стоп» тоже прерывает работу.',
+    'Пока агент работает, сообщение со статусом показывает ход работы (план, помощники, последние шаги) и имеет кнопку «Стоп»; ' +
+    'когда ход заканчивается, оно превращается в краткую сводку со свёрнутым списком всех шагов.',
 
   'btn.openApp': 'Открыть agentoo',
   'btn.openInApp': 'Открыть в приложении',
   'btn.openHere': 'Открыть здесь',
+  'btn.stop': '⏹ Стоп',
   'btn.cancel': 'Отмена',
   'btn.prev': '‹ Назад',
   'btn.next': 'Ещё ›',
@@ -160,6 +193,7 @@ const ru: Record<MessageKey, string> = {
   'toast.modeQa': 'Режим: Q&A (только чтение)',
   'toast.expired': 'Меню устарело. Отправьте команду ещё раз.',
   'toast.failed': 'Не получилось. Попробуйте ещё раз.',
+  'toast.stopping': 'Останавливаю…',
 
   'mode.name.code': 'Code',
   'mode.name.qa': 'Q&A',
@@ -240,6 +274,28 @@ const ru: Record<MessageKey, string> = {
   'outcome.unknown': '⚠️ Ход завершился без внятного результата',
   'outcome.abandoned': '⚠️ Ход был брошен',
   'outcome.stranded': '⚠️ Ход потерян: воркер остановился',
+
+  'progress.working': 'Работаю',
+  'progress.stepsCount': 'шагов: {n}',
+  'progress.plan': 'План',
+  'progress.agents': 'Агенты',
+  'progress.agent': 'агент',
+  'progress.background': 'Фоновые задачи',
+  'progress.running': 'работают: {n}',
+  'progress.done': 'готово: {n}',
+  'progress.failed': 'с ошибкой: {n}',
+  'progress.stopped': 'остановлено: {n}',
+  'progress.moreRunning': 'ещё {n}',
+  'progress.recent': 'Недавнее',
+  'progress.earlier': '… ранее шагов: {n}',
+
+  'summary.done': '✅ Готово за {time}',
+  'summary.failed': '❌ Ошибка через {time}',
+  'summary.stopped': '⏹ Остановлено через {time}',
+  'summary.doneUntimed': '✅ Готово',
+  'summary.failedUntimed': '❌ Ошибка',
+  'summary.stoppedUntimed': '⏹ Остановлено',
+  'summary.agents': 'агентов: {n}',
 
   'final.noText': 'Готово (без текстового ответа).',
   'final.offline': '(пока бот был недоступен)',

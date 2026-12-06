@@ -2,7 +2,8 @@
 // starting relay cursor, both unique indexes and the BindingConflictError
 // bindTopic raises for them, tombstones left by a deleted session, the
 // allowlist cascade, advanceCursor's monotonicity, and endedTurnsSince's
-// per-turn answers when a second prompt lands mid-turn. See
+// per-turn answers when a second prompt lands mid-turn, and migration 0018's
+// status message (setStatusMessage, clearStatusMessage, openTurnPromptSeq). See
 // telegram-bindings-db-child.ts for every fixture behind each fact below, and
 // notifications-db.test.ts for the child/parent split.
 
@@ -79,7 +80,16 @@ test('the scenarios ran at all', () => {
   }
   expect(setupError).toBe('')
   expect(Object.keys(facts).sort()).toEqual(
-    ['cascade', 'conflicts', 'cursor', 'cursorStart', 'ended', 'migration', 'tombstone'].sort(),
+    [
+      'cascade',
+      'conflicts',
+      'cursor',
+      'cursorStart',
+      'ended',
+      'migration',
+      'statusMessage',
+      'tombstone',
+    ].sort(),
   )
 })
 
@@ -237,4 +247,99 @@ dbTest('endedTurnsSince honours the cursor', () => {
   expect(f.afterSecond.map((t: { seq: number }) => t.seq)).toEqual([9])
   expect(f.afterAll).toEqual([])
   expect(f.otherSession).toEqual([])
+})
+
+// --- the status message (migration 0018) ---------------------------------------------
+
+dbTest('migration 0018 adds status_message_id (bigint) and status_prompt_seq (integer), both nullable, no default', () => {
+  expect(fact('statusMessage').columns).toEqual([
+    { name: 'status_message_id', type: 'bigint', nullable: 'YES', default: null },
+    { name: 'status_prompt_seq', type: 'integer', nullable: 'YES', default: null },
+  ])
+})
+
+dbTest('a new binding has no status message', () => {
+  const f = fact('statusMessage')
+  expect(f.fresh).toEqual({ id: null, seq: null })
+  expect(f.bindTopicReturned).toEqual({ id: null, seq: null })
+})
+
+dbTest('setStatusMessage stores the id (beyond 32 bits) and the prompt seq; every read returns them', () => {
+  const f = fact('statusMessage')
+  const want = { id: f.big, seq: 12 }
+  expect(f.afterSet).toEqual(want)
+  expect(f.viaFind).toEqual(want)
+  expect(f.viaList).toEqual(want)
+  expect(f.viaSession).toEqual(want)
+  // Another chat's topic for the same session is untouched.
+  expect(f.otherAfterSet).toEqual({ id: null, seq: null })
+})
+
+dbTest('setStatusMessage again replaces both (a re-post)', () => {
+  expect(fact('statusMessage').afterReset).toEqual({ id: 501, seq: 13 })
+})
+
+dbTest('clearStatusMessage with onlyMessageId: a stale id clears nothing, the current one clears both', () => {
+  const f = fact('statusMessage')
+  expect(f.afterStaleClear).toEqual({ id: 501, seq: 13 })
+  expect(f.afterMatchingClear).toEqual({ id: null, seq: null })
+})
+
+dbTest('clearStatusMessage without onlyMessageId clears whatever is stored, and leaves the cursor', () => {
+  const f = fact('statusMessage')
+  expect(f.afterUnconditionalClear).toEqual({ id: null, seq: null })
+  expect(f.cursorUntouched).toBe(true)
+})
+
+dbTest('clearing twice, or an unknown topic, and setting an unknown topic, are no-ops', () => {
+  expect(fact('statusMessage').noOps).toEqual({ clearAgain: true, clearUnknown: true, setUnknown: true })
+})
+
+dbTest('dropBinding still drops a topic with a status stored, and only that topic', () => {
+  const f = fact('statusMessage')
+  expect(f.droppedGone).toBe(true)
+  expect(f.freshStill).toBe(true)
+})
+
+dbTest('a deleted session still leaves a tombstone (its status columns kept), listed as one', () => {
+  expect(fact('statusMessage').tombstone).toEqual({
+    deleteOk: true,
+    sessionId: null,
+    id: 4242,
+    seq: 2,
+    listed: true,
+    live: false,
+  })
+})
+
+dbTest('openTurnPromptSeq: the oldest waiting or claimed-unfinished prompt of the last day, else null', () => {
+  expect(fact('statusMessage').openTurn).toEqual({
+    none: null,
+    // Ended, two days old, neither pending nor started, or not a prompt: none is open.
+    onlyClosed: null,
+    pendingOnly: 5,
+    // A claimed prompt older than the waiting one wins.
+    claimedAndPending: 4,
+    otherSession: null,
+  })
+})
+
+dbTest('firstPromptAfter: the first prompt past the seq, with no age horizon, in that session only', () => {
+  expect(fact('statusMessage').firstAfter).toEqual({
+    fromStart: 0,
+    // Not cursor + 1 (an assistant message of the relayed turn): the next prompt,
+    // two days old and so beyond openTurnPromptSeq.
+    afterEndedTurn: 3,
+    afterItsResult: 3,
+    strictlyAfter: 7,
+    afterLast: null,
+    openTurnMissesIt: 7,
+    otherSessionOwn: 10,
+    emptySession: null,
+    unknownSession: null,
+  })
+})
+
+dbTest('setStatusMessage stores a null prompt seq', () => {
+  expect(fact('statusMessage').nullSeq).toEqual({ id: 600, seq: null })
 })
