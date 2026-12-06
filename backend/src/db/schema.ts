@@ -1179,6 +1179,20 @@ export const telegramUsers = pgTable('telegram_users', {
   // that user's next update. Kept rather than deleting the row: a block says
   // nothing about whether the operator still wants this user allowed.
   unreachableAt: timestamp('unreachable_at', { withTimezone: true }),
+  // Whether the bot opens a topic in this user's chat for every session created
+  // anywhere (web, Telegram, idea handoff, compaction). Per allowlist row, not a
+  // global switch: agentoo has no accounts, and one phone's notifications are
+  // not another's. Off by default, so nothing changes for an existing install.
+  autoLink: boolean('auto_link').notNull().default(false),
+  // Whether sessions started by an automation count too. Only read while
+  // auto_link is on, and off by default because a busy schedule would otherwise
+  // fill the chat with a topic per firing.
+  autoLinkAutomations: boolean('auto_link_automations').notNull().default(false),
+  // When auto_link last went from off to on. Only sessions created at or after
+  // it are linked, so turning the option on never backfills old sessions. Left
+  // in place when it is turned off again (the next switch-on overwrites it), and
+  // null while it has never been on.
+  autoLinkSince: timestamp('auto_link_since', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })

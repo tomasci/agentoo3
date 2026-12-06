@@ -86,6 +86,21 @@ export type TelegramSettingsPatch = Partial<Omit<TelegramSettings, 'updatedAt'>>
 
 // --- the `telegram_poller` key -----------------------------------------------
 
+/** How far the scan for new sessions has got: the `(created_at, id)` of the last
+ * session it finished with, at the millisecond a JS Date has. */
+export const sessionWatermarkSchema = z.object({
+  createdAt: z.iso.datetime(),
+  id: z.uuid(),
+})
+export type SessionWatermark = z.infer<typeof sessionWatermarkSchema>
+
+/** The same for the scan of finished compactions, by `(finished_at, id)`. */
+export const compactionWatermarkSchema = z.object({
+  finishedAt: z.iso.datetime(),
+  id: z.uuid(),
+})
+export type CompactionWatermark = z.infer<typeof compactionWatermarkSchema>
+
 export const pollerStateSchema = z.object({
   botId: z.number().int().nullable(),
   /** The last update id the poller finished handling; its resume point. */
@@ -97,6 +112,16 @@ export const pollerStateSchema = z.object({
    * one and tell users they were added or removed. Null before the first look,
    * which is how it tells "first run" from "everyone was removed". */
   allowlistSnapshot: z.array(z.number().int()).nullable(),
+  /** Where the scan for newly created sessions (auto-link) stopped. Null before
+   * its first look, which starts it at "now": there is no backfill. Defaulted,
+   * and `catch`ed, rather than required: a row stored before this field existed
+   * lacks it, and a row that fails the schema is read as no row at all, which
+   * would drop `lastUpdateId` (the bot would replay Telegram's backlog) and the
+   * allowlist snapshot. A value that has gone bad reads as null instead of
+   * failing the row: the worst that costs is starting the scan again from now. */
+  sessionWatermark: sessionWatermarkSchema.nullable().default(null).catch(null),
+  /** Where the scan for finished compactions stopped; same rules as above. */
+  compactionWatermark: compactionWatermarkSchema.nullable().default(null).catch(null),
 })
 export type PollerState = z.infer<typeof pollerStateSchema>
 
@@ -107,6 +132,8 @@ export const DEFAULT_POLLER_STATE: PollerState = {
   detail: null,
   heartbeatAt: null,
   allowlistSnapshot: null,
+  sessionWatermark: null,
+  compactionWatermark: null,
 }
 
 // --- reading and writing a key -----------------------------------------------

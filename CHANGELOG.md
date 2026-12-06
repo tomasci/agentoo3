@@ -2,6 +2,12 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.185 — 2026-12-06
+
+### New
+- Each allowed Telegram user can turn on "Auto-link new sessions" in System → Telegram: every session created after that also appears as its own topic in their Telegram chat, with sessions from automations included only if they choose.
+- Compacting a session no longer leaves Telegram behind: the compacted session gets its own topic linked to the original, and both stay usable (without auto-link, the original topic offers a button to open it).
+
 ## 1.5.184 — 2026-12-06
 
 ### Improved

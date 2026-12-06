@@ -13,6 +13,7 @@ import {
   useRemoveTelegramUser,
   useUpdateTelegramUser,
 } from '../hooks/use-telegram'
+import { AutoLinkSwitches } from './auto-link-switches'
 
 // The tooltip trigger around the "unreachable" badge: the focus ring follows the
 // badge's own pill shape.
@@ -25,7 +26,7 @@ const MAX_LABEL_LENGTH = 100
 /**
  * One allowed user: their id, the operator's own label for them (edited in
  * place), what Telegram calls them once they have written to the bot, and the
- * mode their new topics start in.
+ * mode their new topics start in, and the two auto-link switches beneath.
  *
  * The label is a plain input that saves when it loses focus or on Enter, and
  * puts the old value back on Escape — no separate edit mode to find or leave.
@@ -174,6 +175,8 @@ export function AllowedUserRow({ user }: { user: TelegramUser }) {
           <span className="sr-only"> {name}</span>
         </Button>
       </ItemActions>
+
+      <AutoLinkSwitches user={user} />
 
       <ConfirmDialog
         open={confirmRemove}

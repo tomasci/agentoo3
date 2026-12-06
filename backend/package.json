@@ -2,7 +2,7 @@
   "name": "agentoo-backend",
   "private": true,
   "type": "module",
-  "version": "1.5.184",
+  "version": "1.5.185",
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "dev:worker": "bun --watch src/worker.ts",

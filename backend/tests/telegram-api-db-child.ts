@@ -543,6 +543,37 @@ async function main() {
     const patchBadId = await patch('abc', { label: 'x' })
     const patchZero = await patch(0, { label: 'x' })
 
+    // Auto-link: the two booleans, and the stamp the API never shows.
+    const sinceOf = async () => {
+      const [row] = await db.execute<{ since: string | null }>(
+        sql`select auto_link_since::text as since from telegram_users where telegram_user_id = 123456789`,
+      )
+      return row?.since ?? null
+    }
+    const autoSinceBefore = await sinceOf()
+    const autoOn = await patch(123456789, { autoLink: true })
+    const autoSinceOn = await sinceOf()
+    const autoOnAgain = await patch(123456789, { autoLink: true })
+    const autoSinceOnAgain = await sinceOf()
+    const autoAutomations = await patch(123456789, { autoLinkAutomations: true })
+    const autoAbsent = await patch(123456789, { label: 'Renamed' })
+    const autoInvalid: Record<string, number> = {}
+    for (const [name, body] of Object.entries({
+      string: { autoLink: 'yes' },
+      number: { autoLink: 1 },
+      null: { autoLink: null },
+      automationsString: { autoLinkAutomations: 'true' },
+      automationsNull: { autoLinkAutomations: null },
+    })) {
+      autoInvalid[name] = (await patch(123456789, body)).status
+    }
+    const autoAfterInvalid = await request('GET', '/api/telegram/users')
+    const autoOff = await patch(123456789, { autoLink: false, autoLinkAutomations: false })
+    const autoSinceOff = await sinceOf()
+    const autoReOn = await patch(123456789, { autoLink: true })
+    const autoSinceReOn = await sinceOf()
+    const autoFinalOff = await patch(123456789, { autoLink: false })
+
     const list1 = await request('GET', '/api/telegram/users')
     const del = await request('DELETE', '/api/telegram/users/123456789')
     const delAgain = await request('DELETE', '/api/telegram/users/123456789')
@@ -563,6 +594,22 @@ async function main() {
       patchMissing: { status: patchMissing.status, body: patchMissing.body },
       patchBadId: patchBadId.status,
       patchZero: patchZero.status,
+      auto: {
+        sinceBefore: autoSinceBefore,
+        on: { status: autoOn.status, body: autoOn.body },
+        sinceOn: autoSinceOn,
+        onAgain: { status: autoOnAgain.status, body: autoOnAgain.body },
+        sinceOnAgain: autoSinceOnAgain,
+        automations: { status: autoAutomations.status, body: autoAutomations.body },
+        absent: { status: autoAbsent.status, body: autoAbsent.body },
+        invalid: autoInvalid,
+        afterInvalid: autoAfterInvalid.body,
+        off: { status: autoOff.status, body: autoOff.body },
+        sinceOff: autoSinceOff,
+        reOn: { status: autoReOn.status, body: autoReOn.body },
+        sinceReOn: autoSinceReOn,
+        finalOff: { status: autoFinalOff.status, body: autoFinalOff.body },
+      },
       list1: list1.body,
       del: { status: del.status, text: del.text },
       delAgain: { status: delAgain.status, body: delAgain.body },

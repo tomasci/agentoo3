@@ -342,6 +342,9 @@ export function userRow(id: number, p: Partial<TelegramUser> = {}): TelegramUser
     displayName: null,
     languageCode: null,
     unreachableAt: null,
+    autoLink: false,
+    autoLinkAutomations: false,
+    autoLinkSince: null,
     createdAt: new Date(T0),
     updatedAt: new Date(T0),
     ...p,
@@ -457,8 +460,41 @@ export interface ServiceCall {
   args: unknown[]
 }
 
-export function createWorld(init: { settings?: Partial<TelegramSettings> } = {}) {
+/** An automation firing, what `newSessions.automationSessionIds` and
+ * `openAutomationDispatches` read (the run row joined to its automation's project). */
+export interface FakeAutomationRun {
+  projectId: string
+  sessionId: string | null
+  status: 'dispatching' | 'dispatched' | 'failed'
+  startedAt: Date
+}
+
+/** A `session_compactions` row, what the compaction reads join against `sessions`. */
+export interface FakeCompaction {
+  id: string
+  sourceSessionId: string
+  resultSessionId: string | null
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  finishedAt: Date | null
+}
+
+/** `(ms, id)` order, the order the real queries walk (uuids compare like their
+ * lowercase hex text). */
+const byTimeThenId = (aMs: number, aId: string, bMs: number, bId: string): number =>
+  aMs - bMs || (aId < bId ? -1 : aId > bId ? 1 : 0)
+
+export function createWorld(
+  init: {
+    settings?: Partial<TelegramSettings>
+    /** What `sessions.createSession` stamps as `createdAt`; T0 if absent. */
+    now?: () => number
+  } = {},
+) {
+  const now = init.now ?? (() => T0)
   const calls: ServiceCall[] = []
+  /** Automation runs and compactions, read through `services.newSessions`. */
+  const automationRuns: FakeAutomationRun[] = []
+  const compactions: FakeCompaction[] = []
   const users = new Map<number, TelegramUser>()
   const topics = new Map<string, TelegramTopic>()
   const sessions = new Map<string, SessionDto>()
@@ -505,6 +541,27 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
   async function gated(fn: string, args: unknown[]): Promise<void> {
     for (const gate of gates) if (gate.fn === fn && gate.when(args)) await gate.open
   }
+
+  /** The succeeded compactions whose two sessions both still exist, joined
+   * like new-sessions.ts's finishedCompactions(). */
+  const finished = () =>
+    compactions.flatMap((c) => {
+      const result = c.resultSessionId ? sessions.get(c.resultSessionId) : undefined
+      const source = sessions.get(c.sourceSessionId)
+      if (c.status !== 'succeeded' || !c.finishedAt || !result || !source) return []
+      return [
+        {
+          id: c.id,
+          sourceSessionId: c.sourceSessionId,
+          sourceTitle: source.title,
+          resultSessionId: result.id,
+          resultProjectId: result.projectId,
+          resultTitle: result.title,
+          resultCreatedAt: new Date(result.createdAt),
+          finishedAt: c.finishedAt,
+        },
+      ]
+    })
 
   const summary = (s: SessionDto): SessionSummary => ({
     id: s.id,
@@ -664,6 +721,7 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
           projectId,
           title: input.title ?? null,
           orchestrator: input.orchestrator,
+          createdAt: new Date(now()).toISOString(),
         })
         sessions.set(session.id, session)
         return session
@@ -717,6 +775,56 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
         if (!session) throw notFound('Session')
         if (input.title !== undefined) session.title = input.title
         return session
+      },
+    },
+    newSessions: {
+      async listSessionsAfter(after, until, limit) {
+        record('newSessions.listSessionsAfter', [after, until, limit])
+        const afterMs = Date.parse(after.createdAt)
+        return [...sessions.values()]
+          .map((s) => ({
+            id: s.id,
+            projectId: s.projectId,
+            title: s.title,
+            createdAt: new Date(s.createdAt),
+          }))
+          .filter(
+            (s) =>
+              byTimeThenId(s.createdAt.getTime(), s.id, afterMs, after.id) > 0 &&
+              s.createdAt.getTime() <= until.getTime(),
+          )
+          .sort((a, b) => byTimeThenId(a.createdAt.getTime(), a.id, b.createdAt.getTime(), b.id))
+          .slice(0, limit)
+      },
+      async automationSessionIds(sessionIds: string[]) {
+        record('newSessions.automationSessionIds', [sessionIds])
+        return new Set(
+          automationRuns.flatMap((run) =>
+            run.sessionId !== null && sessionIds.includes(run.sessionId) ? [run.sessionId] : [],
+          ),
+        )
+      },
+      async openAutomationDispatches() {
+        record('newSessions.openAutomationDispatches', [])
+        return automationRuns
+          .filter((run) => run.status === 'dispatching' && run.sessionId === null)
+          .map((run) => ({ projectId: run.projectId, startedAt: run.startedAt }))
+      },
+      async listFinishedCompactionsAfter(after, until, limit) {
+        record('newSessions.listFinishedCompactionsAfter', [after, until, limit])
+        const afterMs = Date.parse(after.finishedAt)
+        return finished()
+          .filter(
+            (c) =>
+              byTimeThenId(c.finishedAt.getTime(), c.id, afterMs, after.id) > 0 &&
+              c.finishedAt.getTime() <= until.getTime(),
+          )
+          .sort((a, b) => byTimeThenId(a.finishedAt.getTime(), a.id, b.finishedAt.getTime(), b.id))
+          .slice(0, limit)
+      },
+      async findCompactionByResult(resultSessionId: string) {
+        record('newSessions.findCompactionByResult', [resultSessionId])
+        return finished().find((c) => c.resultSessionId === resultSessionId) ?? null
       },
     },
     projects: {
@@ -796,6 +904,8 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
     agents,
     uploads,
     throws,
+    automationRuns,
+    compactions,
     get settings() {
       return settings
     },

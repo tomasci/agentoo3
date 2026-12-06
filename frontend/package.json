@@ -2,7 +2,7 @@
   "name": "agentoo-frontend",
   "private": true,
   "type": "module",
-  "version": "1.5.184",
+  "version": "1.5.185",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

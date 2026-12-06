@@ -22,10 +22,12 @@ import {
   type TelegramMessage,
   type Update,
 } from './client'
+import { createCompactionLinks } from './compaction-links'
 import type { BotContext } from './context'
 import type { Destination } from './deliver'
 import { type Locale, localeOf, t, tHtml } from './i18n'
 import { openAppKeyboard, openSessionKeyboard, topicKeyboard } from './keyboards'
+import { createLinker } from './link'
 import { createLobby, type LobbyHooks } from './lobby'
 import {
   cleanFileName,
@@ -120,7 +122,9 @@ interface PendingAlbum {
 
 export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
   const { services, log, clock } = ctx
-  const lobby = createLobby(ctx, hooks)
+  const linker = createLinker(ctx, hooks)
+  const lobby = createLobby(ctx, hooks, linker)
+  const compaction = createCompactionLinks(ctx, linker)
   const albums = new Map<string, PendingAlbum>()
 
   const chatOf = (update: Update): number | null =>
@@ -582,6 +586,15 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       }
       if (callback.kind === 'stop') {
         await onStopPressed(callback.topicId, at.chat.id, locale, ack)
+        return
+      }
+      if (callback.kind === 'compacted') {
+        await compaction.onOpenPressed(
+          callback.sessionId,
+          { chatId: at.chat.id, messageId: at.message_id },
+          locale,
+          ack,
+        )
         return
       }
       if (callback.kind !== 'mode') {
