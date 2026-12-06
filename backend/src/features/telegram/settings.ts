@@ -4,7 +4,8 @@
 //
 //   telegram         written only by the API (the Telegram page): whether the
 //                    bot is on, its token, who it is, where the web UI lives,
-//                    and what the chat's menu button shows. The bot reads it.
+//                    what the chat's menu button shows, and whether the status
+//                    message shows the agent's thoughts. The bot reads it.
 //   telegram_poller  written only by the bot process: what the poller is doing.
 //                    The API reads it for the status panel.
 //
@@ -56,6 +57,10 @@ export const telegramSettingsSchema = z.object({
    * would drop the operator's bot token. A value that is present but is not
    * one of the two still fails the row, like any other bad field. */
   menuButton: telegramMenuButtonSchema.default('app'),
+  /** Whether a running turn's status message shows what the agent was last
+   * thinking. Defaulted for the same reason as `menuButton`: a row stored before
+   * this field existed must read as true, not fail and take the token with it. */
+  showThoughts: z.boolean().default(true),
   /** ISO. Set on every false -> true transition of `enabled`. */
   enabledAt: z.iso.datetime().nullable(),
   /** ISO. Bumped on every write, so the bot can notice a change by comparing
@@ -71,6 +76,7 @@ export const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
   botUsername: null,
   publicBaseUrl: null,
   menuButton: 'app',
+  showThoughts: true,
   enabledAt: null,
   updatedAt: new Date(0).toISOString(),
 }
@@ -237,6 +243,7 @@ export async function getTelegramSettingsDto(): Promise<TelegramSettingsDto> {
     botUsername: settings.botUsername,
     publicBaseUrl: settings.publicBaseUrl,
     menuButton: settings.menuButton,
+    showThoughts: settings.showThoughts,
     poller: poller && {
       state: poller.state,
       detail: poller.detail,
@@ -329,6 +336,7 @@ export async function updateTelegramSettings(
       // Undefined when the caller did not send it, which `merge` leaves alone:
       // the enable switch and the token form must not reset the choice.
       menuButton: input.menuButton,
+      showThoughts: input.showThoughts,
       botToken,
       botId: clearing ? null : (verified?.botId ?? current.botId),
       botUsername: clearing ? null : verified ? verified.botUsername : current.botUsername,

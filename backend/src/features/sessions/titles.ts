@@ -68,6 +68,7 @@ function describeToolUses(names: string[]): string {
 interface ContentBlock {
   type: string
   text?: string
+  thinking?: string
   name?: string
 }
 
@@ -131,7 +132,15 @@ export function titleFor(message: TranscriptMessage, rawWho: string): string | n
     // "orchestrator: Agent" above that says strictly less.
     if (tools.length > 0 && tools.every(isSpawn)) return null
     if (tools.length > 0) return tidy(`${who}: ${describeToolUses(tools)}`)
-    const thinking = blocks.some((b) => b.type === 'thinking')
+    // Readable reasoning only. The model can return a thinking block that is
+    // just a signature with empty text (and `redacted_thinking` carries no text
+    // at all), so the block's presence says nothing: a row titled "thinking"
+    // would open onto nothing the reader can use. The payload comes off the
+    // wire, so `thinking` is checked for being a string before it is trimmed —
+    // a throw here would lose the whole message, since the insert comes after.
+    const thinking = blocks.some(
+      (b) => b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim() !== '',
+    )
     return thinking ? `${who}: thinking` : null
   }
 

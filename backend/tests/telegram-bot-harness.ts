@@ -356,6 +356,8 @@ export function topicRow(
     sessionId: SESSION_ID,
     mode: 'code',
     lastRelayedSeq: -1,
+    statusMessageId: null,
+    statusPromptSeq: null,
     createdAt: new Date(T0),
     updatedAt: new Date(T0),
     ...p,
@@ -435,9 +437,11 @@ export const turnEvent = (
 export const WRITE_FNS = new Set([
   'bindings.advanceCursor',
   'bindings.bindTopic',
+  'bindings.clearStatusMessage',
   'bindings.dropBinding',
   'bindings.markUnreachable',
   'bindings.rewindToOpenTurns',
+  'bindings.setStatusMessage',
   'bindings.setTopicMode',
   'bindings.touchUser',
   'sessions.createSession',
@@ -462,6 +466,10 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
   const turns = new Map<string, EndedTurn[]>()
   const lastFinal = new Map<string, EndedTurn>()
   const maxSeq = new Map<string, number>()
+  /** Each session's stored transcript, what `sessions.listMessages` reads. */
+  const transcripts = new Map<string, SessionMessageDto[]>()
+  /** What `bindings.openTurnPromptSeq` answers, by session; absent is null. */
+  const openPrompts = new Map<string, number>()
   const agents: OrchestratorChoice[] = [{ name: 'orchestrator', description: 'Default' }]
   const uploads: { sessionId: string; name: string; bytes: number; mime?: string }[] = []
   /** Errors the next call of a service function throws, by "area.fn". */
@@ -474,6 +482,7 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
     publicBaseUrl: BASE_URL,
     // The stored default; a test sets 'commands' through init.settings or patchSettings.
     menuButton: 'app',
+    showThoughts: true,
     enabledAt: new Date(T0 - 3_600_000).toISOString(),
     updatedAt: new Date(T0 - 1_000).toISOString(),
     ...init.settings,
@@ -542,6 +551,16 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
           [...topics.values()].flatMap((t) => (t.sessionId === null ? [] : [t.sessionId])),
         )
       },
+      async clearStatusMessage(topicId: string, onlyMessageId?: number) {
+        const args = onlyMessageId === undefined ? [topicId] : [topicId, onlyMessageId]
+        record('bindings.clearStatusMessage', args)
+        await gated('bindings.clearStatusMessage', args)
+        const topic = topics.get(topicId)
+        if (!topic) return
+        if (onlyMessageId !== undefined && topic.statusMessageId !== onlyMessageId) return
+        topic.statusMessageId = null
+        topic.statusPromptSeq = null
+      },
       async dropBinding(topicId: string) {
         record('bindings.dropBinding', [topicId])
         topics.delete(topicId)
@@ -549,6 +568,14 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
       async endedTurnsSince(sessionId: string, afterSeq: number) {
         record('bindings.endedTurnsSince', [sessionId, afterSeq])
         return (turns.get(sessionId) ?? []).filter((turn) => turn.promptSeq > afterSeq)
+      },
+      async firstPromptAfter(sessionId: string, afterSeq: number) {
+        record('bindings.firstPromptAfter', [sessionId, afterSeq])
+        // Like the query: the lowest prompt seq past `afterSeq`, whatever its age or state.
+        const seqs = (transcripts.get(sessionId) ?? [])
+          .filter((m) => m.type === 'prompt' && m.seq > afterSeq)
+          .map((m) => m.seq)
+        return seqs.length === 0 ? null : Math.min(...seqs)
       },
       async findBySession(chatId: number, sessionId: string) {
         record('bindings.findBySession', [chatId, sessionId])
@@ -598,8 +625,19 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
         const user = users.get(chatId)
         if (user && user.unreachableAt === null) user.unreachableAt = new Date()
       },
+      async openTurnPromptSeq(sessionId: string) {
+        record('bindings.openTurnPromptSeq', [sessionId])
+        return openPrompts.get(sessionId) ?? null
+      },
       async rewindToOpenTurns(topicId: string) {
         record('bindings.rewindToOpenTurns', [topicId])
+      },
+      async setStatusMessage(topicId: string, messageId: number, promptSeq: number | null) {
+        record('bindings.setStatusMessage', [topicId, messageId, promptSeq])
+        const topic = topics.get(topicId)
+        if (!topic) return
+        topic.statusMessageId = messageId
+        topic.statusPromptSeq = promptSeq
       },
       async setTopicMode(topicId: string, mode: TurnMode) {
         record('bindings.setTopicMode', [topicId, mode])
@@ -644,6 +682,14 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
           throw conflict(`Session is "${session.status}", not running`)
         }
         return session
+      },
+      async listMessages(sessionId: string, after = -1) {
+        record('sessions.listMessages', [sessionId, after])
+        if (!sessions.has(sessionId)) throw notFound('Session')
+        return (transcripts.get(sessionId) ?? [])
+          .filter((m) => m.seq > after)
+          .sort((a, b) => a.seq - b.seq)
+          .map((m) => ({ ...m }))
       },
       async listSessions(projectId: string) {
         record('sessions.listSessions', [projectId])
@@ -745,6 +791,8 @@ export function createWorld(init: { settings?: Partial<TelegramSettings> } = {})
     turns,
     lastFinal,
     maxSeq,
+    transcripts,
+    openPrompts,
     agents,
     uploads,
     throws,
@@ -799,7 +847,7 @@ export function createContext(
   world: World,
   tg: FakeTelegram,
   clock: FakeClock,
-  p: Partial<Pick<BotContext, 'botUsername' | 'publicBaseUrl' | 'random'>> = {},
+  p: Partial<Pick<BotContext, 'botUsername' | 'publicBaseUrl' | 'random' | 'showThoughts'>> = {},
 ): BotContext & { log: RecordingLog } {
   return {
     client: tg.client(),
@@ -809,6 +857,7 @@ export function createContext(
     log: recordingLog(),
     botUsername: BOT_USERNAME,
     publicBaseUrl: BASE_URL,
+    showThoughts: true,
     random: seededRandom(),
     ...p,
   }
@@ -905,4 +954,45 @@ export function buttonsOf(
     | { inline_keyboard: { text: string; callback_data?: string; web_app?: { url: string } }[][] }
     | undefined
   return (markup?.inline_keyboard ?? []).flat()
+}
+
+// --- checkers ----------------------------------------------------------------
+
+export const ALLOWED_TAGS = new Set(['b', 'i', 's', 'u', 'a', 'code', 'pre', 'tg-spoiler', 'blockquote'])
+
+/** Null when `html` is a well-formed Telegram HTML fragment, else why not. */
+export function htmlProblem(html: string): string | null {
+  const stack: string[] = []
+  let i = 0
+  while (i < html.length) {
+    const ch = html[i] as string
+    if (ch === '<') {
+      const tag = /^<(\/?)([a-z][a-z0-9-]*)((?:\s[^<>]*)?)>/.exec(html.slice(i))
+      if (!tag) return `bare "<" at ${i}: ${JSON.stringify(html.slice(i, i + 20))}`
+      const [whole, slash, name] = tag as unknown as [string, string, string]
+      if (!ALLOWED_TAGS.has(name)) return `tag <${name}> Telegram does not know`
+      if (slash) {
+        if (stack.pop() !== name) return `</${name}> closes nothing open at ${i}`
+      } else stack.push(name)
+      i += whole.length
+      continue
+    }
+    if (ch === '>') return `bare ">" at ${i}`
+    if (ch === '&') {
+      const entity = /^&(?:amp|lt|gt|quot|#\d+|#x[0-9a-fA-F]+);/.exec(html.slice(i))
+      if (!entity) return `broken entity at ${i}: ${JSON.stringify(html.slice(i, i + 10))}`
+      i += entity[0].length
+      continue
+    }
+    const code = html.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = html.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return `lone high surrogate at ${i}`
+      i += 2
+      continue
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return `lone low surrogate at ${i}`
+    i += 1
+  }
+  return stack.length === 0 ? null : `unclosed: ${stack.join(',')}`
 }

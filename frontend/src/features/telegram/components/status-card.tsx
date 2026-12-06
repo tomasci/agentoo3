@@ -5,6 +5,7 @@ import { StatusBadge, type Tone } from '@/shared/components'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/ui/card'
 import { Field, FieldContent, FieldDescription, FieldLabel } from '@/shared/ui/field'
+import { Separator } from '@/shared/ui/separator'
 import { Switch } from '@/shared/ui/switch'
 import { type TelegramSettings, useSaveTelegramSettings } from '../hooks/use-telegram'
 import { type BotStatus, botStatus } from '../lib/bot-status'
@@ -13,6 +14,7 @@ import { botUrl } from '../lib/links'
 import { TelegramLink } from './telegram-link'
 
 const SWITCH_ID = 'telegram-enabled'
+const THOUGHTS_SWITCH_ID = 'telegram-show-thoughts'
 
 const STATUS_TONE: Record<BotStatus['kind'], Tone> = {
   off: 'neutral',
@@ -132,7 +134,86 @@ export function StatusCard({ settings, readAt }: StatusCardProps) {
             {t('telegram.status.openBot', { username: settings.botUsername })}
           </TelegramLink>
         )}
+
+        <Separator />
+
+        <ShowThoughtsField settings={settings} />
       </CardContent>
     </Card>
+  )
+}
+
+/**
+ * Whether the live status message in a session's topic carries the agent's
+ * latest thought. It sits in this card because that message is the bot's
+ * running status, the thing this card is about.
+ *
+ * Saves on its own the moment it flips, for the same reason as the enable
+ * switch above: a toggle has no useful "changed but not saved" state. It sends
+ * the *stored* `enabled` and app address, never the unsaved draft in the App
+ * link card, so flipping it cannot save an edit the reader has not chosen to
+ * save. It keeps its own `useSaveTelegramSettings` instance so its pending
+ * state and failure stay apart from the enable switch's.
+ *
+ * Unlike the enable switch it stays enabled while a save is in flight (a flip
+ * is ignored instead): disabling the control that has focus drops a keyboard
+ * user out of it.
+ */
+function ShowThoughtsField({ settings }: { settings: TelegramSettings }) {
+  const { t } = useTranslation()
+  const save = useSaveTelegramSettings()
+  const [error, setError] = useState<string | null>(null)
+  const hintId = `${THOUGHTS_SWITCH_ID}-hint`
+
+  // The requested value while the save is in flight, so the switch moves when
+  // pressed rather than after the round trip. On failure only a successful
+  // save changes what `settings` holds, so it falls back to the stored value.
+  const shown = save.isPending
+    ? (save.variables?.body?.showThoughts ?? settings.showThoughts)
+    : settings.showThoughts
+
+  const toggle = (next: boolean) => {
+    if (save.isPending) return
+    setError(null)
+    save.mutate(
+      {
+        body: {
+          enabled: settings.enabled,
+          publicBaseUrl: settings.publicBaseUrl,
+          showThoughts: next,
+        },
+      },
+      {
+        onError: (e) => {
+          const key = settingsErrorKey(e)
+          setError(key ? t(key) : apiErrorMessage(e, t('telegram.saveFailed')))
+        },
+      },
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Field orientation="horizontal">
+        <FieldContent>
+          <FieldLabel htmlFor={THOUGHTS_SWITCH_ID}>{t('telegram.status.showThoughts')}</FieldLabel>
+          <FieldDescription id={hintId}>{t('telegram.status.showThoughtsHint')}</FieldDescription>
+        </FieldContent>
+        {/* `aria-label` as well as the label, as on the enable switch. */}
+        <Switch
+          id={THOUGHTS_SWITCH_ID}
+          aria-label={t('telegram.status.showThoughts')}
+          aria-describedby={hintId}
+          checked={shown}
+          onCheckedChange={toggle}
+        />
+      </Field>
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+    </div>
   )
 }

@@ -2,6 +2,12 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.184 — 2026-12-06
+
+### Improved
+- In a session's Telegram topic, a live status message now shows what the agent is doing while it works: time, plan progress, running agents and recent steps, plus its latest thought if "Show agent thoughts" is on in System → Telegram. Stop is a button on it. When the turn ends it becomes a "done" summary whose step log can be expanded, and the answer arrives separately as before.
+- The session page no longer shows empty "thinking" rows that opened to raw data.
+
 ## 1.5.183 — 2026-12-03
 
 ### Improved

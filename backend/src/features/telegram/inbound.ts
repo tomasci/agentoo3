@@ -92,8 +92,9 @@ export function pickAttachment(message: TelegramMessage): Attachment | null {
 }
 
 export interface InboundHooks extends LobbyHooks {
-  /** The session whose draft carries this id in this chat, if it is running. */
-  sessionForDraft(chatId: number, draftId: number): string | undefined
+  /** A prompt was just accepted for this topic (received at `receivedAt`, ms):
+   * moves the running turn's status message below it, if there is one. */
+  repost(topicId: string, receivedAt: number): Promise<void>
 }
 
 export interface Inbound {
@@ -108,6 +109,8 @@ export interface Inbound {
 interface PendingAlbum {
   topicId: string
   locale: Locale
+  /** When the newest picture came in (ms). */
+  receivedAt: number
   /** The first caption any picture of the album carried. */
   caption: string
   /** A name for the session if there is no caption: the first file's. */
@@ -235,6 +238,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     text: string,
     locale: Locale,
     titleSource: string,
+    receivedAt: number,
   ): Promise<void> {
     const sessionId = topic.sessionId
     if (sessionId === null) return
@@ -247,6 +251,17 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       await replyHtml(ctx, to, tHtml(locale, 'send.failed', { reason: reasonOf(locale, error) }))
       return
     }
+
+    // A turn that is already running has its status message above this one now:
+    // the status is what the user is waiting on, so it goes below their message.
+    // Not waited for: it can sit behind a rate limit, and this chat's next
+    // update (a Stop press, say) must not wait behind that. The prompt is in
+    // either way, so a failure is only logged.
+    hooks
+      .repost(topic.id, receivedAt)
+      .catch((error) =>
+        log.warn(`Could not re-post the status of topic ${topic.id}: ${describeError(error)}`),
+      )
 
     // Naming the session is a courtesy; the prompt is already in. It publishes a
     // `session` event, which is what renames the topic (see outbound.ts).
@@ -341,17 +356,20 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     message: TelegramMessage,
     name: string,
     locale: Locale,
+    receivedAt: number,
   ) {
     const existing = albums.get(key)
     existing?.cancel()
     const album: PendingAlbum = existing ?? {
       topicId: topic.id,
       locale,
+      receivedAt,
       caption: '',
       titleHint: name,
       cancel: () => {},
     }
     album.caption ||= message.caption?.trim() ?? ''
+    album.receivedAt = receivedAt
     album.cancel = clock.after(MEDIA_GROUP_SETTLE_MS, () => {
       albums.delete(key)
       void flushAlbum(album).catch((error) =>
@@ -366,10 +384,11 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     const topic = await services.bindings.findTopicById(album.topicId)
     if (!topic || topic.sessionId === null) return
     const text = album.caption || t(album.locale, 'file.see')
-    await sendPrompt(topic, text, album.locale, album.caption || album.titleHint)
+    await sendPrompt(topic, text, album.locale, album.caption || album.titleHint, album.receivedAt)
   }
 
   async function onTopicMessage(message: TelegramMessage, threadId: number, locale: Locale) {
+    const receivedAt = clock.now()
     const chatId = message.chat.id
     const to = { chatId, threadId }
     const topic = await services.bindings.findByThread(chatId, threadId)
@@ -433,17 +452,18 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
           message,
           name,
           locale,
+          receivedAt,
         )
         return
       }
       const caption = message.caption?.trim()
-      await sendPrompt(topic, caption || t(locale, 'file.see'), locale, caption || name)
+      await sendPrompt(topic, caption || t(locale, 'file.see'), locale, caption || name, receivedAt)
       return
     }
 
     const text = message.text?.trim()
     if (text) {
-      await sendPrompt(topic, text, locale, text)
+      await sendPrompt(topic, text, locale, text, receivedAt)
       return
     }
 
@@ -503,6 +523,34 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     else await onLobbyMessage(message, locale)
   }
 
+  /** The Stop button on a status message. Reaching here already means an
+   * allowlisted user pressing it in their own chat; the topic must be that
+   * chat's too, so a button forwarded from someone else's cannot stop their
+   * session. */
+  async function onStopPressed(
+    topicId: string,
+    chatId: number,
+    locale: Locale,
+    ack: (text?: string) => Promise<void>,
+  ) {
+    const topic = await services.bindings.findTopicById(topicId)
+    if (!topic || topic.sessionId === null || topic.chatId !== chatId) {
+      await ack(t(locale, 'toast.failed'))
+      return
+    }
+    try {
+      await services.sessions.interruptSession(topic.sessionId)
+    } catch (error) {
+      // Not running: the turn ended before the press arrived, which is not a failure.
+      if (error instanceof AppError && error.status === 409) {
+        await ack(t(locale, 'stop.idle'))
+        return
+      }
+      throw error
+    }
+    await ack(t(locale, 'toast.stopping'))
+  }
+
   async function onCallback(query: TelegramCallbackQuery) {
     const at = query.message
     if (!at || at.chat.id !== query.from.id || query.from.is_bot) return
@@ -530,6 +578,10 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       const callback = decodeCallback(query.data)
       if (!callback) {
         await ack()
+        return
+      }
+      if (callback.kind === 'stop') {
+        await onStopPressed(callback.topicId, at.chat.id, locale, ack)
         return
       }
       if (callback.kind !== 'mode') {
@@ -579,12 +631,12 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     // the same number, and a group or channel has a negative one.
     if (chatId <= 0 || !(await services.bindings.isAllowed(chatId))) return
 
-    let sessionId: string | undefined
-    if (stopped.message_thread_id !== undefined) {
-      const topic = await services.bindings.findByThread(chatId, stopped.message_thread_id)
-      sessionId = topic?.sessionId ?? undefined
-    }
-    sessionId ??= hooks.sessionForDraft(chatId, stopped.draft_id)
+    // The bot sends no drafts now (a running turn is a status message with its
+    // own Stop button), so this should never arrive: at most from a draft an
+    // older run of the bot left on screen. It still works, by the topic.
+    if (stopped.message_thread_id === undefined) return
+    const topic = await services.bindings.findByThread(chatId, stopped.message_thread_id)
+    const sessionId = topic?.sessionId
     if (!sessionId) return
 
     try {

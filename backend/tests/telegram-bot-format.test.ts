@@ -22,48 +22,11 @@ import { localeOf, messageKeys, placeholdersOf, t, templateOf } from '../src/fea
 import { parseCommand, promptTitle } from '../src/features/telegram/messaging'
 import { outcomeLine, planRelay } from '../src/features/telegram/outbound'
 import { renderDraft, stepLinesOf, toolLine } from '../src/features/telegram/steps'
-import { ended, seededRandom } from './telegram-bot-harness'
+import { ended, htmlProblem, seededRandom } from './telegram-bot-harness'
 
 // --- checkers ------------------------------------------------------------------
 
-const ALLOWED_TAGS = new Set(['b', 'i', 's', 'u', 'a', 'code', 'pre', 'tg-spoiler', 'blockquote'])
-
-/** Null when `html` is a well-formed Telegram HTML fragment, else why not. */
-function htmlProblem(html: string): string | null {
-  const stack: string[] = []
-  let i = 0
-  while (i < html.length) {
-    const ch = html[i] as string
-    if (ch === '<') {
-      const tag = /^<(\/?)([a-z][a-z0-9-]*)((?:\s[^<>]*)?)>/.exec(html.slice(i))
-      if (!tag) return `bare "<" at ${i}: ${JSON.stringify(html.slice(i, i + 20))}`
-      const [whole, slash, name] = tag as unknown as [string, string, string]
-      if (!ALLOWED_TAGS.has(name)) return `tag <${name}> Telegram does not know`
-      if (slash) {
-        if (stack.pop() !== name) return `</${name}> closes nothing open at ${i}`
-      } else stack.push(name)
-      i += whole.length
-      continue
-    }
-    if (ch === '>') return `bare ">" at ${i}`
-    if (ch === '&') {
-      const entity = /^&(?:amp|lt|gt|quot|#\d+|#x[0-9a-fA-F]+);/.exec(html.slice(i))
-      if (!entity) return `broken entity at ${i}: ${JSON.stringify(html.slice(i, i + 10))}`
-      i += entity[0].length
-      continue
-    }
-    const code = html.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = html.charCodeAt(i + 1)
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return `lone high surrogate at ${i}`
-      i += 2
-      continue
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) return `lone low surrogate at ${i}`
-    i += 1
-  }
-  return stack.length === 0 ? null : `unclosed: ${stack.join(',')}`
-}
+// htmlProblem lives in the harness, shared with the status-message tests.
 
 const visible = (html: string) => stripTelegramHtml(html).replace(/\s+/g, '')
 

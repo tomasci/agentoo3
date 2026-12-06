@@ -7,9 +7,10 @@
 // before it), and when Telegram says wait, *that chat's* queue waits, while
 // other chats carry on.
 //
-// A draft is the exception to "every send is delivered": it is a progress
-// indicator that the next one replaces, so when the chat is being rate-limited a
-// draft is dropped rather than queued behind the wait to be shown stale.
+// A progress indicator is the exception to "every send is delivered": a typing
+// action, or an edit of the status message, is replaced by the next one, so when
+// the chat is being rate-limited it is dropped rather than queued behind the
+// wait to be shown stale.
 
 import { TelegramApiError } from './client'
 import type { Clock } from './runtime'

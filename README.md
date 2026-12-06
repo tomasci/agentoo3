@@ -732,12 +732,19 @@ session its own topic:
   interrupts the turn, `/app` opens that session in the app, and any other
   `/command` is passed to the agent as your message. A session with no title is
   named after your first message.
-- While a turn runs, a live "Thinking…" preview shows the agent's latest steps,
-  with a Stop button that interrupts the turn. The final answer arrives as soon
-  as the turn ends, as a message with "Open in app" and mode buttons. If you
-  send another message meanwhile, the first answer is not held back for it, and
-  the preview carries on for the next turn. A turn that stopped or failed says
-  so first, with the reason when there is one.
+- While a turn runs, one status message in the topic is edited as the agent
+  works: how long it has been going, its plan (`3/7`, with the percentage of
+  that list and the step in progress), the helper agents it started and what
+  each is doing, background commands, what it was last thinking, and its recent
+  steps. It has a **Stop** button that interrupts the turn, and if you write in
+  the topic meanwhile it moves down below your message. When the turn ends it
+  becomes a summary (how long, how many agents and steps, and the full list of
+  steps folded away under a tap), and the final answer arrives as its own message,
+  with "Open in app" and mode buttons. A message you send meanwhile does not hold
+  the first answer back, and a new status message opens for the next turn. A turn
+  that stopped or failed says so first, with the reason when there is one. The
+  thought line can be turned off with **Show agent thoughts** on **System →
+  Telegram**.
 - Renaming a session renames its topic. Deleting a session leaves a notice in
   its topic, which stays for you to delete. After downtime the bot sends the
   last three answers it missed, marked as sent while it was offline.

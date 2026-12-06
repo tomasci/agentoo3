@@ -70,8 +70,8 @@ telegramRouter.openapi(
       'A new `botToken` is checked with Telegram (getMe) before anything is stored; its bot id ' +
       'and username are stored with it. Absent keeps the stored token; null clears it and turns ' +
       'the bot off. Turning the bot on without a token is refused. `publicBaseUrl` must be an ' +
-      'absolute https URL, and is stored without a trailing slash. `menuButton` is optional: ' +
-      'absent keeps the stored choice. Returns what GET returns.',
+      'absolute https URL, and is stored without a trailing slash. `menuButton` and ' +
+      '`showThoughts` are optional: absent keeps the stored choice. Returns what GET returns.',
     request: { body: json(updateTelegramSettingsSchema, 'New settings') },
     responses: {
       200: json(telegramSettingsResponseSchema, 'Saved settings'),

@@ -4,7 +4,7 @@
 // tables (what a cursor may do, what a tombstone is) live in one place.
 
 import { z } from '@hono/zod-openapi'
-import { and, asc, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { messages, telegramTopics, telegramUsers } from '@/db/schema'
 import type { TurnMode } from '@/features/sessions/schema'
@@ -309,7 +309,7 @@ export async function advanceCursor(topicId: string, seq: number): Promise<void>
  * session's newest message, which is right for history and wrong for a turn in
  * flight: that turn's prompt is already behind the cursor, so its answer would
  * be silently skipped, and someone who opens a running session in Telegram would
- * watch the draft vanish with no reply.
+ * watch its status message end with no reply.
  *
  * Only prompts that are waiting or claimed-and-unfinished, and only recent
  * ones: an ancient prompt that never got a verdict must not rewind a cursor
@@ -333,6 +333,93 @@ export async function rewindToOpenTurns(topicId: string): Promise<void> {
        and open.floor is not null
        and open.floor < t.last_relayed_seq
   `)
+}
+
+// --- the live status message --------------------------------------------------
+
+/**
+ * Remembers the status message of the turn running in a topic, with the seq of
+ * that turn's prompt (where its transcript is replayed from). Null when the
+ * prompt could not be found: a wrong seq would replay another turn's steps into
+ * this one's summary, while none only costs the step log. Last write wins:
+ * re-posting the message under the user's newest one replaces the id.
+ */
+export async function setStatusMessage(
+  topicId: string,
+  messageId: number,
+  promptSeq: number | null,
+): Promise<void> {
+  await db
+    .update(telegramTopics)
+    .set({ statusMessageId: messageId, statusPromptSeq: promptSeq, updatedAt: new Date() })
+    .where(eq(telegramTopics.id, topicId))
+}
+
+/**
+ * Forgets the topic's status message. With `onlyMessageId` the write is
+ * conditional on that message still being the stored one, so the end of one
+ * turn cannot erase the message a newer turn (or a re-post) has since stored.
+ */
+export async function clearStatusMessage(topicId: string, onlyMessageId?: number): Promise<void> {
+  await db
+    .update(telegramTopics)
+    .set({ statusMessageId: null, statusPromptSeq: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(telegramTopics.id, topicId),
+        onlyMessageId === undefined ? undefined : eq(telegramTopics.statusMessageId, onlyMessageId),
+      ),
+    )
+}
+
+/**
+ * The seq of the oldest prompt of `sessionId` whose turn has not ended: waiting
+ * for a worker, or claimed and unfinished. That is the turn a status message
+ * started now is about, whether or not the worker has claimed it yet (the
+ * `running` status is published a moment before the claim). Null when there is
+ * none, or only one so old it is not a live turn (the same one-day horizon as
+ * rewindToOpenTurns).
+ */
+export async function openTurnPromptSeq(sessionId: string): Promise<number | null> {
+  const [row] = await db
+    .select({ seq: sql<number | null>`min(${messages.seq})` })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.type, 'prompt'),
+        isNull(messages.turnEndedAt),
+        sql`(${messages.pending} or ${messages.turnStartedAt} is not null)`,
+        sql`${messages.createdAt} > now() - interval '1 day'`,
+      ),
+    )
+  return row?.seq ?? null
+}
+
+/**
+ * The seq of the first prompt of `sessionId` after `afterSeq`, whatever its age
+ * or state. What a status message's turn is when openTurnPromptSeq cannot say
+ * (it failed, or the open prompt is past its one-day horizon): the turn is the
+ * next one after the topic's cursor. `afterSeq` is a topic's `last_relayed_seq`,
+ * which is the seq of the last *prompt* relayed, so `afterSeq + 1` is not the
+ * answer: that is a message inside the turn already relayed, and a replay from
+ * it would fold that turn's steps into the next one's. Null when there is none.
+ */
+export async function firstPromptAfter(
+  sessionId: string,
+  afterSeq: number,
+): Promise<number | null> {
+  const [row] = await db
+    .select({ seq: sql<number | null>`min(${messages.seq})` })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.type, 'prompt'),
+        gt(messages.seq, afterSeq),
+      ),
+    )
+  return row?.seq ?? null
 }
 
 /** Forgets a binding. The Telegram topic and the session are not touched. */

@@ -1,13 +1,17 @@
-// What the draft says while the agent works: one short line per step, read off
-// the transcript messages the worker already publishes.
+// How one step of the agent's work reads in a chat: a short line, read off the
+// transcript messages the worker already publishes. progress.ts builds the
+// status message from these lines (and decides which messages are steps: it
+// keeps a subagent's too, tagged with the agent).
 //
 // The web UI summarizes the same messages for its collapsed rows (the backend's
 // sessions/titles.ts, and the tool-input view in the frontend), but neither
 // fits a chat bubble: titles.ts names the tools without their arguments, and
-// the frontend renders arguments in full. So this keeps titles.ts's rules for
-// *which* messages matter (a subagent's own chatter is not a step of this
-// turn; the delegation call that started it is) and adds the one argument that
+// the frontend renders arguments in full. So this adds the one argument that
 // says what a tool call is actually doing.
+//
+// `stepLinesOf`, `appendSteps` and `renderDraft` are what the bot's draft was
+// made of. Nothing in the bot calls them now that the status message replaced
+// the draft.
 
 import { displayAgent } from '@/features/sessions/titles'
 import { escapeHtml, truncateText } from './format'
@@ -25,13 +29,14 @@ export const DRAFT_LINES = 6
 /** One line's width. A draft is a glance, not a log. */
 const MAX_LINE = 100
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const text = (value: unknown): string | undefined =>
+/** `value` if it is a string with something in it, else undefined. */
+export const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() !== '' ? value : undefined
 
-const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim()
+export const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim()
 
 /** The end of a path, which is the part that tells files apart. */
 function tailOfPath(path: string): string {
@@ -109,11 +114,17 @@ export function toolLine(name: string, input: unknown): string {
   return truncateText(`${icon} ${label}`, MAX_LINE)
 }
 
-function contentBlocks(payload: unknown): Record<string, unknown>[] {
+/** The content blocks of an assistant or user message's payload. */
+export function contentBlocks(payload: unknown): Record<string, unknown>[] {
   if (!isRecord(payload) || !isRecord(payload.message)) return []
   const content = payload.message.content
   return Array.isArray(content) ? content.filter(isRecord) : []
 }
+
+/** The line for a `tool_use_summary`: the CLI's own one-sentence recap of a run
+ * of tool calls. */
+export const summaryLine = (summary: string): string =>
+  truncateText(`✅ ${oneLine(summary)}`, MAX_LINE)
 
 /**
  * The draft lines for one transcript message; empty when it is not a step.
@@ -128,7 +139,7 @@ export function stepLinesOf(message: StepSource): string[] {
 
   if (message.type === 'tool_use_summary') {
     const summary = isRecord(message.payload) ? text(message.payload.summary) : undefined
-    return summary ? [truncateText(`✅ ${oneLine(summary)}`, MAX_LINE)] : []
+    return summary ? [summaryLine(summary)] : []
   }
 
   if (message.type !== 'assistant') return []

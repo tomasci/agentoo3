@@ -158,3 +158,45 @@ test('a malformed origin or num_turns degrades to titling, never to a dropped ro
   expect(titleFor(m({ type: 'result', subtype: 'success', num_turns: null,
     origin: { kind: 'task-notification' } }), 'x')).toBe('Turn complete')
 })
+
+// --- thinking: only readable reasoning makes a "thinking" row ---------------------------------
+
+const said = (...content: unknown[]) => m({ type: 'assistant', message: { content } })
+
+test('a thinking block with words is titled "<agent>: thinking"', () => {
+  expect(titleFor(said({ type: 'thinking', thinking: 'Weighing the options', signature: 's' }), 'x'))
+    .toBe('x: thinking')
+  // A readable block next to an empty one still counts.
+  expect(titleFor(said({ type: 'thinking', thinking: '', signature: 's' },
+    { type: 'thinking', thinking: 'Real words', signature: 's' }), 'lead')).toBe('lead: thinking')
+})
+
+test('thinking with no readable text gets no row', () => {
+  const cases: Record<string, unknown[]> = {
+    empty: [{ type: 'thinking', thinking: '', signature: 'sig' }],
+    whitespace: [{ type: 'thinking', thinking: '  \n\t  ', signature: 'sig' }],
+    missing: [{ type: 'thinking', signature: 'sig' }],
+    number: [{ type: 'thinking', thinking: 42, signature: 'sig' }],
+    object: [{ type: 'thinking', thinking: { text: 'hidden' }, signature: 'sig' }],
+    nullish: [{ type: 'thinking', thinking: null }],
+    redactedOnly: [{ type: 'redacted_thinking', data: 'EuYBCkQYAiJA…' }],
+    emptyPlusRedacted: [
+      { type: 'thinking', thinking: '', signature: 'sig' },
+      { type: 'redacted_thinking', data: 'EuYBCkQYAiJA…' },
+    ],
+  }
+  for (const [name, content] of Object.entries(cases)) {
+    let out: string | null | undefined
+    expect(() => { out = titleFor(said(...content), 'x') }).not.toThrow()
+    expect({ name, out }).toEqual({ name, out: null })
+  }
+})
+
+test('empty thinking beside text or a tool keeps the title the text or tool gives', () => {
+  expect(titleFor(said({ type: 'thinking', thinking: '', signature: 's' },
+    { type: 'text', text: 'Reading the schema now.' }), 'x')).toBe('x: Reading the schema now.')
+  expect(titleFor(said({ type: 'thinking', thinking: '   ', signature: 's' },
+    { type: 'tool_use', name: 'Read' }, { type: 'tool_use', name: 'Read' }), 'x')).toBe('x: Read ×2')
+  expect(titleFor(said({ type: 'redacted_thinking', data: 'zz' },
+    { type: 'tool_use', name: 'Grep' }), 'x')).toBe('x: Grep')
+})

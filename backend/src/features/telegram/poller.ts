@@ -268,6 +268,7 @@ export function createBot(options: BotOptions): Bot {
       log,
       botUsername: me.username ?? settings.botUsername,
       publicBaseUrl: settings.publicBaseUrl,
+      showThoughts: settings.showThoughts,
       random,
     }
     const outbound = createOutbound(ctx)
@@ -280,7 +281,7 @@ export function createBot(options: BotOptions): Bot {
       inbound: createInbound(ctx, {
         noteBound: outbound.noteBound,
         resume: outbound.resume,
-        sessionForDraft: outbound.sessionForDraft,
+        repost: outbound.repost,
       }),
       allowlist: createAllowlistWatcher(ctx),
       abort: new AbortController(),
@@ -300,6 +301,9 @@ export function createBot(options: BotOptions): Bot {
       }
       await outbound.refreshBound()
       outbound.start()
+      // Before catch-up, so a finished turn's status is its summary by the time
+      // its answer arrives. The answers themselves are catch-up's alone.
+      await outbound.adopt()
       await outbound.catchUp()
     } catch (error) {
       outbound.stop()

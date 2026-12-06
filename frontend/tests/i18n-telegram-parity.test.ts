@@ -182,3 +182,26 @@ test('no telegram.* key the feature references is missing from en.json (or ru.js
   )
   expect(missing).toEqual([])
 })
+
+// The "Show agent thoughts" switch's label and hint (covered generically above,
+// named here so a rename shows up as this case failing rather than as a vague
+// key-set diff).
+test('telegram.status.showThoughts and showThoughtsHint are present in both locales', () => {
+  for (const key of ['telegram.status.showThoughts', 'telegram.status.showThoughtsHint']) {
+    for (const bundle of [en, ru]) {
+      expect({ key, type: typeof lookup(bundle, key) }).toEqual({ key, type: 'string' })
+    }
+  }
+  expect(lookup(en, 'telegram.status.showThoughts')).toBe('Show agent thoughts')
+})
+
+// The bot no longer posts a "Thinking…" preview; the how-to describes the live
+// status message instead, with /stop still named.
+test('telegram.howTo.stop no longer mentions the "Thinking…" preview, and still names /stop', () => {
+  const enStop = String(lookup(en, 'telegram.howTo.stop'))
+  const ruStop = String(lookup(ru, 'telegram.howTo.stop'))
+  expect(enStop).not.toMatch(/Thinking/i)
+  expect(ruStop).not.toMatch(/Думаю/i)
+  expect(enStop).toContain('/stop')
+  expect(ruStop).toContain('/stop')
+})

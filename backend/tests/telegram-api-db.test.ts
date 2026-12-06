@@ -99,13 +99,14 @@ dbTest('GET on a fresh database is the disabled, unconfigured default', () => {
       botUsername: null,
       publicBaseUrl: null,
       menuButton: 'app',
+      showThoughts: true,
       poller: null,
     },
   })
 })
 
 dbTest(
-  'GET returns exactly the seven documented fields once a token is stored, never the token',
+  'GET returns exactly the eight documented fields once a token is stored, never the token',
   () => {
     const f = fact('saveToken')
     expect(f.get.keys).toEqual([
@@ -116,6 +117,7 @@ dbTest(
       'menuButton',
       'poller',
       'publicBaseUrl',
+      'showThoughts',
     ])
     expect(JSON.stringify(f.get.body)).not.toContain(facts.tokens.TOKEN)
   },
@@ -155,6 +157,7 @@ dbTest('a new token is checked with getMe, trimmed, stored, and its bot identity
     botUsername: 'agentoo_test_bot',
     publicBaseUrl: null,
     menuButton: 'app',
+    showThoughts: true,
     poller: null,
   })
   expect(f.save.telegramCalls).toEqual(['/bot<T>/getMe'])
@@ -230,6 +233,7 @@ dbTest('null clears the token, bot id and username, and forces enabled off', () 
       botUsername: null,
       publicBaseUrl: 'https://x.example.org',
       menuButton: 'app',
+      showThoughts: true,
       poller: null,
     },
   })
@@ -332,10 +336,11 @@ for (const name of ['tooLong', 'wrongType', 'missingEnabled', 'malformedJson']) 
 const LEGACY_URL = 'https://legacy.example.org'
 
 dbTest(
-  'a stored row from before menuButton reads as app, with the token and everything else kept',
+  'a stored row from before menuButton (and showThoughts) reads as app / true, with the token and everything else kept',
   () => {
     const f = fact('menuButton')
     expect(f.rawLegacyHasMenuButton).toBe(false)
+    expect(f.rawLegacyHasShowThoughts).toBe(false)
     expect(f.legacyGet).toEqual({
       status: 200,
       body: {
@@ -345,6 +350,7 @@ dbTest(
         botUsername: 'agentoo_test_bot',
         publicBaseUrl: LEGACY_URL,
         menuButton: 'app',
+        showThoughts: true,
         poller: expect.anything(),
       },
     })
@@ -355,6 +361,7 @@ dbTest(
       botUsername: 'agentoo_test_bot',
       publicBaseUrl: LEGACY_URL,
       menuButton: 'app',
+      showThoughts: true,
       enabledAt: '2026-06-01T10:00:00.000Z',
       updatedAt: '2026-06-01T10:00:00.000Z',
     })
@@ -426,6 +433,74 @@ for (const name of ['unknown', 'null']) {
     },
   )
 }
+
+// --- showThoughts ------------------------------------------------------------------------
+// See section 14 of the child: the same kind of legacy row, then the API.
+
+dbTest('an old row without showThoughts (or menuButton) reads true through GET and keeps its token', () => {
+  const f = fact('showThoughts')
+  expect(f.rawHas).toEqual({ menuButton: false, showThoughts: false })
+  expect(f.legacyGet.status).toBe(200)
+  expect(f.legacyGet.body).toMatchObject({
+    enabled: true,
+    configured: true,
+    botId: 4242,
+    menuButton: 'app',
+    showThoughts: true,
+  })
+  expect(f.legacyWarned).toBe(false)
+})
+
+dbTest('readTelegramSettings on that row: showThoughts true, the token kept', () => {
+  expect(fact('showThoughts').legacyRead).toEqual({
+    tokenKept: true,
+    showThoughts: true,
+    menuButton: 'app',
+    enabled: true,
+    botId: 4242,
+  })
+})
+
+dbTest('a PUT without showThoughts on the old row stores true and keeps the token', () => {
+  const f = fact('showThoughts')
+  expect(f.absentOnLegacy).toEqual({ status: 200, showThoughts: true })
+  expect(f.afterAbsent).toEqual({ tokenKept: true, showThoughts: true })
+})
+
+dbTest('PUT showThoughts false: stored, returned by PUT and GET, updatedAt bumped, token kept, nobody called', () => {
+  const f = fact('showThoughts')
+  expect(f.off).toEqual({ status: 200, showThoughts: false, telegramCalls: [] })
+  expect(f.afterOff).toEqual({ tokenKept: true, showThoughts: false })
+  expect(f.readOff).toBe(false)
+  expect(f.getOff).toBe(false)
+  expect(f.offBumped).toBe(true)
+})
+
+dbTest('PUT without showThoughts keeps false; PUT true turns it back on', () => {
+  const f = fact('showThoughts')
+  expect(f.keep).toEqual({ status: 200, showThoughts: false })
+  expect(f.afterKeep).toEqual({ tokenKept: true, showThoughts: false })
+  expect(f.on).toEqual({ status: 200, showThoughts: true })
+  expect(f.afterOn).toBe(true)
+})
+
+for (const name of ['string', 'yes', 'number', 'one', 'null', 'object', 'array']) {
+  dbTest(`PUT showThoughts ${name}: 400 Validation failed, nothing stored, nobody called`, () => {
+    expect(fact('showThoughts').invalid[name]).toEqual({
+      status: 400,
+      error: 'Validation failed',
+      storedUnchanged: true,
+      telegramCalls: 0,
+    })
+  })
+}
+
+dbTest('a stored showThoughts that is not a boolean is a malformed row: the default, with a warning naming it', () => {
+  const f = fact('showThoughts').storedBad
+  expect(f.status).toBe(200)
+  expect(f.body).toMatchObject({ enabled: false, configured: false, showThoughts: true })
+  expect(f.warning).toContain('showThoughts')
+})
 
 // --- token hygiene, across the whole run ---------------------------------------------
 

@@ -713,6 +713,7 @@ async function main() {
     await bot.stop()
     facts.menuButton = {
       rawLegacyHasMenuButton: 'menuButton' in rawLegacy,
+      rawLegacyHasShowThoughts: 'showThoughts' in rawLegacy,
       legacyGet: { status: legacyGet.status, body: legacyGet.body },
       legacyRead: {
         tokenKept: legacyRead.botToken === TOKEN,
@@ -721,6 +722,7 @@ async function main() {
         botUsername: legacyRead.botUsername,
         publicBaseUrl: legacyRead.publicBaseUrl,
         menuButton: legacyRead.menuButton,
+        showThoughts: legacyRead.showThoughts,
         enabledAt: legacyRead.enabledAt,
         updatedAt: legacyRead.updatedAt,
       },
@@ -745,6 +747,107 @@ async function main() {
       backBot,
       invalid,
       storedInvalid,
+    }
+  }
+
+  // --- 14. showThoughts: an old row, the API, and malformed values ------------------------
+  {
+    mode = 'ok'
+    const LEGACY_URL = 'https://legacy.example.org'
+    // A row from before either menuButton or showThoughts existed.
+    const legacyRow = {
+      enabled: true,
+      botToken: TOKEN,
+      botId: 4242,
+      botUsername: 'agentoo_test_bot',
+      publicBaseUrl: LEGACY_URL,
+      enabledAt: '2026-06-01T10:00:00.000Z',
+      updatedAt: '2026-06-01T10:00:00.000Z',
+    }
+    await db.delete(systemSettings).where(eq(systemSettings.key, 'telegram'))
+    await db.insert(systemSettings).values({ key: 'telegram', value: legacyRow })
+    const raw = (await storedRaw()) as Record<string, unknown>
+    const logsBefore = logs.length
+    const legacyGet = await request('GET', '/api/telegram/settings')
+    const legacyRead = await settingsModule.readTelegramSettings()
+    const legacyWarned = logs
+      .slice(logsBefore)
+      .some((l) => l.includes('does not match the expected shape'))
+
+    const stored = async () => (await storedRaw()) as Record<string, unknown>
+    const absentOnLegacy = await probe(() => put({ enabled: true, publicBaseUrl: LEGACY_URL }))
+    const afterAbsent = await stored()
+
+    const beforeOff = await settingsModule.readTelegramSettings()
+    const off = await probe(() =>
+      put({ enabled: true, publicBaseUrl: LEGACY_URL, showThoughts: false }),
+    )
+    const afterOff = await stored()
+    const readOff = await settingsModule.readTelegramSettings()
+    const getOff = await request('GET', '/api/telegram/settings')
+
+    const keep = await probe(() => put({ enabled: false, publicBaseUrl: null }))
+    const afterKeep = await stored()
+
+    const on = await probe(() =>
+      put({ enabled: true, publicBaseUrl: LEGACY_URL, showThoughts: true }),
+    )
+    const afterOn = await stored()
+
+    const invalid: Record<string, unknown> = {}
+    for (const [name, value] of Object.entries({
+      string: 'false',
+      yes: 'yes',
+      number: 0,
+      one: 1,
+      null: null,
+      object: {},
+      array: [true],
+    })) {
+      const r = await probe(() =>
+        put({ enabled: true, publicBaseUrl: LEGACY_URL, showThoughts: value }),
+      )
+      invalid[name] = {
+        status: r.status,
+        error: r.body?.error,
+        storedUnchanged: r.storedUnchanged,
+        telegramCalls: r.telegramCalls.length,
+      }
+    }
+
+    await db.execute(sql`
+      update system_settings
+         set value = jsonb_set(value, '{showThoughts}', '"yes"'::jsonb)
+       where key = 'telegram'`)
+    const badBefore = logs.length
+    const storedBad = await request('GET', '/api/telegram/settings')
+    const storedBadWarning =
+      logs.slice(badBefore).find((l) => l.includes('does not match the expected shape')) ?? null
+
+    facts.showThoughts = {
+      rawHas: { menuButton: 'menuButton' in raw, showThoughts: 'showThoughts' in raw },
+      legacyGet: { status: legacyGet.status, body: legacyGet.body },
+      legacyRead: {
+        tokenKept: legacyRead.botToken === TOKEN,
+        showThoughts: legacyRead.showThoughts,
+        menuButton: legacyRead.menuButton,
+        enabled: legacyRead.enabled,
+        botId: legacyRead.botId,
+      },
+      legacyWarned,
+      absentOnLegacy: { status: absentOnLegacy.status, showThoughts: absentOnLegacy.body?.showThoughts },
+      afterAbsent: { tokenKept: afterAbsent.botToken === TOKEN, showThoughts: afterAbsent.showThoughts },
+      off: { status: off.status, showThoughts: off.body?.showThoughts, telegramCalls: off.telegramCalls },
+      afterOff: { tokenKept: afterOff.botToken === TOKEN, showThoughts: afterOff.showThoughts },
+      readOff: readOff.showThoughts,
+      getOff: getOff.body?.showThoughts,
+      offBumped: Date.parse(readOff.updatedAt) > Date.parse(beforeOff.updatedAt),
+      keep: { status: keep.status, showThoughts: keep.body?.showThoughts },
+      afterKeep: { tokenKept: afterKeep.botToken === TOKEN, showThoughts: afterKeep.showThoughts },
+      on: { status: on.status, showThoughts: on.body?.showThoughts },
+      afterOn: afterOn.showThoughts,
+      invalid,
+      storedBad: { status: storedBad.status, body: storedBad.body, warning: storedBadWarning },
     }
   }
 

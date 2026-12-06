@@ -40,6 +40,11 @@ const menuButtonDescription =
   '`app` opens agentoo as a Mini App (needs `publicBaseUrl`; without one Telegram’s default ' +
   'button is used). `commands` shows the bot’s command menu, and `/app` then opens agentoo.'
 
+const showThoughtsDescription =
+  'Whether a running turn’s status message in Telegram shows what the agent was last thinking ' +
+  '(the 💭 line, taken from its readable reasoning or its remarks between steps). Off leaves ' +
+  'that line out and changes nothing else.'
+
 export const telegramSettingsResponseSchema = z.object({
   enabled: z.boolean(),
   configured: z
@@ -54,6 +59,7 @@ export const telegramSettingsResponseSchema = z.object({
   menuButton: telegramMenuButtonSchema.openapi({
     description: `What the bot chat’s menu button shows. ${menuButtonDescription}`,
   }),
+  showThoughts: z.boolean().openapi({ description: showThoughtsDescription }),
   poller: telegramPollerStatusSchema.nullable().openapi({
     description: 'Null until the bot process has reported once',
   }),
@@ -79,6 +85,12 @@ export const updateTelegramSettingsSchema = z.object({
   menuButton: telegramMenuButtonSchema.optional().openapi({
     description: `Absent keeps the stored choice. ${menuButtonDescription}`,
   }),
+  showThoughts: z
+    .boolean()
+    .optional()
+    .openapi({
+      description: `Absent keeps the stored choice. ${showThoughtsDescription}`,
+    }),
 })
 export type UpdateTelegramSettingsInput = z.infer<typeof updateTelegramSettingsSchema>
 

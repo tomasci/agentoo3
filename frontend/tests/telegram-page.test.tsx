@@ -55,6 +55,8 @@ type PutBody = {
   botToken?: string | null
   /** Optional, like the real route: absent keeps the stored choice. */
   menuButton?: MenuButton
+  /** Optional too: absent keeps the stored choice. */
+  showThoughts?: boolean
 }
 
 const GOOD_TOKEN = '7012345678:AAH-test-token-value-xyz'
@@ -65,6 +67,7 @@ let server: {
   botUsername: string | null
   publicBaseUrl: string | null
   menuButton: MenuButton
+  showThoughts: boolean
   /** Computed at GET time, so "heartbeat N seconds ago" is relative to the read. */
   poller: () => Poller | null
 }
@@ -126,6 +129,7 @@ const settingsBody = () => ({
   botUsername: server.botUsername,
   publicBaseUrl: server.publicBaseUrl,
   menuButton: server.menuButton,
+  showThoughts: server.showThoughts,
   poller: server.poller(),
 })
 
@@ -167,6 +171,7 @@ await mockModule(`${CLIENTS}/putApiTelegramSettings`, () => ({
     server.enabled = token === null ? false : body.enabled
     server.publicBaseUrl = body.publicBaseUrl
     if (body.menuButton !== undefined) server.menuButton = body.menuButton
+    if (body.showThoughts !== undefined) server.showThoughts = body.showThoughts
     const override = putAnswerOverride
     putAnswerOverride = null
     return { data: { ...settingsBody(), ...override } }
@@ -340,6 +345,8 @@ beforeEach(() => {
     botUsername: null,
     publicBaseUrl: null,
     menuButton: 'app',
+    // The backend's default.
+    showThoughts: true,
     poller: () => null,
   }
   users = []
@@ -388,6 +395,7 @@ function connectedBot(over: Partial<typeof server> = {}) {
     botUsername: 'agentoo_bot',
     publicBaseUrl: 'https://agentoo.example.org',
     menuButton: 'app',
+    showThoughts: true,
     poller: () => ({ state: 'running', detail: null, heartbeatAt: ago(1_000), botId: 7012345678 }),
     ...over,
   }
@@ -683,6 +691,7 @@ test('the enable switch PUTs enabled with the stored app address and no botToken
   await click(statusCard().querySelector('[role="switch"]'), 'switch')
   expect(putCalls).toEqual([{ enabled: true, publicBaseUrl: 'https://agentoo.example.org' }])
   expect('botToken' in (putCalls[0] ?? {})).toBe(false)
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
   expect(badgeText()).toBe('Connected')
 })
 
@@ -707,6 +716,180 @@ test('with no token the switch cannot be turned on, and says why', async () => {
   expect(putCalls).toEqual([])
 })
 
+// --- 3b. "Show agent thoughts" ----------------------------------------------------------
+
+const THOUGHTS = 'Show agent thoughts'
+const THOUGHTS_HINT =
+  'While an agent works, its status message in Telegram also shows its latest thought.'
+
+/** The status card's switches, in document order. */
+const statusSwitches = () => [...statusCard().querySelectorAll<HTMLElement>('[role="switch"]')]
+const enableSwitch = () => {
+  const found = statusSwitches().find((s) => s.getAttribute('aria-label') === 'Enabled')
+  if (!found) throw new Error('no enable switch')
+  return found
+}
+const thoughtsSwitch = () => {
+  const found = statusSwitches().find((s) => s.getAttribute('aria-label') === THOUGHTS)
+  if (!found) throw new Error(`no switch named "${THOUGHTS}"`)
+  return found
+}
+const thoughtsOn = () => thoughtsSwitch().getAttribute('aria-checked')
+const statusAlerts = () =>
+  [...statusCard().querySelectorAll('[data-slot="alert"]')].map((el) => text(el))
+const isDisabled = (el: HTMLElement) =>
+  el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled')
+
+for (const stored of [true, false]) {
+  test(`the thoughts switch shows the stored value (${stored})`, async () => {
+    connectedBot({ showThoughts: stored })
+    await mount()
+    expect(thoughtsOn()).toBe(String(stored))
+    expect(putCalls).toEqual([])
+    expect(problems).toEqual([])
+  })
+}
+
+test('the thoughts switch is labelled, described by its hint, and sits after the enable switch and status behind a separator', async () => {
+  connectedBot()
+  await mount()
+  const sw = thoughtsSwitch()
+  // The visible label points at the same control (its hidden input or the root).
+  const label = [...statusCard().querySelectorAll('label')].find((l) => text(l) === THOUGHTS)
+  expect(label ? 'label' : 'none').toBe('label')
+  const forId = label?.getAttribute('for') ?? ''
+  const target = document.getElementById(forId)
+  expect(target === sw || (target !== null && sw.parentElement?.contains(target))).toBe(true)
+  expect(idrefText(sw, 'aria-describedby')).toBe(THOUGHTS_HINT)
+  // Order: enable switch, status, separator, thoughts switch.
+  const order = (a: Element, b: Element) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 'before' : 'after'
+  const status = statusCard().querySelector('[role="status"]') as Element
+  const separator = statusCard().querySelector('[data-slot="separator"]')
+  expect(separator ? 'separator' : 'none').toBe('separator')
+  expect(order(enableSwitch(), status)).toBe('before')
+  expect(order(status, separator as Element)).toBe('before')
+  expect(order(separator as Element, sw)).toBe('before')
+})
+
+test('flipping it sends ONE PUT with the stored enabled and address, not the draft typed into the address field', async () => {
+  connectedBot({ enabled: true, showThoughts: true })
+  await mount()
+  await type(labelled(appLinkCard(), 'App address'), 'https://draft.example.net')
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toEqual([
+    { enabled: true, publicBaseUrl: 'https://agentoo.example.org', showThoughts: false },
+  ])
+  expect(Object.keys(putCalls[0] ?? {}).sort()).toEqual(['enabled', 'publicBaseUrl', 'showThoughts'])
+  expect(server.showThoughts).toBe(false)
+  expect(server.publicBaseUrl).toBe('https://agentoo.example.org')
+  expect(thoughtsOn()).toBe('false')
+  // The draft is untouched and still unsaved.
+  expect(labelled(appLinkCard(), 'App address').value).toBe('https://draft.example.net')
+  expect(text(appLinkCard())).toContain('You have unsaved changes.')
+  expect(toastTitles()).not.toContain('App address saved')
+  expect(statusAlerts()).toEqual([])
+  expect(problems).toEqual([])
+})
+
+test('with nothing stored, the flip sends enabled: false and publicBaseUrl: null, not the prefilled origin', async () => {
+  server.showThoughts = false
+  await mount()
+  expect(labelled(appLinkCard(), 'App address').value).toBe(window.location.origin)
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toEqual([{ enabled: false, publicBaseUrl: null, showThoughts: true }])
+  expect(thoughtsOn()).toBe('true')
+})
+
+test('it stays usable while the bot is off: the enable switch is disabled without a token, this one is not', async () => {
+  await mount()
+  expect(isDisabled(enableSwitch())).toBe(true)
+  expect(isDisabled(thoughtsSwitch())).toBe(false)
+})
+
+test('after a successful flip the switch shows what the server answered', async () => {
+  connectedBot({ showThoughts: true })
+  await mount()
+  putAnswerOverride = { showThoughts: true }
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toHaveLength(1)
+  expect(putCalls[0]?.showThoughts).toBe(false)
+  expect(thoughtsOn()).toBe('true')
+  expect(statusAlerts()).toEqual([])
+})
+
+test('a successful flip is written to the cache without a refetch', async () => {
+  connectedBot({ showThoughts: false })
+  await mount()
+  expect(getCalls).toBe(1)
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(getCalls).toBe(1)
+  const cached = client.getQueryData<{ showThoughts?: boolean }>([
+    { url: '/api/telegram/settings' },
+  ])
+  expect(cached?.showThoughts).toBe(true)
+  expect(thoughtsOn()).toBe('true')
+})
+
+test('a failed flip reverts to the stored value and shows the error in an alert; the next flip clears it', async () => {
+  connectedBot({ showThoughts: true })
+  await mount()
+  putFailure = { status: 500, code: 'Something odd happened' }
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toHaveLength(1)
+  expect(server.showThoughts).toBe(true)
+  expect(thoughtsOn()).toBe('true')
+  expect(statusAlerts()).toEqual(['Something odd happened'])
+  // Trying again: the alert goes as the new save starts, and this one lands.
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toHaveLength(2)
+  expect(thoughtsOn()).toBe('false')
+  expect(statusAlerts()).toEqual([])
+})
+
+test('a failed flip with a known code shows its translated message', async () => {
+  connectedBot({ showThoughts: false })
+  await mount()
+  putFailure = { status: 400, code: 'invalid_public_url' }
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(thoughtsOn()).toBe('false')
+  expect(statusAlerts()).toEqual([
+    'The app address must be a full https:// address, for example https://agentoo.example.org.',
+  ])
+})
+
+test('while saving, the switch has already moved and stays enabled, and a second flip is ignored', async () => {
+  connectedBot({ showThoughts: true })
+  await mount()
+  const release = holdPuts()
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toHaveLength(1)
+  expect(thoughtsOn()).toBe('false')
+  expect(isDisabled(thoughtsSwitch())).toBe(false)
+  // Flipping back while the first save is in flight sends nothing more.
+  await click(thoughtsSwitch(), 'thoughts switch')
+  expect(putCalls).toHaveLength(1)
+  expect(thoughtsOn()).toBe('false')
+  await act(async () => {
+    release()
+  })
+  await settle()
+  expect(putCalls).toEqual([
+    { enabled: true, publicBaseUrl: 'https://agentoo.example.org', showThoughts: false },
+  ])
+  expect(thoughtsOn()).toBe('false')
+  expect(server.showThoughts).toBe(false)
+})
+
+test('a stored "off" survives an enable-switch save, which sends no showThoughts key', async () => {
+  connectedBot({ enabled: false, showThoughts: false })
+  await mount()
+  await click(enableSwitch(), 'enable switch')
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
+  expect(server.showThoughts).toBe(false)
+  expect(thoughtsOn()).toBe('false')
+})
+
 // --- 4. token -------------------------------------------------------------------------
 
 test('the token input is a password field', async () => {
@@ -724,6 +907,7 @@ test('saving sends the token in the PUT, keeps enabled and the app address, and 
     { enabled: false, publicBaseUrl: 'https://agentoo.example.org', botToken: GOOD_TOKEN },
   ])
   expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
   expect(toastTitles()).toContain('Bot token saved')
   // Configured now: the input is gone, and the replace form opens empty.
   expect(tokenInput()).toBeNull()
@@ -842,6 +1026,7 @@ test('"Remove token", confirmed, PUTs botToken: null and the page shows no bot',
   expect('botToken' in (putCalls[0] ?? {})).toBe(true)
   expect(putCalls[0]?.publicBaseUrl).toBe('https://agentoo.example.org')
   expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
   expect(toastTitles()).toContain('Bot token removed')
   expect(alertDialog()).toBeNull()
   expect(badgeText()).toBe('Off')
@@ -890,6 +1075,7 @@ test('saving an https address PUTs it, keeps enabled, and the field shows it as 
   expect(putCalls).toEqual([{ enabled: false, publicBaseUrl: 'https://box.tailnet.ts.net' }])
   expect('botToken' in (putCalls[0] ?? {})).toBe(false)
   expect('menuButton' in (putCalls[0] ?? {})).toBe(false)
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
   expect(toastTitles()).toContain('App address saved')
   expect(labelled(appLinkCard(), 'App address').value).toBe('https://box.tailnet.ts.net')
   expect(text(appLinkCard())).toContain('Saved. The bot opens this address.')
@@ -963,6 +1149,7 @@ test('choosing Command menu sends one PUT with the STORED enabled and address, n
     { enabled: true, publicBaseUrl: 'https://agentoo.example.org', menuButton: 'commands' },
   ])
   expect('botToken' in (putCalls[0] ?? {})).toBe(false)
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
   expect(server.publicBaseUrl).toBe('https://agentoo.example.org')
   // The draft is still the reader's, still unsaved, and no "saved" toast claims otherwise.
   expect(labelled(appLinkCard(), 'App address').value).toBe('https://draft.example.net')
@@ -979,6 +1166,7 @@ test('with no address stored, choosing App sends publicBaseUrl: null, not the or
   await click(menuRadio('App'), 'App radio')
   expect(putCalls).toEqual([{ enabled: false, publicBaseUrl: null, menuButton: 'app' }])
   expect('botToken' in (putCalls[0] ?? {})).toBe(false)
+  expect('showThoughts' in (putCalls[0] ?? {})).toBe(false)
   expect(checkedMenuOption()).toBe('App')
   expect(server.publicBaseUrl).toBeNull()
 })

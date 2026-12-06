@@ -19,6 +19,9 @@ export interface BotContext {
   botUsername: string | null
   /** The web UI's address as the phone reaches it, without a trailing slash. */
   publicBaseUrl: string | null
+  /** Whether a status message shows what the agent was last thinking (the
+   * 💭 line). Read from the settings, so a change comes with a reconfigure. */
+  showThoughts: boolean
   /** In [0, 1). Where an id or a token is made, so a test can fix it. */
   random: () => number
 }
