@@ -38,13 +38,13 @@ import type {
   CreateSessionInput,
   MessageFileDto,
   OverviewSessionDto,
+  RequestedMode,
   SessionDto,
   SessionExport,
   SessionMessageDto,
   SessionMessagePageDto,
   SessionsOverviewDto,
   SessionsOverviewWindow,
-  TurnMode,
   UpdateSessionInput,
 } from './schema'
 
@@ -881,13 +881,15 @@ export async function deleteSession(id: string): Promise<void> {
  * finishes. That is why this never rejects a message for being too early.
  *
  * `mode` belongs to this one message: a Q&A message runs read-only and a Code
- * one right after it runs normally, in the same session. Other callers (idea
+ * one right after it runs normally, in the same session. 'auto' is stored as
+ * sent and resolved to one of the two when the message's turn starts
+ * (auto-mode.ts), not here: see that file for why. Other callers (idea
  * handoff, automations) omit it and stay Code.
  */
 export async function sendMessage(
   sessionId: string,
   text: string,
-  mode: TurnMode = 'code',
+  mode: RequestedMode = 'code',
 ): Promise<SessionMessageDto> {
   const [session] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1)
   if (!session) throw notFound('Session')
@@ -919,7 +921,7 @@ export async function sendMessage(
       // row written before modes existed looks like, and what turnModeOf
       // reads as Code. The UI renders `text` alone, so Q&A's instruction is
       // added to the prompt by the worker and never appears in the transcript.
-      payload: sanitizeForDb(mode === 'qa' ? { text, mode } : { text }),
+      payload: sanitizeForDb(mode === 'code' ? { text } : { text, mode }),
     })
     .returning()
   if (!row) throw new Error('Insert returned no row')

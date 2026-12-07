@@ -46,7 +46,7 @@ export function AllowedUsersCard({ botUsername }: { botUsername: string | null }
         {users && users.length > 0 && (
           <>
             {/* The mode select on each row has no room for an explanation of
-                what Code and Q&A mean, so it is said once, above them. */}
+                what Auto, Code and Talk mean, so it is said once, above them. */}
             <p className="text-sm text-muted-foreground">{t('telegram.users.modeHint')}</p>
             <ul className="flex flex-col gap-2">
               {users.map((user) => (

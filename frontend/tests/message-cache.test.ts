@@ -108,6 +108,25 @@ test('a no-op arrival (already-seen seq, unchanged) keeps the whole InfiniteData
   expect(qc.getQueryData<MessagesData>(key)).toBe(before)
 })
 
+test('an Auto prompt decided at the same seq replaces the cached row in place, in the last page', () => {
+  const qc = client()
+  const key = sessionMessagesKey('s1')
+  const sent = msg(5, { type: 'prompt', payload: { text: 'hi', mode: 'auto' } })
+  const firstPage = page([msg(0), msg(1)], true)
+  qc.setQueryData(key, { pages: [firstPage, page([msg(4), sent])], pageParams: [undefined, 0] })
+
+  const decided = {
+    ...sent,
+    payload: { text: 'hi', mode: 'qa', modeDecision: { verdict: 'read_only', reason: 'a greeting' } },
+  }
+  appendStreamedMessage(qc, 's1', [decided])
+
+  const data = qc.getQueryData<MessagesData>(key)
+  expect(data?.pages[0]).toBe(firstPage)
+  expect(data?.pages[1]?.messages.map((m) => m.seq)).toEqual([4, 5])
+  expect(data?.pages[1]?.messages[1]).toEqual(decided)
+})
+
 test('an absent cache is seeded with one page rather than the arrival being dropped', () => {
   const qc = client()
   appendStreamedMessage(qc, 's1', [msg(0), msg(1)])

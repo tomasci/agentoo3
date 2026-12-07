@@ -38,6 +38,7 @@ import {
   topicRow,
   turnEvent,
   userRow,
+  WRITE_FNS,
 } from './telegram-bot-harness'
 
 const A_THREAD = 42
@@ -369,6 +370,93 @@ describe('repost', () => {
     await s.outbound.repost(s.a.id, T0)
     await s.settle()
     expect(s.tg.sends()).toEqual([])
+  })
+})
+
+// --- a prompt published again under its own seq ------------------------------------------------
+// The worker does it twice in a turn's first moments: the attachments refresh
+// and Auto's decision each re-publish the prompt row, same seq, with its payload
+// changed ({ text, mode: 'auto' } becoming { text, mode, modeDecision }). The
+// bot must treat it as the turn it already follows: what is relayed comes from
+// the cursor and the database, never from how many times an event arrived.
+
+describe('a prompt published again under its own seq', () => {
+  const PROMPT_SEQ = 5
+  const promptEvent = (payload: unknown, pending = false) => ({
+    kind: 'message' as const,
+    sessionId: SESSION_ID,
+    seq: PROMPT_SEQ,
+    message: messageDto(SESSION_ID, PROMPT_SEQ, 'prompt', payload, { pending }),
+  })
+  const sentAsAuto = { text: 'fix the login bug', mode: 'auto' }
+  const decided = {
+    text: 'fix the login bug',
+    mode: 'code',
+    modeDecision: { mode: 'code', verdict: 'code', reason: 'asks for a change' },
+  }
+  const writes = (s: S) => s.world.calls.filter((c) => WRITE_FNS.has(c.fn)).map((c) => c.fn)
+
+  test('mid-turn it sends, edits, deletes and writes nothing, however often it comes', async () => {
+    const s = setup()
+    await s.event(promptEvent(sentAsAuto, true)) // at send time, still pending
+    await s.event(statusEvent(SESSION_ID, 'queued'))
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(promptEvent(sentAsAuto)) // claimed, with an attachment announced
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
+
+    const telegramBefore = s.tg.calls.length
+    const writesBefore = writes(s)
+    await s.event(promptEvent(decided))
+    await s.event(promptEvent(decided))
+    await s.event(promptEvent({ ...decided, mode: 'qa' }))
+    expect(s.tg.calls.length).toBe(telegramBefore)
+    expect(writes(s)).toEqual(writesBefore)
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(4)
+    expect(s.world.callsOf('bindings.advanceCursor')).toEqual([])
+    expect(warnings(s)).toEqual([])
+  })
+
+  test('the turn then ends with one status, one summary and one answer, and the cursor on the prompt', async () => {
+    const s = setup({ twoChats: true })
+    s.world.turns.set(SESSION_ID, [ended(PROMPT_SEQ, { finalText: 'Fixed.' })])
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(promptEvent(sentAsAuto))
+    await s.event(promptEvent(decided))
+    await s.event(toolUseEvent(SESSION_ID, 10, 'Read', { file_path: 'login.ts' }))
+    await s.event(promptEvent(decided))
+    await s.event(turnEvent(SESSION_ID, PROMPT_SEQ, 'completed'))
+
+    // One status, one summary and one answer per chat.
+    expect(statusSends(s.tg.calls)).toHaveLength(2)
+    expect(answers(s.tg.calls).map((c) => [c.params.chat_id, c.params.text])).toEqual([
+      [ALICE.id, 'Fixed.'],
+      [BORIS.id, 'Fixed.'],
+    ])
+    const summaries = s.tg
+      .of('editMessageText')
+      .filter((c) => (c.params.reply_markup as { inline_keyboard: unknown[] }).inline_keyboard.length === 0)
+    expect(summaries).toHaveLength(2)
+    expect(s.tg.of('deleteMessage')).toEqual([])
+    expect(s.world.callsOf('bindings.advanceCursor').map((c) => c.args)).toEqual([
+      [s.a.id, PROMPT_SEQ],
+      [s.b.id, PROMPT_SEQ],
+    ])
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(PROMPT_SEQ)
+    expect(s.world.topics.get(s.b.id)?.lastRelayedSeq).toBe(PROMPT_SEQ)
+  })
+
+  test('it relays no answer by itself and opens no second status', async () => {
+    const s = setup()
+    // The 'running' event was lost (Redis is best-effort): the republished
+    // prompt is the first sign of the turn, and the one status is opened for it
+    // by the same path a claim would take. The copies after it open nothing.
+    await s.event(promptEvent(sentAsAuto))
+    await s.event(promptEvent(decided))
+    await s.event(promptEvent(decided))
+    expect(statusSends(s.tg.calls)).toHaveLength(1)
+    expect(answers(s.tg.calls)).toEqual([])
+    expect(s.world.callsOf('bindings.advanceCursor')).toEqual([])
+    expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(4)
   })
 })
 

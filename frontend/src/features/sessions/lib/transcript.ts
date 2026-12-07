@@ -3,6 +3,7 @@ import {
   sessionCompactionMethodEnum,
 } from '@/shared/api/generated/types/SessionCompaction'
 import type { SessionMessage, TurnMode } from '../hooks/use-sessions'
+import { type ModeDecision, promptModeOf } from './prompt-mode'
 
 /**
  * The transcript, as a tree.
@@ -34,9 +35,19 @@ export type TranscriptNode =
       id: string
       seq: number
       text: string
-      /** `'qa'` only when the stored payload says so; every other prompt —
-       * including every one written before the field existed — is `'code'`. */
+      /** `'qa'` (shown as Talk) or `'auto'` only when the stored payload says
+       * so; every other prompt — including every one written before the field
+       * existed — is `'code'`. `'auto'` is a prompt sent as Auto that has not
+       * been decided yet; once it is, this holds the mode it ran in and
+       * `modeDecision` holds why. */
       mode: TurnMode
+      /** What Auto decided for this prompt, and why. `null` for a prompt whose
+       * mode was picked by hand, and for one still waiting to be decided. */
+      modeDecision: ModeDecision | null
+      /** The agent continuing itself (`auto: true` on the payload) rather than
+       * something the operator wrote. Unrelated to Auto mode despite the
+       * name of the key. */
+      continuation: boolean
       files: MessageFile[]
       createdAt: string
     }
@@ -322,16 +333,19 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
     const parent = message.parentToolUseId
 
     if (message.type === 'prompt') {
+      const { mode, decision } = promptModeOf(payload)
       roots.push({
         kind: 'prompt',
         id: message.id,
         seq: message.seq,
         text: str(payload, 'text') ?? '',
-        // `payload` is `unknown` on the wire, so this reads `mode` the way
-        // `text` is read above rather than trusting its shape: anything but
-        // the literal `'qa'` is a Code row, which renders exactly as it did
-        // before the field existed.
-        mode: payload.mode === 'qa' ? 'qa' : 'code',
+        // `payload` is `unknown` on the wire, so the mode is read the way
+        // `text` is read above rather than trusting its shape (prompt-mode.ts):
+        // anything unrecognised is a Code row, which renders exactly as it
+        // did before the field existed.
+        mode,
+        modeDecision: decision,
+        continuation: payload.auto === true,
         // `?? []`: the REST page this hook's own history load reads always
         // carries this (see the schema), but a prompt appended live over the
         // stream is published from the raw `messages` row the moment it is
@@ -569,6 +583,26 @@ function markAnswers(roots: TranscriptNode[]): void {
       if (node.message.type === 'assistant' && textOf(node.message)) candidate = i
     }
   }
+}
+
+/**
+ * The prompt that offers "Run as Code": the operator's latest message, but
+ * only if Auto decided it as Talk. Latest overall rather than the latest of
+ * the Auto-as-Talk ones, so the offer goes away by itself once the message
+ * has been sent again (as Code) or the conversation has moved on — otherwise
+ * an old row would keep offering to redo something already redone.
+ *
+ * The agent continuing itself (`continuation`) is not the operator moving on,
+ * so those prompts are skipped over. Top level only: a prompt is never nested
+ * under a task group.
+ */
+export function runAsCodeCandidate(nodes: TranscriptNode[]): string | null {
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i]
+    if (node?.kind !== 'prompt' || node.continuation) continue
+    return node.mode === 'qa' && node.modeDecision !== null ? node.id : null
+  }
+  return null
 }
 
 /** Text blocks of an assistant/user message, joined. */

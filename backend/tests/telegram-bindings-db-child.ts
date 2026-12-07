@@ -1,8 +1,9 @@
 // features/telegram/bindings.ts against the throwaway Postgres its parent
 // (telegram-bindings-db.test.ts) started: migration 0017's tables, indexes and
 // foreign keys, bindTopic's starting cursor and conflicts, tombstones,
-// the allowlist cascade, advanceCursor, endedTurnsSince's turn windows, and
-// migration 0018's status message columns with their three functions.
+// the allowlist cascade, advanceCursor, endedTurnsSince's turn windows,
+// migration 0018's status message columns with their three functions, and
+// migration 0020's Auto default (the new defaults, and no existing row changed).
 // Prints what happened as JSON; every assertion lives in the parent. Same
 // child/parent split as notifications-db-child.ts, for the same reason:
 // `@/env` parses DATABASE_URL once, at first import.
@@ -12,7 +13,10 @@
 // interleavings below have to be exact rather than whatever a real turn's
 // timing happened to produce.
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { mock } from 'bun:test'
+import postgres from 'postgres'
 import { assertDisposableTestDb } from './disposable-db-guard'
 
 // Before anything below can reach DATABASE_URL: refuse to run unless it is a
@@ -561,6 +565,147 @@ async function main() {
       openTurn: { none, onlyClosed, pendingOnly, claimedAndPending, otherSession },
       firstAfter,
       nullSeq: { id: nullSeq?.statusMessageId, seq: nullSeq?.statusPromptSeq },
+    }
+  }
+
+  // --- 9. Auto as the default mode, through the bindings functions ---------------
+  {
+    const columnDefaults = (await db.execute(sql`
+      select table_name, column_name, column_default from information_schema.columns
+       where (table_name = 'telegram_users' and column_name = 'default_mode')
+          or (table_name = 'telegram_topics' and column_name = 'mode')
+       order by table_name`)) as unknown as {
+      table_name: string
+      column_name: string
+      column_default: string | null
+    }[]
+
+    // A user added with nothing but an id: the mode is whatever the column says.
+    const AUTO_USER = 7_000_000_010
+    const added = await bindings.addUser({ telegramUserId: AUTO_USER })
+    const viaGet = await bindings.getUser(AUTO_USER)
+
+    // Every legal value is stored and read back, for the user and for a topic.
+    const userModes: string[] = []
+    for (const mode of ['code', 'qa', 'auto'] as const) {
+      const updated = await bindings.updateUser(AUTO_USER, { defaultMode: mode })
+      userModes.push(`${mode}->${updated?.defaultMode}`)
+    }
+    const s1 = await newSession(projectId)
+    const boundAuto = await bindings.bindTopic(AUTO_USER, 900, s1, 'auto')
+    const topicModes: string[] = [`bind:${boundAuto.mode}`]
+    for (const mode of ['qa', 'code', 'auto'] as const) {
+      await bindings.setTopicMode(boundAuto.id, mode)
+      topicModes.push(`${mode}->${(await topicRow(boundAuto.id))?.mode}`)
+    }
+
+    // A topic inserted without a mode takes the column default.
+    const s2 = await newSession(projectId)
+    const [raw] = await db
+      .insert(telegramTopics)
+      .values({ chatId: AUTO_USER, messageThreadId: 901, sessionId: s2, lastRelayedSeq: -1 })
+      .returning()
+
+    facts.autoMode = {
+      columnDefaults: columnDefaults.map((c) => ({
+        table: c.table_name,
+        column: c.column_name,
+        default: c.column_default,
+      })),
+      addedMode: added.defaultMode,
+      viaGetMode: viaGet?.defaultMode,
+      userModes,
+      topicModes,
+      rawInsertMode: raw?.mode,
+    }
+  }
+
+  // --- 10. migration 0020 over a database that already has rows -------------------
+  // Built the way an upgrade is: a fresh database, every migration before 0020,
+  // rows written under the old defaults, then 0020's own file. Only the two
+  // defaults may move; what anyone has (chosen or merely defaulted) stays.
+  {
+    const migrations = join(import.meta.dir, '../src/db/migrations')
+    const journal = JSON.parse(readFileSync(join(migrations, 'meta/_journal.json'), 'utf8')) as {
+      entries: { tag: string }[]
+    }
+    const at = journal.entries.findIndex((entry) => entry.tag.startsWith('0020_'))
+    if (at === -1) throw new Error('no migration 0020 in the journal')
+    const before = journal.entries.slice(0, at).map((entry) => entry.tag)
+    const the0020 = journal.entries[at]?.tag as string
+
+    const databaseUrl = new URL(process.env.DATABASE_URL as string)
+    databaseUrl.pathname = '/postgres'
+    const admin = postgres(databaseUrl.toString(), { max: 1, onnotice: () => {} })
+    const STAGE = 'telegram_stage_before_0020'
+    await admin.unsafe(`drop database if exists ${STAGE}`)
+    await admin.unsafe(`create database ${STAGE}`)
+    databaseUrl.pathname = `/${STAGE}`
+    const stage = postgres(databaseUrl.toString(), { max: 1, onnotice: () => {} })
+    try {
+      // The files as written, run whole: the simple protocol takes a script, and
+      // the statement-breakpoint markers are comments to it.
+      for (const tag of before) await stage.unsafe(readFileSync(join(migrations, `${tag}.sql`), 'utf8'))
+
+      const defaults = async () => {
+        const rows = await stage<{ t: string; d: string }[]>`
+          select table_name as t, column_default as d from information_schema.columns
+           where (table_name = 'telegram_users' and column_name = 'default_mode')
+              or (table_name = 'telegram_topics' and column_name = 'mode')
+           order by table_name`
+        return Object.fromEntries(rows.map((r) => [r.t, r.d]))
+      }
+      const users = async () =>
+        (await stage<{ id: string; mode: string }[]>`
+          select telegram_user_id::text as id, default_mode as mode
+            from telegram_users order by telegram_user_id`).map((r) => `${r.id}=${r.mode}`)
+      // Tombstone-shaped topics (no session): enough for the mode, and no fixtures to build.
+      const topics = async () =>
+        (await stage<{ chat: string; thread: string; mode: string }[]>`
+          select chat_id::text as chat, message_thread_id::text as thread, mode
+            from telegram_topics order by chat_id, message_thread_id`).map(
+          (r) => `${r.chat}/${r.thread}=${r.mode}`,
+        )
+
+      const defaultsBefore = await defaults()
+      // 10 never chose (so has the old default), 11 chose Q&A, 12 chose Code.
+      await stage`insert into telegram_users (telegram_user_id) values (10)`
+      await stage`insert into telegram_users (telegram_user_id, default_mode) values (11, 'qa'), (12, 'code')`
+      await stage`insert into telegram_topics (chat_id, message_thread_id, last_relayed_seq) values (10, 1, -1)`
+      await stage`insert into telegram_topics (chat_id, message_thread_id, last_relayed_seq, mode) values (10, 2, -1, 'qa'), (11, 1, -1, 'code')`
+      const usersBefore = await users()
+      const topicsBefore = await topics()
+
+      const sqlOf0020 = readFileSync(join(migrations, `${the0020}.sql`), 'utf8')
+      await stage.unsafe(sqlOf0020)
+
+      const defaultsAfter = await defaults()
+      const usersAfter = await users()
+      const topicsAfter = await topics()
+
+      // Rows made now.
+      await stage`insert into telegram_users (telegram_user_id) values (13)`
+      await stage`insert into telegram_topics (chat_id, message_thread_id, last_relayed_seq) values (13, 1, -1)`
+      const usersNew = (await users()).filter((row) => row.startsWith('13='))
+      const topicsNew = (await topics()).filter((row) => row.startsWith('13/'))
+
+      facts.migration0020 = {
+        appliedAfter: before.length,
+        sqlStatements: sqlOf0020.split('--> statement-breakpoint').length,
+        sqlWritesRows: /\b(update|delete|insert|truncate)\b/i.test(sqlOf0020),
+        defaultsBefore,
+        defaultsAfter,
+        usersBefore,
+        usersAfter,
+        topicsBefore,
+        topicsAfter,
+        usersNew,
+        topicsNew,
+      }
+    } finally {
+      await stage.end({ timeout: 5 })
+      await admin.unsafe(`drop database if exists ${STAGE}`)
+      await admin.end({ timeout: 5 })
     }
   }
 

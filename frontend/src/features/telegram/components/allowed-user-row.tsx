@@ -53,7 +53,9 @@ export function AllowedUserRow({ user }: { user: TelegramUser }) {
     ? (update.variables?.body?.defaultMode ?? user.defaultMode)
     : user.defaultMode
 
-  const modeOptions = [
+  // The stored value stays `qa` for Talk; only the label changed.
+  const modeOptions: { value: TelegramUser['defaultMode']; label: string }[] = [
+    { value: 'auto', label: t('telegram.users.mode.auto') },
     { value: 'code', label: t('telegram.users.mode.code') },
     { value: 'qa', label: t('telegram.users.mode.qa') },
   ]
@@ -92,10 +94,11 @@ export function AllowedUserRow({ user }: { user: TelegramUser }) {
   }
 
   const changeMode = (value: string | null) => {
-    if ((value !== 'code' && value !== 'qa') || value === user.defaultMode) return
+    const next = modeOptions.find((option) => option.value === value)?.value
+    if (next === undefined || next === user.defaultMode) return
     setError(null)
     update.mutate(
-      { path: { telegramUserId: id }, body: { defaultMode: value } },
+      { path: { telegramUserId: id }, body: { defaultMode: next } },
       { onError: (e) => setError(apiErrorMessage(e, t('telegram.users.updateFailed'))) },
     )
   }

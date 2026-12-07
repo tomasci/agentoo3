@@ -1,4 +1,4 @@
-// `useTurnMode(sessionId)` — Code or Q&A for the next message in one session,
+// `useTurnMode(sessionId)` — Auto, Code or Talk for the next message in one session,
 // held in an in-memory Jotai atom (hooks/use-turn-mode.ts), deliberately not
 // persisted.
 //
@@ -15,6 +15,8 @@ import { createStore, Provider } from 'jotai'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useTurnMode } from '../src/features/sessions/hooks/use-turn-mode'
+
+type Mode = ReturnType<typeof useTurnMode>[0]
 
 let renders: [string, string][] = []
 // biome-ignore lint/style/useConst: reassigned by <Probe> on every render
@@ -53,7 +55,7 @@ async function unmount() {
   container?.remove()
 }
 
-const pick = async (mode: 'code' | 'qa') => {
+const pick = async (mode: Mode) => {
   await act(async () => {
     api[1](mode)
   })
@@ -69,13 +71,23 @@ afterEach(async () => {
   await unmount()
 })
 
-test('a session nobody has touched is in Code', async () => {
+test('a session nobody has touched is in Auto', async () => {
   await render('s1')
-  expect(api[0]).toBe('code')
+  expect(api[0]).toBe('auto')
 })
 
-test('picking Q&A changes only that session, and picking Code again undoes it', async () => {
+test('picking Talk changes only that session, and picking Auto again undoes it', async () => {
   await render('s1')
+  await pick('qa')
+  expect(api[0]).toBe('qa')
+  await pick('auto')
+  expect(api[0]).toBe('auto')
+})
+
+test('Code is a pick like any other: it holds until another one is made', async () => {
+  await render('s1')
+  await pick('code')
+  expect(api[0]).toBe('code')
   await pick('qa')
   expect(api[0]).toBe('qa')
   await pick('code')
@@ -86,16 +98,19 @@ test('every session keeps its own mode: a value set in one never shows in anothe
   await render('s1')
   await pick('qa')
   await render('s2')
-  expect(api[0]).toBe('code')
-  await pick('qa')
+  expect(api[0]).toBe('auto')
+  await pick('code')
   await render('s3')
-  expect(api[0]).toBe('code')
+  expect(api[0]).toBe('auto')
   await render('s1')
   expect(api[0]).toBe('qa')
   await pick('code')
   await render('s2')
-  expect(api[0]).toBe('qa')
+  expect(api[0]).toBe('code')
   await render('s1')
+  expect(api[0]).toBe('code')
+  await pick('auto')
+  await render('s2')
   expect(api[0]).toBe('code')
 })
 
@@ -106,7 +121,7 @@ test('switching session on one mounted hook never renders a mode under the wrong
   await render('s2')
   await render('s1')
   expect(renders).toEqual([
-    ['s2', 'code'],
+    ['s2', 'auto'],
     ['s1', 'qa'],
   ])
 })
@@ -119,14 +134,14 @@ test('the mode survives the page unmounting and mounting again within the same a
   expect(api[0]).toBe('qa')
 })
 
-test('a reload — nothing carried over but localStorage — starts every session in Code, and nothing was ever written there', async () => {
+test('a reload — nothing carried over but localStorage — starts every session in Auto, and nothing was ever written there', async () => {
   await render('s1')
-  await pick('qa')
+  await pick('code')
   expect(localStorage.length).toBe(0)
   await unmount()
   store = createStore()
   await render('s1')
-  expect(api[0]).toBe('code')
+  expect(api[0]).toBe('auto')
 })
 
 test('the setter is stable for one session, and picking the current mode renders nothing new', async () => {
@@ -144,7 +159,7 @@ test('the setter follows the session id it was last rendered with', async () => 
   await render('s2')
   await pick('qa')
   await render('s1')
-  expect(api[0]).toBe('code')
+  expect(api[0]).toBe('auto')
   await render('s2')
   expect(api[0]).toBe('qa')
 })

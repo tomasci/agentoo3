@@ -7,15 +7,17 @@ import type { TurnMode } from './use-sessions'
 // allowed to touch anything, and nobody should come back to a composer that
 // is silently still in a mode they forgot they had picked. Held for the life
 // of the page, so it survives sending several messages and moving between
-// sessions and tabs, but a reload starts every session over in Code.
+// sessions and tabs, but a reload starts every session over in Auto — the safe
+// default to start over in, since Auto falls back to Talk whenever it is not
+// sure the message wants changes made.
 //
-// Keyed by session id rather than one global value, because a Q&A question
+// Keyed by session id rather than one global value, because a Talk question
 // asked in one session says nothing about what the next session's reader
 // wants to do.
 const turnModesAtom = atom<Record<string, TurnMode>>({})
 
 /**
- * The Code / Q&A mode the next message in one session will be sent with.
+ * The Auto / Code / Talk mode the next message in one session will be sent with.
  *
  * Derived from `sessionId` during render rather than synced into local state
  * by an effect, for the reason `useSessionDraft` documents: `SessionRoute`
@@ -33,5 +35,5 @@ export function useTurnMode(sessionId: string): readonly [TurnMode, (mode: TurnM
       ),
     [sessionId, setModes],
   )
-  return [modes[sessionId] ?? 'code', setMode]
+  return [modes[sessionId] ?? 'auto', setMode]
 }

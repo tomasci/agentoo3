@@ -305,6 +305,22 @@ const schema = z.object({
   // reads the whole transcript, and exists to stop a runaway rather than to be
   // brushed against.
   SESSION_COMPACTION_MAX_BUDGET_USD: z.coerce.number().positive().default(25),
+
+  // Auto mode (backend/README.md's "Agent modes"): the one-shot call that
+  // decides whether a message sent as 'auto' runs as Code or Talk, made when
+  // its turn starts (features/sessions/auto-mode.ts). It reads one message and
+  // the end of the agent's previous reply, so it is small and quick next to the
+  // calls above, and a slow or failed one only means the turn runs as Talk.
+  //
+  // The model it runs on. Any name the Claude Code CLI accepts; the router
+  // prompt was written and tested against Haiku.
+  AUTO_MODE_MODEL: z.string().min(1).default('haiku'),
+  // How long the decision may take before the turn gives up on it and runs as
+  // Talk. Most of it is the Claude Code subprocess starting, not the model.
+  AUTO_MODE_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  // Ceiling for one decision's model spend, in USD. A runaway guard only: an
+  // ordinary decision costs a small fraction of a cent.
+  AUTO_MODE_MAX_BUDGET_USD: z.coerce.number().positive().default(0.5),
 })
 
 const parsed = schema.safeParse(process.env)

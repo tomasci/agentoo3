@@ -156,12 +156,13 @@ function AttachmentTile({
   )
 }
 
-// The switch's two items, in display order. `satisfies Record<TurnMode, …>`
+// The switch's three items, in display order. `satisfies Record<TurnMode, …>`
 // is what makes a mode the backend adds later fail typecheck here, rather
 // than silently having no item to pick it with. The keys are spelled out as
 // literals, not assembled from the mode, so the i18n parity test (and a grep)
 // can still find every one of them in this file.
 const TURN_MODE_ITEMS = {
+  auto: { label: 'sessions.turnMode.auto', tooltip: 'sessions.turnMode.autoTooltip' },
   code: { label: 'sessions.turnMode.code', tooltip: 'sessions.turnMode.codeTooltip' },
   qa: { label: 'sessions.turnMode.qa', tooltip: 'sessions.turnMode.qaTooltip' },
 } as const satisfies Record<TurnMode, { label: string; tooltip: string }>
@@ -222,9 +223,9 @@ export function hasWrapped(
  * earn a file the way `transcript.tsx` already has one.
  *
  * Built on shadcn's `input-group`: one bordered box that reflows between a
- * single compact row (attach, Code / Q&A switch, text, send) and an expanded
- * shape (text on its own row, attach/switch/send on a row below it) as the
- * message grows past one line — see the `expanded` state below for how that
+ * single compact row (attach, Auto / Code / Talk switch, text, send) and an
+ * expanded shape (text on its own row, attach/switch/send on a row below it)
+ * as the message grows past one line — see the `expanded` state below for how that
  * reflow is detected and why it is one-way once tripped.
  *
  * Two text surfaces share the same box: `mode === 'visual'` renders
@@ -274,9 +275,10 @@ export function Composer({
    * feature stored value. */
   mode: 'visual' | 'raw'
   onModeChange: (mode: 'visual' | 'raw') => void
-  /** Whether the next message asks the agent to work (`'code'`) or only to
-   * answer (`'qa'`) — named apart from `mode` above, which is only which text
-   * surface is showing. The composer never reads this for anything but the
+  /** Whether the next message asks the agent to work (`'code'`), only to
+   * reply (`'qa'`, shown as Talk) or leaves it to a small model to pick one
+   * when the message's turn starts (`'auto'`) — named apart from `mode`
+   * above, which is only which text surface is showing. The composer never reads this for anything but the
    * switch below: `SessionPage` is what sends it along with the text. */
   turnMode: TurnMode
   onTurnModeChange: (mode: TurnMode) => void
@@ -542,7 +544,7 @@ export function Composer({
     </Tooltip>
   )
 
-  // Code / Q&A, text only. Never disabled, for the same reason attach and the
+  // Auto / Code / Talk, text only. Never disabled, for the same reason attach and the
   // source toggle above stay live through a run: the mode is read when the
   // message is sent, so a reader can queue a question behind a running turn,
   // and the switch has to still be there to ask it with.
@@ -604,8 +606,8 @@ export function Composer({
       // grows with the text as usual.
       rows={expanded ? 3 : 1}
       // `placeholder:truncate` keeps the placeholder on one line, ellipsised:
-      // with the Code / Q&A switch beside it the text surface is too narrow
-      // on a phone for the whole sentence, and `field-sizing: content` sizes
+      // with the Auto / Code / Talk switch beside it the text surface is too
+      // narrow on a phone for the whole sentence, and `field-sizing: content` sizes
       // an empty textarea to its placeholder — left to wrap, the one-line box
       // turns two lines tall, and that is the height `singleLineHeight` above
       // would capture as its one-line baseline. `placeholder-shown:min-w-0`

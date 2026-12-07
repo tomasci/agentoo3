@@ -48,7 +48,7 @@ mock.module(`${B}/features/sessions/service.ts`, () => ({
       type: 'prompt',
       title: null,
       pending: true,
-      payload: mode === 'qa' ? { text, mode } : { text },
+      payload: mode === 'qa' || mode === 'auto' ? { text, mode } : { text },
       agent: null,
       createdAt: new Date().toISOString(),
       files: [],
@@ -95,7 +95,16 @@ test("mode 'qa' is accepted and reaches the service as Q&A, text untouched", asy
   expect(body.payload).toEqual({ text: '  why does it retry?\n', mode: 'qa' })
 })
 
-for (const mode of ['plan', 'QA', 'Q&A', '', null, 1, ['qa']]) {
+test("mode 'auto' is accepted and reaches the service still undecided", async () => {
+  // Deciding is the worker's job, when the turn starts (auto-mode.ts): the
+  // route passes 'auto' through untouched rather than resolving it here.
+  sent.length = 0
+  const res = await post({ text: 'yep', mode: 'auto' })
+  expect(res.status).toBe(201)
+  expect(sent).toEqual([[SESSION_ID, 'yep', 'auto']])
+})
+
+for (const mode of ['plan', 'QA', 'Q&A', 'AUTO', 'talk', '', null, 1, ['qa']]) {
   test(`mode ${JSON.stringify(mode)} is a 400 in the API's validation envelope, and nothing is sent`, async () => {
     sent.length = 0
     const res = await post({ text: 'hello', mode })

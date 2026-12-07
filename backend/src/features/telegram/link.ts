@@ -16,7 +16,7 @@
 // finished by the next call for the same session, not repeated and not dropped:
 // see `owed`.
 
-import type { TurnMode } from '@/features/sessions/schema'
+import type { RequestedMode } from '@/features/sessions/schema'
 import { BindingConflictError, type TelegramTopic } from './bindings'
 import type { BotContext } from './context'
 import { deliverMarkdown } from './deliver'
@@ -57,7 +57,7 @@ export interface LinkRequest {
   untitled: string
   kind: LinkKind
   /** The topic's mode. Absent: the user's default. */
-  mode?: TurnMode
+  mode?: RequestedMode
 }
 
 export interface LinkResult {
@@ -151,7 +151,9 @@ export function createLinker(ctx: BotContext, hooks: LinkHooks): Linker {
       return { created: false, threadId: existing.messageThreadId, topic: existing }
     }
 
-    const mode = request.mode ?? (await services.bindings.getUser(chatId))?.defaultMode ?? 'code'
+    // 'auto' for the (unreachable: the topic table references the user table)
+    // case of no user row, so it agrees with the column default.
+    const mode = request.mode ?? (await services.bindings.getUser(chatId))?.defaultMode ?? 'auto'
     const title = titleOf(request)
     // Through the chat's send queue like every other call into the chat, so a
     // flood-control wait is served in order instead of failing the link.

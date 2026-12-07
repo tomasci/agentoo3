@@ -539,6 +539,18 @@ async function main() {
     const cleared = await patch(123456789, { label: null })
     const emptyPatch = await patch(123456789, {})
     const badMode = await patch(123456789, { defaultMode: 'bogus' })
+    // Every mode a user's default can be, in turn, ending where the facts below
+    // expect it ('qa'). The bad ones are refused with the stored mode untouched.
+    const modeRoundTrip: { sent: unknown; status: number; defaultMode: unknown }[] = []
+    for (const sent of ['auto', 'code', 'qa']) {
+      const res = await patch(123456789, { defaultMode: sent })
+      modeRoundTrip.push({ sent, status: res.status, defaultMode: res.body?.defaultMode })
+    }
+    const modeRefused: Record<string, number> = {}
+    for (const sent of ['Auto', 'AUTO', 'talk', 'Q&A', '', null, 1]) {
+      modeRefused[String(sent)] = (await patch(123456789, { defaultMode: sent })).status
+    }
+    const afterRefused = await request('GET', '/api/telegram/users')
     const patchMissing = await patch(999, { label: 'x' })
     const patchBadId = await patch('abc', { label: 'x' })
     const patchZero = await patch(0, { label: 'x' })
@@ -591,6 +603,11 @@ async function main() {
       cleared: { status: cleared.status, body: cleared.body },
       emptyPatch: { status: emptyPatch.status, body: emptyPatch.body },
       badMode: badMode.status,
+      modeRoundTrip,
+      modeRefused,
+      modeAfterRefused: (
+        afterRefused.body as { telegramUserId: number; defaultMode: string }[]
+      ).find((u) => u.telegramUserId === 123456789)?.defaultMode,
       patchMissing: { status: patchMissing.status, body: patchMissing.body },
       patchBadId: patchBadId.status,
       patchZero: patchZero.status,

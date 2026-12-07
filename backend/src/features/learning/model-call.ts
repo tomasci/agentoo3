@@ -89,13 +89,26 @@ export async function runOneShotQuery(args: {
    *
    * `model: null` means "the SDK's own default", which is not the same as
    * leaving it out: left out, `LEARNING_MODEL` applies.
+   *
+   * `signal` lets a caller that has its own cancellation (a session turn the
+   * operator can Stop) end the call early. It only ever aborts; the timeout
+   * still applies alongside it.
    */
-  overrides?: { timeoutMs?: number; maxBudgetUsd?: number; model?: string | null }
+  overrides?: {
+    timeoutMs?: number
+    maxBudgetUsd?: number
+    model?: string | null
+    signal?: AbortSignal
+  }
 }): Promise<OneShotCallResult> {
   const timeoutMs = args.overrides?.timeoutMs ?? env.LEARNING_CALL_TIMEOUT_MS
   const model = args.overrides?.model === undefined ? env.LEARNING_MODEL : args.overrides.model
   const abortController = new AbortController()
   const timeout = setTimeout(() => abortController.abort(), timeoutMs)
+  const outer = args.overrides?.signal
+  const abortFromOuter = () => abortController.abort()
+  if (outer?.aborted) abortController.abort()
+  else outer?.addEventListener('abort', abortFromOuter, { once: true })
 
   // Declared outside the try so the catch block can still read whatever
   // result this run did capture before the SDK threw past it — the identical
@@ -163,7 +176,9 @@ export async function runOneShotQuery(args: {
     if (abortController.signal.aborted) {
       return {
         ok: false,
-        reason: `Call exceeded its ${timeoutMs}ms timeout and was aborted: ${reason}`,
+        reason: outer?.aborted
+          ? `Call was cancelled by its caller: ${reason}`
+          : `Call exceeded its ${timeoutMs}ms timeout and was aborted: ${reason}`,
         costUsd,
       }
     }
@@ -190,5 +205,6 @@ export async function runOneShotQuery(args: {
     return { ok: false, reason: `Call failed: ${reason}`, costUsd }
   } finally {
     clearTimeout(timeout)
+    outer?.removeEventListener('abort', abortFromOuter)
   }
 }

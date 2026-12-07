@@ -538,7 +538,8 @@ dbTest('POST /telegram/users returns 201 with the trimmed label and defaults', (
     telegramUserId: 123456789,
     label: 'My phone',
     displayName: null,
-    defaultMode: 'code',
+    // Auto since migration 0020: a user added now has not chosen a mode.
+    defaultMode: 'auto',
     unreachableAt: null,
     autoLink: false,
     autoLinkAutomations: false,
@@ -581,6 +582,28 @@ dbTest('PATCH changes label and defaultMode; label: null clears it; {} changes n
   expect(f.cleared.body).toMatchObject({ label: null, defaultMode: 'qa' })
   expect(f.emptyPatch.status).toBe(200)
   expect(f.emptyPatch.body).toEqual(f.cleared.body)
+})
+
+dbTest('PATCH accepts auto, code and qa as the default mode, and echoes each back', () => {
+  expect(fact('users').modeRoundTrip).toEqual([
+    { sent: 'auto', status: 200, defaultMode: 'auto' },
+    { sent: 'code', status: 200, defaultMode: 'code' },
+    { sent: 'qa', status: 200, defaultMode: 'qa' },
+  ])
+})
+
+dbTest('PATCH refuses a mode by any other spelling (talk, Q&A, wrong case, blank, null, a number) and keeps the stored one', () => {
+  const f = fact('users')
+  expect(f.modeRefused).toEqual({
+    Auto: 400,
+    AUTO: 400,
+    talk: 400,
+    'Q&A': 400,
+    '': 400,
+    null: 400,
+    '1': 400,
+  })
+  expect(f.modeAfterRefused).toBe('qa')
 })
 
 dbTest('PATCH: unknown mode 400, unknown user 404, non-positive or non-numeric id 400', () => {

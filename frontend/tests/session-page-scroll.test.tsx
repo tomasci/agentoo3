@@ -1646,7 +1646,7 @@ test('sending a message follows the transcript again, even from halfway up', asy
   await click(send)
   await settle(() => sends.length > 0)
 
-  expect(sends).toEqual([{ text: 'do the thing' }])
+  expect(sends).toEqual([{ text: 'do the thing', mode: 'auto' }])
 
   // `submit()` set `pinned` back to true; the reply itself arrives over the
   // stream (not through this mutation's own response), so simulating that

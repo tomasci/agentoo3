@@ -3,7 +3,7 @@
 // to every schema, and the bot process imports this module with no
 // OpenAPIHono anywhere in its import graph.
 import { z } from '@hono/zod-openapi'
-import { turnModeSchema } from '@/features/sessions/schema'
+import { requestedModeSchema } from '@/features/sessions/schema'
 
 // --- settings ----------------------------------------------------------------
 
@@ -115,7 +115,7 @@ export const telegramUserSchema = z.object({
   displayName: z.string().nullable().openapi({
     description: 'Taken from Telegram by the bot the first time the user writes to it',
   }),
-  defaultMode: turnModeSchema,
+  defaultMode: requestedModeSchema,
   unreachableAt: z.iso.datetime().nullable().openapi({
     description:
       'When Telegram refused delivery because the user blocked the bot; cleared on their next message',
@@ -138,7 +138,7 @@ export type CreateTelegramUserInput = z.infer<typeof createTelegramUserSchema>
 
 export const updateTelegramUserSchema = z.object({
   label: labelSchema.optional(),
-  defaultMode: turnModeSchema.optional(),
+  defaultMode: requestedModeSchema.optional(),
   autoLink: z
     .boolean()
     .optional()

@@ -3,7 +3,9 @@
 // bindTopic raises for them, tombstones left by a deleted session, the
 // allowlist cascade, advanceCursor's monotonicity, and endedTurnsSince's
 // per-turn answers when a second prompt lands mid-turn, and migration 0018's
-// status message (setStatusMessage, clearStatusMessage, openTurnPromptSeq). See
+// status message (setStatusMessage, clearStatusMessage, openTurnPromptSeq), and
+// migration 0020's Auto default (new users and topics get it, existing rows keep
+// the mode they have). See
 // telegram-bindings-db-child.ts for every fixture behind each fact below, and
 // notifications-db.test.ts for the child/parent split.
 
@@ -86,7 +88,9 @@ test('the scenarios ran at all', () => {
       'cursor',
       'cursorStart',
       'ended',
+      'autoMode',
       'migration',
+      'migration0020',
       'statusMessage',
       'tombstone',
     ].sort(),
@@ -342,4 +346,55 @@ dbTest('firstPromptAfter: the first prompt past the seq, with no age horizon, in
 
 dbTest('setStatusMessage stores a null prompt seq', () => {
   expect(fact('statusMessage').nullSeq).toEqual({ id: 600, seq: null })
+})
+
+// --- Auto as the default mode (migration 0020) ----------------------------------------
+
+dbTest('both mode columns default to auto in the migrated schema', () => {
+  expect(fact('autoMode').columnDefaults).toEqual([
+    { table: 'telegram_topics', column: 'mode', default: "'auto'::text" },
+    { table: 'telegram_users', column: 'default_mode', default: "'auto'::text" },
+  ])
+})
+
+dbTest('a user added with only an id has the Auto default mode', () => {
+  const f = fact('autoMode')
+  expect(f.addedMode).toBe('auto')
+  expect(f.viaGetMode).toBe('auto')
+})
+
+dbTest('a topic inserted without a mode has the Auto default mode', () => {
+  expect(fact('autoMode').rawInsertMode).toBe('auto')
+})
+
+dbTest('auto, code and qa are all stored and read back, for a user and for a topic', () => {
+  const f = fact('autoMode')
+  expect(f.userModes).toEqual(['code->code', 'qa->qa', 'auto->auto'])
+  expect(f.topicModes).toEqual(['bind:auto', 'qa->qa', 'code->code', 'auto->auto'])
+})
+
+dbTest('migration 0020 over existing rows: both defaults move to auto, and not one row changes', () => {
+  const f = fact('migration0020')
+  expect(f.defaultsBefore).toEqual({ telegram_topics: "'code'::text", telegram_users: "'code'::text" })
+  expect(f.defaultsAfter).toEqual({ telegram_topics: "'auto'::text", telegram_users: "'auto'::text" })
+  // 10 and its first topic never chose, so they hold the old default: 'code'.
+  // That is somebody's current behaviour, and it stays.
+  expect(f.usersBefore).toEqual(['10=code', '11=qa', '12=code'])
+  expect(f.topicsBefore).toEqual(['10/1=code', '10/2=qa', '11/1=code'])
+  expect(f.usersAfter).toEqual(f.usersBefore)
+  expect(f.topicsAfter).toEqual(f.topicsBefore)
+})
+
+dbTest('after migration 0020 a new user and a new topic are auto', () => {
+  const f = fact('migration0020')
+  expect(f.usersNew).toEqual(['13=auto'])
+  expect(f.topicsNew).toEqual(['13/1=auto'])
+})
+
+dbTest('migration 0020 is the two SET DEFAULTs and nothing that touches rows', () => {
+  const f = fact('migration0020')
+  expect(f.sqlStatements).toBe(2)
+  expect(f.sqlWritesRows).toBe(false)
+  // Applied on a database holding every migration before it, no more.
+  expect(f.appliedAfter).toBe(20)
 })

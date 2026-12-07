@@ -2,9 +2,9 @@
 //
 // Pure: a keyboard is a function of the topic, the mode and the settings, so
 // the same call builds it for a relayed answer, for a topic's welcome message
-// and for the edit that follows a mode toggle.
+// and for the edit that follows a mode switch.
 
-import type { TurnMode } from '@/features/sessions/schema'
+import type { RequestedMode } from '@/features/sessions/schema'
 import { encodeCallback } from './callbacks'
 import type { InlineKeyboardButton, InlineKeyboardMarkup } from './client'
 import { type Locale, t } from './i18n'
@@ -43,25 +43,35 @@ export function openSessionKeyboard(
   return open ? { inline_keyboard: [[open]] } : undefined
 }
 
-/** Shows the topic's current mode, and switches to the other one when pressed.
- * The callback names the mode to switch *to*, not "toggle": a press on a stale
- * keyboard then does what its label said, instead of undoing a newer change. */
-export function modeToggleButton(
+/** The order the mode buttons appear in, left to right. */
+const MODE_ORDER: readonly RequestedMode[] = ['auto', 'code', 'qa']
+
+/** Put in front of the label of the mode a topic is in. A plain character, not
+ * an emoji, and not translated, so it reads the same in every language. */
+export const CURRENT_MODE_MARK = '✓ '
+
+/**
+ * One row of three buttons, Auto · Code · Talk, with the topic's current mode
+ * marked. Every button's callback names the mode it switches *to*, the marked
+ * one included, not "toggle": a press on a stale keyboard then does what its
+ * label said, instead of undoing a newer change. Pressing the marked one is
+ * harmless: the mode is set to what it already is and the keyboard is redrawn.
+ */
+export function modeButtons(
   topicId: string,
-  current: TurnMode,
+  current: RequestedMode,
   locale: Locale,
-): InlineKeyboardButton {
-  const next: TurnMode = current === 'qa' ? 'code' : 'qa'
-  return {
-    text: t(locale, current === 'qa' ? 'btn.modeToCode' : 'btn.modeToQa'),
-    callback_data: encodeCallback({ kind: 'mode', topicId, mode: next }),
-  }
+): InlineKeyboardButton[] {
+  return MODE_ORDER.map((mode) => ({
+    text: `${mode === current ? CURRENT_MODE_MARK : ''}${t(locale, `mode.name.${mode}`)}`,
+    callback_data: encodeCallback({ kind: 'mode', topicId, mode }),
+  }))
 }
 
 /** The keyboard under a message in a session topic. */
 export function topicKeyboard(args: {
   topicId: string
-  mode: TurnMode
+  mode: RequestedMode
   locale: Locale
   publicBaseUrl: string | null
   projectId: string
@@ -69,18 +79,15 @@ export function topicKeyboard(args: {
 }): InlineKeyboardMarkup {
   const open = openInAppButton(args.publicBaseUrl, args.projectId, args.sessionId, args.locale)
   return {
-    inline_keyboard: [
-      ...(open ? [[open]] : []),
-      [modeToggleButton(args.topicId, args.mode, args.locale)],
-    ],
+    inline_keyboard: [...(open ? [[open]] : []), modeButtons(args.topicId, args.mode, args.locale)],
   }
 }
 
 /**
  * The buttons under a turn's status message: Stop, and a link to the session
  * when the web UI has an address and the session's project is known. The one
- * message of a topic that has no mode toggle, because it is replaced by a
- * summary when the turn ends and the answer that follows carries the toggle.
+ * message of a topic that has no mode buttons, because it is replaced by a
+ * summary when the turn ends and the answer that follows carries them.
  */
 export function statusKeyboard(args: {
   topicId: string

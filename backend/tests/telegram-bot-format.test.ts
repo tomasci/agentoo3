@@ -19,6 +19,11 @@ import {
   truncateTopicName,
 } from '../src/features/telegram/format'
 import { localeOf, messageKeys, placeholdersOf, t, templateOf } from '../src/features/telegram/i18n'
+import {
+  CURRENT_MODE_MARK,
+  modeButtons,
+  topicKeyboard,
+} from '../src/features/telegram/keyboards'
 import { parseCommand, promptTitle } from '../src/features/telegram/messaging'
 import { outcomeLine, planRelay } from '../src/features/telegram/outbound'
 import { renderDraft, stepLinesOf, toolLine } from '../src/features/telegram/steps'
@@ -320,6 +325,62 @@ describe('i18n', () => {
     }
   })
 
+  test('the modes are named Auto, Code and Talk (Авто, Code, Разговор), the stored value of Talk being qa', () => {
+    expect((['auto', 'code', 'qa'] as const).map((mode) => t('en', `mode.name.${mode}`))).toEqual([
+      'Auto',
+      'Code',
+      'Talk',
+    ])
+    expect((['auto', 'code', 'qa'] as const).map((mode) => t('ru', `mode.name.${mode}`))).toEqual([
+      'Авто',
+      'Code',
+      'Разговор',
+    ])
+  })
+
+  test('what each mode says about itself, in both languages', () => {
+    expect(t('en', 'mode.auto')).toBe(
+      'Mode: Auto. Each message runs as Code or Talk depending on what it asks; when unsure, Talk.',
+    )
+    expect(t('en', 'mode.code')).toBe('Mode: Code. The agent works normally.')
+    expect(t('en', 'mode.qa')).toBe('Mode: Talk. The agent only replies; it will not change anything.')
+    expect(t('en', 'mode.current', { mode: 'Auto' })).toBe(
+      'Current mode: Auto. Use /auto, /code or /talk to change it, or the buttons below.',
+    )
+    expect(t('ru', 'mode.auto')).toStartWith('Режим: Авто.')
+    expect(t('ru', 'mode.code')).toStartWith('Режим: Code.')
+    expect(t('ru', 'mode.qa')).toStartWith('Режим: Разговор.')
+    expect(t('ru', 'mode.current', { mode: 'Авто' })).toBe(
+      'Текущий режим: Авто. Сменить: /auto, /code, /talk или кнопки ниже.',
+    )
+    expect([t('en', 'toast.modeAuto'), t('en', 'toast.modeCode'), t('en', 'toast.modeQa')]).toEqual([
+      'Mode: Auto',
+      'Mode: Code',
+      'Mode: Talk (read-only)',
+    ])
+    expect([t('ru', 'toast.modeAuto'), t('ru', 'toast.modeCode'), t('ru', 'toast.modeQa')]).toEqual([
+      'Режим: Авто',
+      'Режим: Code',
+      'Режим: Разговор (только чтение)',
+    ])
+  })
+
+  test('the help names /auto, /code and /talk, says Talk is read-only, and nothing anywhere still says Q&A', () => {
+    for (const locale of ['en', 'ru'] as const) {
+      const help = t(locale, 'help.text')
+      for (const command of ['/auto', '/code', '/talk']) expect(help).toContain(command)
+    }
+    expect(t('en', 'help.text')).toContain('Talk is read-only')
+    expect(t('ru', 'help.text')).toContain('Разговор — только чтение')
+    const stale = messageKeys.flatMap((key) =>
+      (['en', 'ru'] as const).filter((locale) => /Q&A/i.test(templateOf(locale, key))).map((l) => `${l}:${key}`),
+    )
+    expect(stale).toEqual([])
+    // The toggle's two labels are gone: the three buttons are named by the modes.
+    expect(messageKeys as string[]).not.toContain('btn.modeToQa')
+    expect(messageKeys as string[]).not.toContain('btn.modeToCode')
+  })
+
   test('t fills placeholders and leaves a missing one visible', () => {
     expect(t('en', 'new.createFailed', { reason: 'x' })).toBe('Could not create the session: x')
     expect(t('en', 'new.createFailed')).toContain('{reason}')
@@ -334,6 +395,7 @@ describe('callback_data', () => {
   test('every kind round-trips and fits 64 bytes at its largest', () => {
     const flow = 'abcdefgh'
     const cases = [
+      { kind: 'mode', topicId, mode: 'auto' },
       { kind: 'mode', topicId, mode: 'qa' },
       { kind: 'mode', topicId, mode: 'code' },
       { kind: 'newProject', flow, index: 9999 },
@@ -354,12 +416,41 @@ describe('callback_data', () => {
     expect(encodeCallback({ kind: 'cancel', flow })).toBe('x:abcdefgh')
   })
 
+  test('a mode is one letter: a for Auto, c for Code, q for Talk (stored as qa), and both ways', () => {
+    for (const [mode, letter] of [
+      ['auto', 'a'],
+      ['code', 'c'],
+      ['qa', 'q'],
+    ] as const) {
+      const data = `m:${topicId}:${letter}`
+      expect(encodeCallback({ kind: 'mode', topicId, mode })).toBe(data)
+      expect(decodeCallback(data)).toEqual({ kind: 'mode', topicId, mode })
+      // The id is case-insensitive on the way in and always lower case on the way out.
+      expect(decodeCallback(`m:${topicId.toUpperCase()}:${letter}`)).toEqual({
+        kind: 'mode',
+        topicId,
+        mode,
+      })
+      expect(new TextEncoder().encode(data).length).toBe(40)
+    }
+  })
+
   test('forged or malformed data decodes to null', () => {
     for (const data of [
       undefined,
       '',
       'm:not-a-uuid:c',
       `m:${topicId}:z`,
+      `m:${topicId}:A`, // a letter is exact: no case folding
+      `m:${topicId}:C`,
+      `m:${topicId}:Q`,
+      `m:${topicId}:`,
+      `m:${topicId}:ac`,
+      `m:${topicId}:auto`,
+      `m:${topicId}:qa`,
+      `m:${topicId}:constructor`,
+      `m:${topicId}:__proto__`,
+      `m:${topicId}:toString`,
       `m:${topicId}`,
       `m:${topicId}:c:extra`,
       'np:ABCDEFGH:1',
@@ -468,5 +559,85 @@ describe('parseCommand and promptTitle', () => {
     expect((title as string).length).toBeLessThanOrEqual(60)
     expect((title as string).startsWith('Please fix the login page')).toBe(true)
     expect(promptTitle('   \n ')).toBeNull()
+  })
+})
+
+// --- the mode keyboard -------------------------------------------------------------------------
+
+describe('the mode keyboard', () => {
+  const topicId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  const modes = ['auto', 'code', 'qa'] as const
+
+  test('one row of three buttons, Auto · Code · Talk, the current one marked', () => {
+    expect(modeButtons(topicId, 'auto', 'en').map((b) => b.text)).toEqual([
+      `${CURRENT_MODE_MARK}Auto`,
+      'Code',
+      'Talk',
+    ])
+    expect(modeButtons(topicId, 'code', 'en').map((b) => b.text)).toEqual([
+      'Auto',
+      `${CURRENT_MODE_MARK}Code`,
+      'Talk',
+    ])
+    expect(modeButtons(topicId, 'qa', 'en').map((b) => b.text)).toEqual([
+      'Auto',
+      'Code',
+      `${CURRENT_MODE_MARK}Talk`,
+    ])
+  })
+
+  test('in Russian: Авто · Code · Разговор, marked the same way', () => {
+    expect(modeButtons(topicId, 'auto', 'ru').map((b) => b.text)).toEqual([
+      `${CURRENT_MODE_MARK}Авто`,
+      'Code',
+      'Разговор',
+    ])
+    expect(modeButtons(topicId, 'qa', 'ru').map((b) => b.text)).toEqual([
+      'Авто',
+      'Code',
+      `${CURRENT_MODE_MARK}Разговор`,
+    ])
+  })
+
+  test('the mark is the one ✓, the same in both languages, on exactly one button', () => {
+    expect(CURRENT_MODE_MARK).toBe('✓ ')
+    for (const locale of ['en', 'ru'] as const) {
+      for (const current of modes) {
+        const marked = modeButtons(topicId, current, locale).filter((b) =>
+          b.text.startsWith(CURRENT_MODE_MARK),
+        )
+        expect(marked).toHaveLength(1)
+      }
+    }
+  })
+
+  test('every button names the mode it switches to, the marked one included', () => {
+    for (const current of modes) {
+      const data = modeButtons(topicId, current, 'en').map((b) => b.callback_data)
+      expect(data).toEqual([`m:${topicId}:a`, `m:${topicId}:c`, `m:${topicId}:q`])
+      expect(data.map((d) => decodeCallback(d))).toEqual(
+        modes.map((mode) => ({ kind: 'mode', topicId, mode })),
+      )
+      for (const d of data) {
+        expect(new TextEncoder().encode(d).length).toBeLessThanOrEqual(MAX_CALLBACK_BYTES)
+      }
+    }
+  })
+
+  test('topicKeyboard: Open in app on its own row above the mode row, or the mode row alone', () => {
+    const args = {
+      topicId,
+      mode: 'qa' as const,
+      locale: 'en' as const,
+      projectId: 'p',
+      sessionId: 's',
+    }
+    const withApp = topicKeyboard({ ...args, publicBaseUrl: 'https://app.example' })
+    expect(withApp.inline_keyboard).toHaveLength(2)
+    expect(withApp.inline_keyboard[0]?.map((b) => b.text)).toEqual([t('en', 'btn.openInApp')])
+    expect(withApp.inline_keyboard[1]).toEqual(modeButtons(topicId, 'qa', 'en'))
+
+    const without = topicKeyboard({ ...args, publicBaseUrl: null })
+    expect(without.inline_keyboard).toEqual([modeButtons(topicId, 'qa', 'en')])
   })
 })

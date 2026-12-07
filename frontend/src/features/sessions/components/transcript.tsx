@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import {
   ChevronRightIcon,
+  CodeIcon,
   FileIcon,
   FileXIcon,
   FoldVerticalIcon,
@@ -8,7 +9,7 @@ import {
   OctagonXIcon,
   TriangleAlertIcon,
 } from 'lucide-react'
-import { memo, type ReactNode, useMemo, useState } from 'react'
+import { memo, type ReactNode, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatBytes } from '@/features/system'
 import {
@@ -33,13 +34,16 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/shared/ui/collapsible'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/shared/ui/empty'
-import type { SessionMessage } from '../hooks/use-sessions'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
+import type { SessionMessage, TurnMode } from '../hooks/use-sessions'
 import { attachmentDescription, isInlineImage, sessionFileUrl } from '../lib/attachments'
 import { formatFullTime, formatTime } from '../lib/format'
+import type { ModeDecision } from '../lib/prompt-mode'
 import {
   buildTranscript,
   type MessageFile,
   modelOf,
+  runAsCodeCandidate,
   type ToolResult,
   type TranscriptNode,
   textOf,
@@ -534,14 +538,118 @@ function CompactContextCard({
   )
 }
 
+// The tooltip trigger around an Auto badge: the focus ring follows the badge's
+// own pill shape.
+const MODE_BADGE_TRIGGER =
+  'w-fit rounded-4xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50'
+
+/**
+ * The badge beside a prompt's "you" label, saying how the agent was asked to
+ * treat it. Only what is worth saying gets one: a message sent as Code by hand
+ * is the ordinary case and stays unlabelled, so the transcript does not grow a
+ * "Code" tag on every message of every session.
+ *
+ * Talk picked by hand is a bare badge. The three Auto states each carry an
+ * explanation — still undecided, what it chose and why, or that the call
+ * failed and the turn ran as Talk — and that explanation is a tooltip on a
+ * focusable badge, so keyboard and touch readers can reach it, the trade
+ * `telegram/allowed-user-row.tsx` makes for its "unreachable" badge. The same
+ * text is also a description of the badge for a screen reader (the tooltip
+ * only exists while open), the way `app/status-bar.tsx` does it.
+ */
+function PromptModeBadge({ mode, decision }: { mode: TurnMode; decision: ModeDecision | null }) {
+  const { t } = useTranslation()
+  const descriptionId = useId()
+
+  let label: string
+  let tooltip: string
+  if (mode === 'auto') {
+    label = t('sessions.turnMode.autoPending')
+    tooltip = t('sessions.turnMode.autoPendingTooltip')
+  } else if (decision) {
+    // An empty reason is legitimate (the router is asked for one, not made to
+    // give one), and "Auto chose Code: " with nothing after it reads as cut off.
+    const reason = decision.reason || t('sessions.turnMode.noReason')
+    if (mode === 'code') {
+      label = t('sessions.turnMode.codeAuto')
+      tooltip = t('sessions.turnMode.autoChoseCode', { reason })
+    } else {
+      label = t('sessions.turnMode.qaAuto')
+      tooltip =
+        decision.verdict === 'failed'
+          ? t('sessions.turnMode.autoFailed', { reason })
+          : t('sessions.turnMode.autoChoseTalk', { reason })
+    }
+  } else if (mode === 'qa') {
+    return <Badge variant="secondary">{t('sessions.turnMode.qa')}</Badge>
+  } else {
+    return null
+  }
+
+  return (
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            // A read-only badge with nothing to activate, made focusable only
+            // so its tooltip opens on focus.
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: see above
+            <span tabIndex={0} aria-describedby={descriptionId} className={MODE_BADGE_TRIGGER} />
+          }
+        >
+          <Badge variant="secondary">{label}</Badge>
+        </TooltipTrigger>
+        <TooltipContent>{tooltip}</TooltipContent>
+      </Tooltip>
+      <span id={descriptionId} className="sr-only">
+        {tooltip}
+      </span>
+    </>
+  )
+}
+
+/**
+ * "Run as Code", under the prompt Auto decided to treat as Talk: sends the same
+ * text again with the agent allowed to change things. The control is a plain
+ * button inside a focusable tooltip trigger, so the explanation still opens
+ * while the button is disabled and the button is never remounted — and focus
+ * never lost — by the click that disables it (the shape
+ * `compact-session-button.tsx` documents).
+ */
+function RunAsCodeButton({ onRun, disabled }: { onRun: () => void; disabled: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            tabIndex={disabled ? 0 : undefined}
+            className="inline-flex rounded-lg focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+        }
+      >
+        <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={onRun}>
+          <CodeIcon data-icon="inline-start" aria-hidden="true" />
+          {t('sessions.turnMode.runAsCode')}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{t('sessions.turnMode.runAsCodeTooltip')}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 function Node({
   node,
   sessionId,
   projectId,
+  runAsCode,
 }: {
   node: TranscriptNode
   sessionId: string
   projectId: string
+  /** Set on the one prompt that offers "Run as Code" (see
+   * `runAsCodeCandidate`), and on nothing else. */
+  runAsCode?: { onRun: () => void; disabled: boolean }
 }) {
   const { t } = useTranslation()
 
@@ -562,10 +670,7 @@ function Node({
             <span className="text-[0.6875rem] text-muted-foreground uppercase tracking-wide">
               {t('sessions.transcript.you')}
             </span>
-            {/* Only a Q&A row says so: a Code prompt is the ordinary case and
-                stays unlabelled, so the transcript does not grow a "Code" tag
-                on every message of every session. */}
-            {node.mode === 'qa' && <Badge variant="secondary">{t('sessions.turnMode.qa')}</Badge>}
+            <PromptModeBadge mode={node.mode} decision={node.modeDecision} />
           </span>
           {(promptTime || node.text) && (
             <span className="flex items-center gap-1.5">
@@ -585,6 +690,11 @@ function Node({
             `pre-wrap` turned into stray blank lines. */}
         {node.text && <Markdown breaks>{node.text}</Markdown>}
         {node.files.length > 0 && <PromptAttachments sessionId={sessionId} files={node.files} />}
+        {runAsCode && (
+          <div className="mt-2 flex justify-end">
+            <RunAsCodeButton onRun={runAsCode.onRun} disabled={runAsCode.disabled} />
+          </div>
+        )}
       </div>
     )
   }
@@ -717,18 +827,31 @@ function TranscriptView({
   messages,
   sessionId = '',
   projectId = '',
+  onRunAsCode,
+  runAsCodeDisabled = false,
 }: {
   messages: SessionMessage[]
   sessionId?: string
   /** Only a compacted-context card needs it, to link back to the source
    * session; without one that card shows the source's name as plain text. */
   projectId?: string
+  /** Offers "Run as Code" on the operator's latest message, when Auto decided
+   * it as Talk. Passed only once that message's turn is over, so leaving it
+   * out is how the page says "not now". Must be a stable function: this
+   * component is memoised, and a new one per render would undo that. */
+  onRunAsCode?: (text: string) => void
+  /** Greys the button out while a send is in flight. */
+  runAsCodeDisabled?: boolean
 }) {
   const { t } = useTranslation()
   // Keyed on the array identity, which React Query keeps stable between
   // fetches: rebuilding the tree is O(every message in the session), and it was
   // running on every render rather than only when a message arrived.
   const nodes = useMemo(() => buildTranscript(messages), [messages])
+  const runAsCodeId = useMemo(
+    () => (onRunAsCode ? runAsCodeCandidate(nodes) : null),
+    [nodes, onRunAsCode],
+  )
 
   if (nodes.length === 0) {
     return (
@@ -762,7 +885,16 @@ function TranscriptView({
         // container, one per top-level node, in document order, and only a
         // top-level node ever carries it.
         <div key={node.id} data-transcript-row="">
-          <Node node={node} sessionId={sessionId} projectId={projectId} />
+          <Node
+            node={node}
+            sessionId={sessionId}
+            projectId={projectId}
+            runAsCode={
+              onRunAsCode && node.kind === 'prompt' && node.id === runAsCodeId
+                ? { onRun: () => onRunAsCode(node.text), disabled: runAsCodeDisabled }
+                : undefined
+            }
+          />
         </div>
       ))}
     </div>

@@ -22,7 +22,7 @@ const en = {
     '/sessions opens an existing session here as a topic.\n' +
     '/help shows this message.\n' +
     '/app opens agentoo itself.\n\n' +
-    'Inside a topic: /code and /qa switch the mode (Q&A is read-only), /stop interrupts the running turn. ' +
+    'Inside a topic: /auto, /code and /talk switch the mode (Auto runs each message as Code or Talk, whichever it asks for; Talk is read-only), /stop interrupts the running turn. ' +
     'While the agent works, a status message shows its progress (plan, helper agents, recent steps) and has a Stop button; ' +
     'when the turn ends it becomes a short summary with the full step log folded away.',
 
@@ -34,22 +34,27 @@ const en = {
   'btn.cancel': 'Cancel',
   'btn.prev': '‹ Back',
   'btn.next': 'More ›',
-  'btn.modeToQa': 'Mode: Code · switch to Q&A',
-  'btn.modeToCode': 'Mode: Q&A · switch to Code',
   'menu.cancelled': 'Cancelled.',
 
+  'toast.modeAuto': 'Mode: Auto',
   'toast.modeCode': 'Mode: Code',
-  'toast.modeQa': 'Mode: Q&A (read-only)',
+  'toast.modeQa': 'Mode: Talk (read-only)',
   'toast.expired': 'This menu has expired. Send the command again.',
   'toast.failed': 'That did not work. Try again.',
   'toast.stopping': 'Stopping…',
   'toast.opening': 'Opening…',
 
+  // The keys say what is stored ('qa'), the words say what the user is told:
+  // Q&A was renamed Talk, and the stored and API value stayed 'qa'.
+  'mode.name.auto': 'Auto',
   'mode.name.code': 'Code',
-  'mode.name.qa': 'Q&A',
-  'mode.current': 'Current mode: {mode}. Use /code or /qa to change it, or the button below.',
+  'mode.name.qa': 'Talk',
+  'mode.current':
+    'Current mode: {mode}. Use /auto, /code or /talk to change it, or the buttons below.',
+  'mode.auto':
+    'Mode: Auto. Each message runs as Code or Talk depending on what it asks; when unsure, Talk.',
   'mode.code': 'Mode: Code. The agent works normally.',
-  'mode.qa': 'Mode: Q&A. The agent only answers; it will not change anything.',
+  'mode.qa': 'Mode: Talk. The agent only replies; it will not change anything.',
 
   'stop.requested': 'Interrupt requested.',
   'stop.idle': 'Nothing is running right now.',
@@ -187,7 +192,7 @@ const ru: Record<MessageKey, string> = {
     '/sessions — открыть существующую сессию здесь отдельной темой.\n' +
     '/help — это сообщение.\n' +
     '/app — открыть agentoo.\n\n' +
-    'Внутри темы: /code и /qa переключают режим (Q&A — только чтение), /stop прерывает текущий ход. ' +
+    'Внутри темы: /auto, /code и /talk переключают режим (в режиме Авто каждое сообщение выполняется как Code или Разговор — смотря что в нём просят; Разговор — только чтение), /stop прерывает текущий ход. ' +
     'Пока агент работает, сообщение со статусом показывает ход работы (план, помощники, последние шаги) и имеет кнопку «Стоп»; ' +
     'когда ход заканчивается, оно превращается в краткую сводку со свёрнутым списком всех шагов.',
 
@@ -199,22 +204,24 @@ const ru: Record<MessageKey, string> = {
   'btn.cancel': 'Отмена',
   'btn.prev': '‹ Назад',
   'btn.next': 'Ещё ›',
-  'btn.modeToQa': 'Режим: Code · переключить на Q&A',
-  'btn.modeToCode': 'Режим: Q&A · переключить на Code',
   'menu.cancelled': 'Отменено.',
 
+  'toast.modeAuto': 'Режим: Авто',
   'toast.modeCode': 'Режим: Code',
-  'toast.modeQa': 'Режим: Q&A (только чтение)',
+  'toast.modeQa': 'Режим: Разговор (только чтение)',
   'toast.expired': 'Меню устарело. Отправьте команду ещё раз.',
   'toast.failed': 'Не получилось. Попробуйте ещё раз.',
   'toast.stopping': 'Останавливаю…',
   'toast.opening': 'Открываю…',
 
+  'mode.name.auto': 'Авто',
   'mode.name.code': 'Code',
-  'mode.name.qa': 'Q&A',
-  'mode.current': 'Текущий режим: {mode}. Сменить: /code, /qa или кнопка ниже.',
+  'mode.name.qa': 'Разговор',
+  'mode.current': 'Текущий режим: {mode}. Сменить: /auto, /code, /talk или кнопки ниже.',
+  'mode.auto':
+    'Режим: Авто. Каждое сообщение выполняется как Code или Разговор — смотря что в нём просят; если неясно, как Разговор.',
   'mode.code': 'Режим: Code. Агент работает как обычно.',
-  'mode.qa': 'Режим: Q&A. Агент только отвечает и ничего не меняет.',
+  'mode.qa': 'Режим: Разговор. Агент только отвечает и ничего не меняет.',
 
   'stop.requested': 'Прерывание запрошено.',
   'stop.idle': 'Сейчас ничего не выполняется.',

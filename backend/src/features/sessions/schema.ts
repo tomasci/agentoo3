@@ -302,21 +302,58 @@ export type SessionMessagePageDto = z.infer<typeof messagePageSchema>
 /**
  * How the agent treats one message. Per message, not per session: the same
  * session (same SDK resume, same context) can take a Code turn, then a Q&A
- * one, then a Code one again. Its own schema so the request body, the stored
- * prompt payload and the worker all share one definition of the legal values.
+ * one, then a Code one again. Its own schema so the stored prompt payload, the
+ * worker and the runner options all share one definition of the legal values.
+ *
+ * This is what a turn actually *runs* in, so it has no 'auto': by the time a
+ * turn starts, auto has been resolved to one of these two (auto-mode.ts), and
+ * keeping it out of this type is what makes handing an unresolved 'auto' to
+ * `optionsFor` a type error rather than a turn that silently runs as Code.
+ * 'qa' is still the stored value even though the UI calls it Talk: every
+ * prompt row and Telegram binding written before the rename says 'qa'.
  */
 export const turnModeSchema = z.enum(['code', 'qa']).openapi({
   description:
-    "'code' (default): the agent works normally. 'qa': answer-only — the turn runs read-only " +
-    'and the agent is told to just answer the message, not act on it.',
+    "'code' (default): the agent works normally. 'qa' (shown as Talk): answer-only — the turn " +
+    'runs read-only and the agent is told to just reply to the message, not act on it.',
 })
 export type TurnMode = z.infer<typeof turnModeSchema>
+
+/**
+ * The mode a message is *sent* with: a turn mode, or 'auto' to have a small
+ * model pick one when the message's turn starts (auto-mode.ts). Separate from
+ * `turnModeSchema` for the reason given there.
+ */
+export const requestedModeSchema = z.enum(['auto', 'code', 'qa']).openapi({
+  description:
+    "'auto': a small model reads the message (and the agent's previous reply) when its turn " +
+    "starts and picks 'code' or 'qa', falling back to 'qa' whenever it is unsure or the call " +
+    "fails. 'code' and 'qa' run as described on turnModeSchema.",
+})
+export type RequestedMode = z.infer<typeof requestedModeSchema>
+
+/**
+ * What auto mode decided for one prompt, stored on its payload as
+ * `modeDecision` next to the resolved `mode`, so the transcript can say what
+ * was picked and why. `verdict` is the router's own answer; 'failed' means the
+ * call itself did not produce one (timeout, credential, malformed output) and
+ * the turn fell back to Talk.
+ */
+export const modeVerdictSchema = z.enum(['make_changes', 'read_only', 'unclear', 'failed'])
+export type ModeVerdict = z.infer<typeof modeVerdictSchema>
+
+export const modeDecisionSchema = z.object({
+  verdict: modeVerdictSchema,
+  reason: z.string(),
+})
+export type ModeDecisionPayload = z.infer<typeof modeDecisionSchema>
 
 export const sendMessageSchema = z.object({
   text: z.string().min(1).max(100_000),
   // Optional with a default, so a body that is just { text } — every client
-  // written before this field existed — keeps parsing, and as Code.
-  mode: turnModeSchema.default('code'),
+  // written before this field existed, and the API's own automation callers —
+  // keeps parsing, and as Code. Auto is opted into, never defaulted here.
+  mode: requestedModeSchema.default('code'),
 })
 export type SendMessageInput = z.infer<typeof sendMessageSchema>
 

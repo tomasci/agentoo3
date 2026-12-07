@@ -343,7 +343,7 @@ test("a send the API refuses for having no orchestrator shows the API's message 
   await mount()
   await typeAndSend('please do the thing')
 
-  expect(sends).toEqual([{ id: 's1', body: { text: 'please do the thing' } }])
+  expect(sends).toEqual([{ id: 's1', body: { text: 'please do the thing', mode: 'auto' } }])
   const alerts = [...composer().querySelectorAll('[data-slot="alert"]')].map(
     (a) => a.textContent?.trim() ?? '',
   )
