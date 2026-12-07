@@ -2,6 +2,15 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.186 — 2026-12-07
+
+### New
+- The message box's mode switch has a new Auto option, now the default: for each message, a small model reads what you wrote, along with the agent's last reply, and decides whether the agent may make changes (Code) or should only reply (Talk). When it is unsure, or cannot decide, the message runs as Talk. The transcript shows what Auto chose and why, and Run as Code sends a message that was answered in Talk again as Code.
+- Telegram topics have Auto too: the mode buttons under answers are now Auto · Code · Talk, /auto and /talk switch the mode (/qa still works), and new users and topics start in Auto.
+
+### Improved
+- Q&A mode is now called Talk, because it covers greetings, notes and feedback as well as questions. It works as before: the agent replies and changes nothing.
+
 ## 1.5.185 — 2026-12-06
 
 ### New

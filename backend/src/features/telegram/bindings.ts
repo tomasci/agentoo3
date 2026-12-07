@@ -7,7 +7,7 @@ import { z } from '@hono/zod-openapi'
 import { and, asc, desc, eq, gt, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { messages, telegramTopics, telegramUsers } from '@/db/schema'
-import type { TurnMode } from '@/features/sessions/schema'
+import type { RequestedMode } from '@/features/sessions/schema'
 import { isUniqueViolation } from '@/lib/errors'
 
 export type TelegramUser = typeof telegramUsers.$inferSelect
@@ -89,7 +89,7 @@ export async function updateUser(
   id: number,
   patch: {
     label?: string | null
-    defaultMode?: TurnMode
+    defaultMode?: RequestedMode
     autoLink?: boolean
     autoLinkAutomations?: boolean
   },
@@ -210,7 +210,7 @@ export async function bindTopic(
   chatId: number,
   threadId: number,
   sessionId: string,
-  mode: TurnMode,
+  mode: RequestedMode,
 ): Promise<TelegramTopic> {
   try {
     const [row] = await db
@@ -306,7 +306,7 @@ export async function boundSessionIds(): Promise<Set<string>> {
   return new Set(rows.flatMap((row) => (row.sessionId === null ? [] : [row.sessionId])))
 }
 
-export async function setTopicMode(topicId: string, mode: TurnMode): Promise<void> {
+export async function setTopicMode(topicId: string, mode: RequestedMode): Promise<void> {
   await db
     .update(telegramTopics)
     .set({ mode, updatedAt: new Date() })

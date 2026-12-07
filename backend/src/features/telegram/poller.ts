@@ -45,9 +45,11 @@ const DRAIN_MS = 10_000
 const ALLOWED_UPDATES = ['message', 'callback_query', 'stopped_message_generation']
 
 // What the bot offers in Telegram's command menu. Commands that only make sense
-// inside a topic (/mode, /code, /qa, /stop) are deliberately not listed: the
-// menu is the lobby's. /app is listed because it is how the app stays one tap
-// away when the menu button shows these commands instead of launching it.
+// inside a topic (/mode, /auto, /code, /talk, /qa, /stop) are deliberately not
+// listed: the menu is the lobby's, and there they would only answer "works inside
+// a session topic". The mode buttons under every message of a topic and /help
+// are where they are found. /app is listed because it is how the app stays one
+// tap away when the menu button shows these commands instead of launching it.
 const COMMANDS = {
   en: [
     { command: 'new', description: 'Start a new session' },

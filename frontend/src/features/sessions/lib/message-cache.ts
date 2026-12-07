@@ -1,6 +1,7 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query'
 import type { GetApiSessionsIdMessagesStatus200 } from '@/shared/api/generated/types/GetApiSessionsIdMessages'
 import type { SessionMessage } from '../hooks/use-sessions'
+import { promptModeOf } from './prompt-mode'
 
 /**
  * The cached shape for a session's transcript, and the one key it lives
@@ -38,13 +39,21 @@ export function sessionMessagesKey(sessionId: string) {
  * Whether two deliveries of the message at the same `seq` are the same
  * message, cheaply.
  *
- * `payload` is written once when a message row is created and never patched —
- * the runner's only in-place UPDATE on the messages table (session-run.worker,
- * `.update(messages).set({ pending: false })`) touches `pending` on the just-
- * sent prompt row and nothing else. So a message's identity for a given `seq`
- * is fully described by these scalars; comparing them is a complete equality
- * check, not an approximation, and it never has to walk a `payload` that can
- * be megabytes of Bash output just to conclude "yes, still the same".
+ * `payload` is written once when a message row is created and, with one
+ * exception, never patched — the runner's in-place UPDATEs on the messages
+ * table touch `pending` on the just-sent prompt row and nothing else. So a
+ * message's identity for a given `seq` is described by these scalars; comparing
+ * them is a complete equality check, not an approximation, and it never has to
+ * walk a `payload` that can be megabytes of Bash output just to conclude "yes,
+ * still the same".
+ *
+ * The exception is a prompt sent as Auto: when its turn starts, the worker
+ * merges the decision (`mode`, `modeDecision`) into the payload and republishes
+ * the prompt at the same `seq`. That event can arrive with every scalar above
+ * unchanged — `pending` has already flipped if the same turn start published
+ * the prompt for its attachments — so it would be dropped as a replay and the
+ * badge would stay on "Auto…" until a reload. A prompt's payload is small, and
+ * only those two fields are compared.
  */
 function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
   return (
@@ -52,7 +61,18 @@ function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
     a.title === b.title &&
     a.type === b.type &&
     a.parentToolUseId === b.parentToolUseId &&
-    a.createdAt === b.createdAt
+    a.createdAt === b.createdAt &&
+    (a.type !== 'prompt' || samePromptMode(a.payload, b.payload))
+  )
+}
+
+function samePromptMode(a: unknown, b: unknown): boolean {
+  const x = promptModeOf(a)
+  const y = promptModeOf(b)
+  return (
+    x.mode === y.mode &&
+    x.decision?.verdict === y.decision?.verdict &&
+    x.decision?.reason === y.decision?.reason
   )
 }
 

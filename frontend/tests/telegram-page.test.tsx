@@ -44,7 +44,7 @@ type User = {
   telegramUserId: number
   label: string | null
   displayName: string | null
-  defaultMode: 'code' | 'qa'
+  defaultMode: 'auto' | 'code' | 'qa'
   unreachableAt: string | null
   /** Both required on the GET, false by default, like the real route. */
   autoLink: boolean
@@ -1390,6 +1390,16 @@ test('the list shows each user’s id, label, display name, and an Unreachable b
       autoLinkAutomations: false,
       createdAt: '2026-12-01T00:00:00.000Z',
     },
+    {
+      telegramUserId: 77,
+      label: null,
+      displayName: null,
+      defaultMode: 'auto',
+      unreachableAt: null,
+      autoLink: false,
+      autoLinkAutomations: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    },
   ]
   await mount()
   const me = userRow(279058397)
@@ -1405,7 +1415,9 @@ test('the list shows each user’s id, label, display name, and an Unreachable b
   expect(
     (other.querySelector('input[aria-label="Label for user 42"]') as HTMLInputElement).value,
   ).toBe('')
-  expect(text(other.querySelector('[data-slot="select-value"]'))).toBe('Q&A')
+  // Stored as `qa`, shown as Talk.
+  expect(text(other.querySelector('[data-slot="select-value"]'))).toBe('Talk')
+  expect(text(userRow(77).querySelector('[data-slot="select-value"]'))).toBe('Auto')
 })
 
 test('an empty list says so', async () => {
@@ -1524,29 +1536,58 @@ test('another add failure shows the server message in an alert', async () => {
   expect(idField().value).toBe('42')
 })
 
-test('changing a user’s default mode PATCHes it', async () => {
-  users = [
-    {
-      telegramUserId: 42,
-      label: null,
-      displayName: null,
-      defaultMode: 'code',
-      unreachableAt: null,
-      autoLink: false,
-      autoLinkAutomations: false,
-      createdAt: '2026-12-01T00:00:00.000Z',
-    },
-  ]
-  await mount()
+const modeOptionLabels = () =>
+  [...document.body.querySelectorAll('[role="option"]')].map((el) => text(el))
+
+async function pickDefaultMode(label: string) {
   const trigger = userRow(42).querySelector('[aria-label="Default mode for user 42"]')
   await click(trigger, 'mode select')
   const option = [...document.body.querySelectorAll('[role="option"]')].find(
-    (el) => text(el) === 'Q&A',
+    (el) => text(el) === label,
   )
-  await click(option, 'Q&A option')
+  await click(option, `${label} option`)
+}
+
+test('changing a user’s default mode to Talk PATCHes the stored value, qa', async () => {
+  users = [oneUser({ label: null, defaultMode: 'code' })]
+  await mount()
+  await pickDefaultMode('Talk')
   expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { defaultMode: 'qa' } }])
   expectNoAutoLinkKeys(patchCalls[0])
-  expect(text(userRow(42).querySelector('[data-slot="select-value"]'))).toBe('Q&A')
+  expect(text(userRow(42).querySelector('[data-slot="select-value"]'))).toBe('Talk')
+})
+
+test('the default-mode picker offers Auto, Code, Talk in that order, and not Q&A', async () => {
+  users = [oneUser({ label: null, defaultMode: 'code' })]
+  await mount()
+  const trigger = userRow(42).querySelector('[aria-label="Default mode for user 42"]')
+  await click(trigger, 'mode select')
+  expect(modeOptionLabels()).toEqual(['Auto', 'Code', 'Talk'])
+})
+
+test('choosing Auto PATCHes defaultMode "auto", and the row then shows Auto', async () => {
+  users = [oneUser({ label: null, defaultMode: 'code' })]
+  await mount()
+  await pickDefaultMode('Auto')
+  expect(patchCalls).toEqual([{ path: { telegramUserId: 42 }, body: { defaultMode: 'auto' } }])
+  expectNoAutoLinkKeys(patchCalls[0])
+  expect(text(userRow(42).querySelector('[data-slot="select-value"]'))).toBe('Auto')
+})
+
+test('choosing the mode a user already has sends nothing', async () => {
+  users = [oneUser({ label: null, defaultMode: 'auto' })]
+  await mount()
+  await pickDefaultMode('Auto')
+  expect(patchCalls).toEqual([])
+})
+
+test('a failed default-mode save shows the error and the picker goes back to the stored mode', async () => {
+  users = [oneUser({ label: null, defaultMode: 'code' })]
+  await mount()
+  patchFailure = { status: 500, code: 'Database is down' }
+  await pickDefaultMode('Auto')
+  expect(text(userRow(42))).toContain('Database is down')
+  expect(text(userRow(42).querySelector('[data-slot="select-value"]'))).toBe('Code')
 })
 
 test('remove asks first; confirmed, it DELETEs the user and the row goes', async () => {

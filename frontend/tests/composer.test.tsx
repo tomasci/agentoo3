@@ -220,9 +220,11 @@ const SENDING = 'sessions.sending'
 // canStop/value, unlike attach/stop/send, so it shows up in every addon
 // assertion below that pins an exact list of labels.
 const TOGGLE = 'sessions.composerMode.source'
-// The Code / Q&A switch's two items. Text-only, so they have no aria-label to
-// find them by — `labelsIn` below names a button by its text when it has no
-// label, which is what lets the order assertions pin where the switch sits.
+// The Auto / Code / Talk switch's three items. Text-only, so they have no
+// aria-label to find them by — `labelsIn` below names a button by its text when
+// it has no label, which is what lets the order assertions pin where the switch
+// sits. `QA` is Talk: the key and the stored value are still `qa`.
+const AUTO = 'sessions.turnMode.auto'
 const CODE = 'sessions.turnMode.code'
 const QA = 'sessions.turnMode.qa'
 
@@ -466,7 +468,7 @@ test('a newline moves attach, the switch, the toggle and send into one block-end
   expect(block).not.toBeNull()
   expect(addon('inline-start')).toBeNull()
   expect(addon('inline-end')).toBeNull()
-  expect(labelsIn(block)).toEqual([ATTACH, CODE, QA, TOGGLE, SEND])
+  expect(labelsIn(block)).toEqual([ATTACH, AUTO, CODE, QA, TOGGLE, SEND])
 })
 
 test('expanded is sticky until the value is emptied; rows follow it; the textarea node never remounts', () => {
@@ -521,7 +523,7 @@ test('expanded with empty value but sending shows attach and the sending button 
   mount(props({ value: 'a\nb' }))
   render(props({ value: 'a\nb', sending: true }))
   const block = addon('block-end')
-  expect(labelsIn(block)).toEqual([ATTACH, CODE, QA, TOGGLE, SENDING])
+  expect(labelsIn(block)).toEqual([ATTACH, AUTO, CODE, QA, TOGGLE, SENDING])
 })
 
 // --- 8. paste / drop --------------------------------------------------------
@@ -918,7 +920,7 @@ test('compact with text: inline-end holds the toggle, then stop, then send, in t
   expect(end).not.toBeNull()
   expect(labelsIn(end)).toEqual([TOGGLE, STOP, SEND])
   // Attach is untouched, still on its own at the start.
-  expect(labelsIn(addon('inline-start'))).toEqual([ATTACH, CODE, QA])
+  expect(labelsIn(addon('inline-start'))).toEqual([ATTACH, AUTO, CODE, QA])
   expect(addon('block-end')).toBeNull()
 })
 
@@ -948,7 +950,7 @@ test('expanded: one block-end addon, attach first, then the toggle, stop and sen
   const block = blocks[0] ?? null
   expect(addon('inline-start')).toBeNull()
   expect(addon('inline-end')).toBeNull()
-  expect(labelsIn(block)).toEqual([ATTACH, CODE, QA, TOGGLE, STOP, SEND])
+  expect(labelsIn(block)).toEqual([ATTACH, AUTO, CODE, QA, TOGGLE, STOP, SEND])
 
   const toggle = byLabel(TOGGLE, block ?? container)
   const stop = byLabel(STOP, block ?? container)
@@ -965,7 +967,7 @@ test('expanded: one block-end addon, attach first, then the toggle, stop and sen
 test('expanded with an emptied-but-whitespace value: attach then the toggle then stop, no send', () => {
   mount(stopProps({ value: 'a\nb', canStop: true }))
   render(stopProps({ value: ' ', canStop: true }))
-  expect(labelsIn(addon('block-end'))).toEqual([ATTACH, CODE, QA, TOGGLE, STOP])
+  expect(labelsIn(addon('block-end'))).toEqual([ATTACH, AUTO, CODE, QA, TOGGLE, STOP])
 })
 
 test('stopping disables stop, and a click on it then calls nothing', () => {
@@ -1044,7 +1046,7 @@ test('toggling canStop never changes compact/expanded mode and never remounts th
   render(stopProps({ value: 'a\nb', canStop: false }))
   expect(textarea()).toBe(ta)
   expect(addon('block-end')).not.toBeNull()
-  expect(labelsIn(addon('block-end'))).toEqual([ATTACH, CODE, QA, TOGGLE, SEND])
+  expect(labelsIn(addon('block-end'))).toEqual([ATTACH, AUTO, CODE, QA, TOGGLE, SEND])
 })
 
 test('focus survives canStop toggling on and off', () => {
@@ -1154,7 +1156,7 @@ test('expanded: no block-start addon exists; the toggle sits in block-end, immed
   expect(addon('block-start')).toBeNull()
   const block = addon('block-end')
   expect(block).not.toBeNull()
-  expect(labelsIn(block)).toEqual([ATTACH, CODE, QA, MODE_TOGGLE, SEND])
+  expect(labelsIn(block)).toEqual([ATTACH, AUTO, CODE, QA, MODE_TOGGLE, SEND])
   const toggle = byLabel(MODE_TOGGLE, block ?? container)
   const send = byLabel(SEND, block ?? container)
   // Grouped with send, the same right-hand cluster stop shares when present
@@ -1272,7 +1274,7 @@ test('visual: scrollHeight alone never trips it — the visual surface never int
   expect(hasWrapped('visual', { clientHeight: 20, scrollHeight: 100, baseline: 20 })).toBe(false)
 })
 
-// --- 16. the Code / Q&A switch ----------------------------------------------
+// --- 16. the Auto / Code / Talk switch --------------------------------------
 //
 // Text-only items in a shadcn ToggleGroup, straight after attach in both
 // layouts. `turnMode` is controlled from outside (`SessionPage` owns it, see
@@ -1283,7 +1285,7 @@ const TURN_MODE_GROUP = 'sessions.turnMode.label'
 
 const turnGroup = () => {
   const g = q(`[data-slot="toggle-group"][aria-label="${TURN_MODE_GROUP}"]`)
-  if (!g) throw new Error('no Code / Q&A switch')
+  if (!g) throw new Error('no Auto / Code / Talk switch')
   return g
 }
 const turnItem = (label: string) => {
@@ -1296,13 +1298,15 @@ const pressedItems = () =>
     .filter((b) => b.getAttribute('aria-pressed') === 'true')
     .map((b) => b.textContent)
 
+type TurnModeValue = ComposerProps['turnMode']
+
 function StatefulTurnComposer(
   p: Omit<ComposerProps, 'turnMode' | 'onTurnModeChange'> & {
-    initial: 'code' | 'qa'
-    changes: ('code' | 'qa')[]
+    initial: TurnModeValue
+    changes: TurnModeValue[]
   },
 ) {
-  const [turnMode, setTurnMode] = useState<'code' | 'qa'>(p.initial)
+  const [turnMode, setTurnMode] = useState<TurnModeValue>(p.initial)
   return (
     <Composer
       {...p}
@@ -1315,7 +1319,7 @@ function StatefulTurnComposer(
   )
 }
 
-function mountStatefulTurn(initial: 'code' | 'qa', changes: ('code' | 'qa')[], o: Partial<ComposerProps> = {}) {
+function mountStatefulTurn(initial: TurnModeValue, changes: TurnModeValue[], o: Partial<ComposerProps> = {}) {
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -1330,12 +1334,12 @@ function mountStatefulTurn(initial: 'code' | 'qa', changes: ('code' | 'qa')[], o
   })
 }
 
-test('the switch is one labelled group whose only items are Code then Q&A, text only, no icon', () => {
+test('the switch is one labelled group whose only items are Auto, Code, then Talk, text only, no icon', () => {
   mount(props())
   const group = turnGroup()
   expect(group.getAttribute('role')).toBe('group')
   const items = qa<HTMLButtonElement>('button', group)
-  expect(items.map((b) => b.textContent)).toEqual([CODE, QA])
+  expect(items.map((b) => b.textContent)).toEqual([AUTO, CODE, QA])
   expect(qa('svg', group).length).toBe(0)
   for (const item of items) {
     expect(item.getAttribute('type')).toBe('button')
@@ -1377,22 +1381,34 @@ test('the switch is rendered in both layouts without ever being mounted twice', 
   expect(qa('[data-slot="toggle-group"]').length).toBe(1)
 })
 
-test('Code is pressed by default; turnMode "qa" presses Q&A instead, and only it', () => {
-  mount(props())
-  expect(pressedItems()).toEqual([CODE])
-  expect(turnItem(CODE).getAttribute('aria-pressed')).toBe('true')
+test('the turnMode prop decides which one item is pressed: auto, code or qa, and only it', () => {
+  mount(props({ turnMode: 'auto' }))
+  expect(pressedItems()).toEqual([AUTO])
+  expect(turnItem(AUTO).getAttribute('aria-pressed')).toBe('true')
+  expect(turnItem(CODE).getAttribute('aria-pressed')).toBe('false')
   expect(turnItem(QA).getAttribute('aria-pressed')).toBe('false')
+  render(props({ turnMode: 'code' }))
+  expect(pressedItems()).toEqual([CODE])
   render(props({ turnMode: 'qa' }))
   expect(pressedItems()).toEqual([QA])
 })
 
-test('clicking Q&A calls onTurnModeChange("qa") once, and never onSubmit', () => {
-  const picked: string[] = []
-  mount(props({ onTurnModeChange: (m) => picked.push(m) }))
-  act(() => {
-    turnItem(QA).click()
-  })
-  expect(picked).toEqual(['qa'])
+test('clicking each item reports its own mode once, and never calls onSubmit', () => {
+  for (const [item, mode] of [
+    [AUTO, 'auto'],
+    [CODE, 'code'],
+    [QA, 'qa'],
+  ] as const) {
+    const picked: string[] = []
+    // Pressed on a different item each time, so the click is a real change.
+    mount(props({ turnMode: mode === 'code' ? 'qa' : 'code', onTurnModeChange: (m) => picked.push(m) }))
+    act(() => {
+      turnItem(item).click()
+    })
+    expect(picked).toEqual([mode])
+    unmount()
+    document.body.replaceChildren()
+  }
   expect(calls.onSubmit).toBe(0)
 })
 
@@ -1407,7 +1423,7 @@ test('clicking the already-selected item calls nothing', () => {
 })
 
 test('the selection can never be emptied: re-clicking the selected item leaves it selected', () => {
-  const changes: ('code' | 'qa')[] = []
+  const changes: TurnModeValue[] = []
   mountStatefulTurn('code', changes)
   act(() => {
     turnItem(QA).click()
@@ -1470,7 +1486,7 @@ test('mousedown on an item is default-prevented, so the caret stays in the text 
   mount(props({ mode: 'raw' }))
   const ta = textarea()
   ta.focus()
-  for (const label of [CODE, QA]) {
+  for (const label of [AUTO, CODE, QA]) {
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     act(() => {
       turnItem(label).dispatchEvent(ev)
@@ -1482,7 +1498,7 @@ test('mousedown on an item is default-prevented, so the caret stays in the text 
 
 test('the items match the icon-xs buttons beside them: h-6 and text-xs, not shadcn sm\'s h-7', () => {
   mount(props())
-  for (const label of [CODE, QA]) {
+  for (const label of [AUTO, CODE, QA]) {
     const item = turnItem(label)
     expect(item.classList.contains('h-6')).toBe(true)
     expect(item.classList.contains('h-7')).toBe(false)
@@ -1508,8 +1524,8 @@ const key = async (el: HTMLElement, k: string) => {
   })
 }
 
-test('keyboard: ArrowRight to Q&A then Space selects it; ArrowLeft back to Code then Space selects Code', async () => {
-  const changes: ('code' | 'qa')[] = []
+test('keyboard: ArrowRight to Talk then Space selects it; ArrowLeft back to Code then Space selects Code', async () => {
+  const changes: TurnModeValue[] = []
   mountStatefulTurn('code', changes)
   const code = turnItem(CODE)
   await act(async () => {
@@ -1532,8 +1548,23 @@ test('keyboard: ArrowRight to Q&A then Space selects it; ArrowLeft back to Code 
   expect(pressedItems()).toEqual([CODE])
 })
 
+test('keyboard: ArrowLeft from Code reaches Auto, and Space selects it', async () => {
+  const changes: TurnModeValue[] = []
+  mountStatefulTurn('code', changes)
+  const code = turnItem(CODE)
+  await act(async () => {
+    code.focus()
+  })
+  await key(code, 'ArrowLeft')
+  expect(document.activeElement).toBe(turnItem(AUTO))
+  expect(changes).toEqual([])
+  await key(turnItem(AUTO), ' ')
+  expect(changes).toEqual(['auto'])
+  expect(pressedItems()).toEqual([AUTO])
+})
+
 test('keyboard: Space on the already-selected item keeps it selected and reports nothing', async () => {
-  const changes: ('code' | 'qa')[] = []
+  const changes: TurnModeValue[] = []
   mountStatefulTurn('qa', changes)
   const item = turnItem(QA)
   await act(async () => {
@@ -1545,7 +1576,7 @@ test('keyboard: Space on the already-selected item keeps it selected and reports
 })
 
 test('keyboard: Space on an item never submits, even with a sendable draft', async () => {
-  const changes: ('code' | 'qa')[] = []
+  const changes: TurnModeValue[] = []
   mountStatefulTurn('code', changes, { value: 'a draft', canSend: true })
   const item = turnItem(QA)
   await act(async () => {
@@ -1574,8 +1605,8 @@ test('expanded and running: the switch is still enabled, text only, and clicking
   expect(calls.onSubmit).toBe(0)
 })
 
-test('a selected Q&A survives the compact -> expanded reflow (same pressed item after the newline)', () => {
-  const changes: ('code' | 'qa')[] = []
+test('a selected Talk survives the compact -> expanded reflow (same pressed item after the newline)', () => {
+  const changes: TurnModeValue[] = []
   mountStatefulTurn('code', changes, { value: 'one line' })
   act(() => {
     turnItem(QA).click()

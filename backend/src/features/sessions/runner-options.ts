@@ -303,7 +303,7 @@ export function qaReadOnlyHook(): HookCallbackMatcher {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
         permissionDecisionReason:
-          "Q&A mode: this turn is answer-only, so files cannot be changed. Answer the user's message instead.",
+          "Talk mode: this turn is answer-only, so files cannot be changed. Answer the user's message instead.",
       },
     }
   }

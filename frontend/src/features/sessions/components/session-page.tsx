@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useAtom } from 'jotai'
 import { InfoIcon, OctagonXIcon } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEditorStop } from '@/features/editor'
 import { apiErrorMessage } from '@/features/projects/lib/api-error'
@@ -223,8 +223,8 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   // markdown expects every session's composer to open that way, not just
   // the one they were last on.
   const [composerMode, setComposerMode] = useAtom(composerModeAtom)
-  // Code or Q&A for the next message — per session and in memory only, see
-  // use-turn-mode.ts.
+  // Auto, Code or Talk for the next message — per session and in memory only,
+  // see use-turn-mode.ts.
   const [turnMode, setTurnMode] = useTurnMode(sessionId)
 
   const [error, setError] = useState<string | null>(null)
@@ -700,12 +700,14 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
     // running turn carries the mode it was sent with, not whatever the switch
     // says by the time that turn finishes. Code sends no `mode` at all — the
     // body stays exactly the `{ text }` it always was, and the backend's own
-    // default is what makes that Code. The text itself is never touched: what
-    // the agent is told about a Q&A turn is the backend's to add.
+    // default is what makes that Code. Auto is sent as such and decided by the
+    // backend when the message's turn starts, never guessed here. The text
+    // itself is never touched: what the agent is told about a Talk turn is the
+    // backend's to add.
     send.mutate(
       {
         path: { id: sessionId },
-        body: turnMode === 'qa' ? { text: value, mode: turnMode } : { text: value },
+        body: turnMode === 'code' ? { text: value } : { text: value, mode: turnMode },
       },
       {
         onSuccess: () => {
@@ -724,6 +726,26 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
       },
     )
   }
+
+  // "Run as Code" under a message Auto ran as Talk: the same text, sent again
+  // the way the composer sends one, with the mode that lets the agent change
+  // things. A stable function because `Transcript` is memoised and would
+  // otherwise re-render on every keystroke in the composer — `send.mutate` is
+  // stable. Nothing is written to the draft and nothing needs handing back on
+  // failure: the text is still in the transcript, so a failed send only shows
+  // the same error line the composer's does.
+  const sendMessage = send.mutate
+  const runAsCode = useCallback(
+    (text: string) => {
+      setError(null)
+      pinned.current = true
+      sendMessage(
+        { path: { id: sessionId }, body: { text, mode: 'code' } },
+        { onError: (e) => setError(apiErrorMessage(e, t('sessions.sendFailed'))) },
+      )
+    },
+    [sendMessage, sessionId, t],
+  )
 
   // Full-bleed route (see root-layout.tsx's `isFullBleedPath`): the shell
   // hands this page zero padding of its own, so every render path — not just
@@ -1154,6 +1176,10 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
               messages={messages.messages}
               sessionId={sessionId}
               projectId={data.projectId}
+              // Only once the turn is over: while it is queued or running the
+              // message is still pending or being worked on as Talk.
+              onRunAsCode={busy ? undefined : runAsCode}
+              runAsCodeDisabled={send.isPending}
             />
           </div>
         )}

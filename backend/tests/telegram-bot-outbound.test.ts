@@ -6,6 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import './setup-env'
 import { createAllowlistWatcher } from '../src/features/telegram/allowlist'
 import { t } from '../src/features/telegram/i18n'
+import { CURRENT_MODE_MARK } from '../src/features/telegram/keyboards'
 import { createOutbound } from '../src/features/telegram/outbound'
 import { createBot } from '../src/features/telegram/poller'
 import {
@@ -299,7 +300,17 @@ describe('turn finals', () => {
     expect(buttons.find((b) => b.web_app)?.web_app?.url).toBe(
       `${BASE_URL}/projects/${PROJECT_ID}/sessions/${SESSION_ID}`,
     )
-    expect(callbackDataOf(answer?.params ?? {})).toEqual([`m:${s.a.id}:q`])
+    // Auto · Code · Talk, one row, the topic's own mode (the default, Auto) marked.
+    expect(buttonsOf(answer?.params ?? {}).flatMap((b) => (b.callback_data ? [b.text] : []))).toEqual([
+      `${CURRENT_MODE_MARK}Auto`,
+      'Code',
+      'Talk',
+    ])
+    expect(callbackDataOf(answer?.params ?? {})).toEqual([
+      `m:${s.a.id}:a`,
+      `m:${s.a.id}:c`,
+      `m:${s.a.id}:q`,
+    ])
     expect(cursorAtSend).toBe(4)
     expect(s.world.topics.get(s.a.id)?.lastRelayedSeq).toBe(5)
     // The summary edit came before the answer and took the buttons away.

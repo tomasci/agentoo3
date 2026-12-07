@@ -141,6 +141,13 @@
       "when": 1796576165080,
       "tag": "0019_lovely_la_nuit",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796632194854,
+      "tag": "0020_telegram_auto_mode_default",
+      "breakpoints": true
     }
   ]
 }

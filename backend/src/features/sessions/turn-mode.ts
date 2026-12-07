@@ -9,33 +9,61 @@
 // The same goes for the one other thing a prompt can be wrapped in: the summary
 // a compacted session starts from (withCompactedContext, below).
 
-import { type CompactContextPayload, compactContextPayloadSchema, type TurnMode } from './schema'
+import {
+  type CompactContextPayload,
+  compactContextPayloadSchema,
+  type RequestedMode,
+  type TurnMode,
+} from './schema'
 
 /**
- * Prepended to a Q&A turn's prompt, never to the stored message: the
+ * Prepended to a Talk ('qa') turn's prompt, never to the stored message: the
  * transcript renders `payload.text`, so the operator keeps seeing only what
  * they typed.
  *
  * Asking is not what keeps the turn read-only — `optionsFor` denies the writes
- * in Q&A mode regardless — but without it the agent spends the turn trying
+ * in this mode regardless — but without it the agent spends the turn trying
  * edits that are refused and then reports the refusals, instead of answering.
+ * It names greetings and feedback as well as questions because a message
+ * like "hi" or "thanks" is exactly what this mode is for, and calling every
+ * one of them "a question" had the agent hunting for one to answer.
  */
 export const QA_MODE_INSTRUCTION =
-  "[Q&A mode] The user's message below is a question or a note, not a task. Answer it conversationally, using everything already in this conversation. Do not edit, create, or delete files, do not run commands that change state (no commits, installs, migrations, builds that write files, or service/container changes), do not delegate work that would make changes, and do not make any other modifications. You may read files and inspect the project to answer accurately. This applies to this message only."
+  "[Talk mode] The user's message below is conversation, not a task: a question, a greeting, a note or feedback. Answer it conversationally, using everything already in this conversation. Do not edit, create, or delete files, do not run commands that change state (no commits, installs, migrations, builds that write files, or service/container changes), do not delegate work that would make changes, and do not make any other modifications. You may read files and inspect the project to answer accurately. This applies to this message only."
+
+/** The `mode` key of a stored prompt payload, if there is one. */
+function storedModeOf(payload: unknown): unknown {
+  return typeof payload === 'object' && payload !== null
+    ? (payload as { mode?: unknown }).mode
+    : undefined
+}
 
 /**
- * Which mode a stored prompt payload asks for. Anything but an explicit
- * `mode: 'qa'` is Code: every prompt row written before this existed has no
- * `mode` at all, and a payload is JSON read back from the database, so a
- * malformed one must degrade to the permissive default the app has always run
- * with rather than throw in the middle of claiming a turn.
+ * Which mode a stored prompt payload was *sent* with, before auto is
+ * resolved. Only the worker needs this, to know whether to ask the router;
+ * everything that decides permissions reads `turnModeOf` instead.
+ */
+export function requestedModeOf(payload: unknown): RequestedMode {
+  const mode = storedModeOf(payload)
+  return mode === 'auto' || mode === 'qa' ? mode : 'code'
+}
+
+/**
+ * Which mode a stored prompt payload runs in. A missing or unrecognised
+ * `mode` is Code: every prompt row written before modes existed has no `mode`
+ * at all, and a payload is JSON read back from the database, so a malformed
+ * one must degrade to the default the app has always run with rather than
+ * throw in the middle of claiming a turn.
+ *
+ * An explicit 'auto' is the exception, and reads as Talk. It is a value this
+ * app writes, and finding it here means the router has not resolved it — the
+ * worker died between claiming the prompt and recording the decision, or the
+ * decision's write failed. Running an undecided message with full write
+ * permissions is the one outcome auto mode exists to prevent.
  */
 export function turnModeOf(payload: unknown): TurnMode {
-  return typeof payload === 'object' &&
-    payload !== null &&
-    (payload as { mode?: unknown }).mode === 'qa'
-    ? 'qa'
-    : 'code'
+  const mode = storedModeOf(payload)
+  return mode === 'qa' || mode === 'auto' ? 'qa' : 'code'
 }
 
 /**

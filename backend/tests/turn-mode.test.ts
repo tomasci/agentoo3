@@ -1,5 +1,6 @@
-// Q&A mode's pure parts: which mode a stored payload means, what prompt a mode
-// produces, what the request body accepts, and what the read-only hook refuses.
+// Q&A (Talk) mode's pure parts: which mode a stored payload means, what prompt
+// a mode produces, what the request body accepts, and what the read-only hook
+// refuses. Auto mode's router has its own file, auto-mode.test.ts.
 //
 // What reaches the SDK and the database is covered where those are already
 // faked: runner-options-turn-mode.test.ts (optionsFor, through a child
@@ -11,6 +12,7 @@ import './setup-env'
 import { qaReadOnlyHook } from '../src/features/sessions/runner-options'
 import {
   compactContextPayloadSchema,
+  requestedModeSchema,
   sendMessageSchema,
   turnModeSchema,
 } from '../src/features/sessions/schema'
@@ -19,6 +21,7 @@ import {
   compactContextOf,
   composeTurnPrompt,
   QA_MODE_INSTRUCTION,
+  requestedModeOf,
   turnModeOf,
   withCompactedContext,
 } from '../src/features/sessions/turn-mode'
@@ -60,6 +63,38 @@ test('anything that is not a payload with mode qa falls back to Code, never thro
   }
 })
 
+test("an unresolved mode: 'auto' runs as Q&A, never as Code", () => {
+  // 'auto' is ours, and reaching turnModeOf undecided means the decision never
+  // landed (a worker died mid-claim). Undecided must not mean write access.
+  expect(turnModeOf({ text: 'yes', mode: 'auto' })).toBe('qa')
+  // Only the exact value: anything else unrecognised keeps the old default.
+  expect(turnModeOf({ text: 'yes', mode: 'AUTO' })).toBe('code')
+})
+
+test('a decided auto prompt runs in the mode it was decided as', () => {
+  const decided = (mode: string) => ({
+    text: 'yes',
+    mode,
+    modeDecision: { verdict: 'make_changes', reason: 'approves the fix' },
+  })
+  expect(turnModeOf(decided('code'))).toBe('code')
+  expect(turnModeOf(decided('qa'))).toBe('qa')
+})
+
+// --- requestedModeOf ----------------------------------------------------------
+
+test('requestedModeOf tells auto apart from the two turn modes', () => {
+  expect(requestedModeOf({ text: 'yes', mode: 'auto' })).toBe('auto')
+  expect(requestedModeOf({ text: 'why?', mode: 'qa' })).toBe('qa')
+  expect(requestedModeOf({ text: 'do it', mode: 'code' })).toBe('code')
+  expect(requestedModeOf({ text: 'do it' })).toBe('code')
+  // Decided: the stored mode is the decision, so it is never asked again.
+  expect(requestedModeOf({ text: 'yes', mode: 'code', modeDecision: {} })).toBe('code')
+  for (const garbage of [undefined, null, 'auto', [], { mode: 'AUTO' }, { mode: ['auto'] }]) {
+    expect(requestedModeOf(garbage)).toBe('code')
+  }
+})
+
 // --- composeTurnPrompt --------------------------------------------------------
 
 /** What the worker built inline before modes existed, kept here to compare against. */
@@ -96,7 +131,7 @@ test('Q&A with an announcement orders announcement, instruction, message — use
 
 test('the Code prompt never carries the Q&A instruction', () => {
   expect(composeTurnPrompt({ announcement: 'note', text: 'go', mode: 'code' })).not.toContain(
-    '[Q&A mode]',
+    '[Talk mode]',
   )
 })
 
@@ -104,7 +139,7 @@ test('the instruction is the agreed text, word for word', () => {
   // Pinned verbatim: it is a prompt other people read and tune, and a silent
   // reword is a behaviour change nothing else would catch.
   expect(QA_MODE_INSTRUCTION).toBe(
-    "[Q&A mode] The user's message below is a question or a note, not a task. Answer it conversationally, using everything already in this conversation. Do not edit, create, or delete files, do not run commands that change state (no commits, installs, migrations, builds that write files, or service/container changes), do not delegate work that would make changes, and do not make any other modifications. You may read files and inspect the project to answer accurately. This applies to this message only.",
+    "[Talk mode] The user's message below is conversation, not a task: a question, a greeting, a note or feedback. Answer it conversationally, using everything already in this conversation. Do not edit, create, or delete files, do not run commands that change state (no commits, installs, migrations, builds that write files, or service/container changes), do not delegate work that would make changes, and do not make any other modifications. You may read files and inspect the project to answer accurately. This applies to this message only.",
   )
 })
 
@@ -115,13 +150,14 @@ test('a body with only text is still valid, and means Code', () => {
   expect(sendMessageSchema.parse({ text: 'hello' })).toEqual({ text: 'hello', mode: 'code' })
 })
 
-test("mode 'code' and 'qa' are accepted as sent", () => {
+test("mode 'auto', 'code' and 'qa' are accepted as sent", () => {
+  expect(sendMessageSchema.parse({ text: 'hello', mode: 'auto' }).mode).toBe('auto')
   expect(sendMessageSchema.parse({ text: 'hello', mode: 'code' }).mode).toBe('code')
   expect(sendMessageSchema.parse({ text: 'hello', mode: 'qa' }).mode).toBe('qa')
 })
 
 test('any other mode is rejected at the boundary', () => {
-  for (const mode of ['plan', 'QA', 'Q&A', '', null, 1, true, ['qa'], {}]) {
+  for (const mode of ['plan', 'QA', 'Q&A', 'AUTO', 'talk', '', null, 1, true, ['qa'], {}]) {
     expect(sendMessageSchema.safeParse({ text: 'hello', mode }).success).toBe(false)
   }
 })
@@ -132,8 +168,14 @@ test('text is still required, and still bounded, whatever the mode', () => {
   expect(sendMessageSchema.safeParse({ text: 'x'.repeat(100_001), mode: 'qa' }).success).toBe(false)
 })
 
-test('turnModeSchema is exactly the two modes', () => {
+test('turnModeSchema is exactly the two modes a turn can run in', () => {
+  // No 'auto': it is resolved before a turn runs, and keeping it out of this
+  // type is what stops an undecided message reaching optionsFor.
   expect(turnModeSchema.options).toEqual(['code', 'qa'])
+})
+
+test('requestedModeSchema is the two turn modes plus auto', () => {
+  expect(requestedModeSchema.options).toEqual(['auto', 'code', 'qa'])
 })
 
 // --- qaReadOnlyHook -----------------------------------------------------------
@@ -162,7 +204,7 @@ test('every direct file-writing tool is denied, with a reason the model can act 
     const out = decision(await fire('PreToolUse', tool, { file_path: '/work/a.ts' }))
     expect(out?.hookEventName).toBe('PreToolUse')
     expect(out?.permissionDecision).toBe('deny')
-    expect(String(out?.permissionDecisionReason)).toContain('Q&A mode')
+    expect(String(out?.permissionDecisionReason)).toContain('Talk mode')
     expect(String(out?.permissionDecisionReason)).toContain('Answer')
   }
 })

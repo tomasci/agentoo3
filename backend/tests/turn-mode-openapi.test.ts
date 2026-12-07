@@ -12,7 +12,7 @@ import { expect, test } from 'bun:test'
 
 const BACKEND_DIR = new URL('..', import.meta.url).pathname
 
-test('mode is an optional code|qa enum on the send-message request body', async () => {
+test('mode is an optional auto|code|qa enum on the send-message request body', async () => {
   const proc = Bun.spawn(['bun', 'run', 'openapi'], {
     cwd: BACKEND_DIR,
     env: { ...process.env, DATABASE_URL: 'unused', REDIS_URL: 'unused' },
@@ -50,7 +50,7 @@ test('mode is an optional code|qa enum on the send-message request body', async 
   const schema = body?.content['application/json'].schema
 
   expect(schema?.required).toEqual(['text'])
-  expect(schema?.properties.mode?.enum).toEqual(['code', 'qa'])
+  expect(schema?.properties.mode?.enum).toEqual(['auto', 'code', 'qa'])
   expect(schema?.properties.mode?.default).toBe('code')
   expect(schema?.properties.text?.type).toBe('string')
 })

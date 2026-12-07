@@ -945,7 +945,7 @@ describe('SessionPage', () => {
     expect(JSON.parse(localStorage.getItem(draftKey('s-send')) ?? 'null')).toEqual({ text: typed, fileIds: [] })
     await pressKey({ key: 'Enter' })
     await settle()
-    expect(sends.map((s) => s.body)).toEqual([{ text: typed }])
+    expect(sends.map((s) => s.body)).toEqual([{ text: typed, mode: 'auto' }])
     expect(doc()).toBe('')
     expect(localStorage.getItem(draftKey('s-send'))).toBeNull()
   })

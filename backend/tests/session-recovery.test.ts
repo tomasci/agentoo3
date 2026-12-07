@@ -300,6 +300,41 @@ mock.module(`${B}/features/sessions/runner-options.ts`, () => ({
   },
 }))
 
+// Forwarding once more: auto-mode.test.ts imports the real module. Only
+// `resolveAutoMode` is replaced, and only while this file runs — the real one
+// reads the transcript and starts a Claude Code subprocess to decide.
+interface AutoArgs {
+  sessionId: string
+  promptId: string
+  text: string
+  signal?: AbortSignal
+}
+interface AutoDecision {
+  mode: 'code' | 'qa'
+  verdict: 'make_changes' | 'read_only' | 'unclear' | 'failed'
+  reason: string
+  costUsd: number
+}
+const TO_CODE: AutoDecision = {
+  mode: 'code',
+  verdict: 'make_changes',
+  reason: 'approves the offered fix',
+  costUsd: 0,
+}
+/** What each turn asked the router, and what the router does when asked. */
+let autoCalls: AutoArgs[] = []
+let autoBehaviour: (args: AutoArgs) => Promise<AutoDecision> = async () => TO_CODE
+const realAutoMode = await import(`${B}/features/sessions/auto-mode.ts`)
+const realResolveAutoMode = realAutoMode.resolveAutoMode
+mock.module(`${B}/features/sessions/auto-mode.ts`, () => ({
+  ...realAutoMode,
+  resolveAutoMode: async (...args: Parameters<typeof realResolveAutoMode>) => {
+    if (!quiet) return realResolveAutoMode(...args)
+    autoCalls.push(args[0])
+    return autoBehaviour(args[0])
+  },
+}))
+
 const { recover, runTurn } = await import(`${B}/queue/session-run.worker.ts`)
 const { QA_MODE_INSTRUCTION } = await import(`${B}/features/sessions/turn-mode.ts`)
 
@@ -331,6 +366,8 @@ afterEach(() => {
   updateSets = []
   claimedRow.sdkSessionId = null
   turnBehaviour = () => empty()
+  autoCalls = []
+  autoBehaviour = async () => TO_CODE
 })
 
 const rowsOfType = (type: string) => written.filter((r) => r.type === type)
@@ -1327,7 +1364,7 @@ test('Code then Q&A then Code: the mode flips on every turn and back again', asy
   expect(queryCalls[0]?.prompt).toBe('now fix it')
   expect(queryCalls[1]?.prompt).toBe(`${QA_MODE_INSTRUCTION}\n\nwhy is the loader slow?`)
   expect(queryCalls[2]?.prompt).toBe('now fix it')
-  for (const i of [0, 2]) expect(queryCalls[i]?.prompt).not.toContain('[Q&A mode]')
+  for (const i of [0, 2]) expect(queryCalls[i]?.prompt).not.toContain('[Talk mode]')
 })
 
 test('a Q&A message queued behind a running Code turn drains as Q&A, and the Code turn stayed Code', async () => {
@@ -1391,6 +1428,112 @@ test('a continuation written by a killed Code turn runs as Code when the next tu
 
   expect(optionsCalls.map((args) => args[4])).toEqual(['code', 'code'])
   expect(queryCalls[1]?.prompt).toBe(String((continuation.payload as Row).text))
+})
+
+// --- auto mode --------------------------------------------------------------------
+//
+// A prompt sent as 'auto' is decided when its turn starts, by the router in
+// auto-mode.ts (replaced above). The wiring is what is pinned here: the decision
+// comes before anything is built for the SDK, its answer is the mode the turn
+// runs in, and every way of not getting an answer runs nothing as Code.
+
+const AUTO_PROMPT = { id: 'msg-1', seq: 4, payload: { text: 'yep', mode: 'auto' } }
+
+test('an auto prompt the router sends to Code runs as Code with the bare text', async () => {
+  pending = [AUTO_PROMPT]
+  turnBehaviour = succeeds
+
+  await runTurn({ sessionId: 'sess-1' })
+
+  expect(autoCalls).toHaveLength(1)
+  expect(autoCalls[0]).toMatchObject({ sessionId: 'sess-1', promptId: 'msg-1', text: 'yep' })
+  // The turn's own signal, so Stop reaches the decision too.
+  expect(autoCalls[0]?.signal).toBeInstanceOf(AbortSignal)
+  expect(optionsCalls.map((args) => args[4])).toEqual(['code'])
+  expect(queryCalls.map((q) => q.prompt)).toEqual(['yep'])
+  expect(statuses.at(-1)?.status).toBe('completed')
+})
+
+test('an auto prompt the router sends to Talk runs read-only with the instruction', async () => {
+  pending = [{ id: 'msg-1', seq: 4, payload: { text: 'hi', mode: 'auto' } }]
+  turnBehaviour = succeeds
+  autoBehaviour = async () => ({ mode: 'qa', verdict: 'read_only', reason: 'a greeting', costUsd: 0 })
+
+  await runTurn({ sessionId: 'sess-1' })
+
+  expect(optionsCalls.map((args) => args[4])).toEqual(['qa'])
+  expect(queryCalls.map((q) => q.prompt)).toEqual([`${QA_MODE_INSTRUCTION}\n\nhi`])
+})
+
+test('the decision is made before any options are built or anything reaches the SDK', async () => {
+  pending = [AUTO_PROMPT]
+  turnBehaviour = succeeds
+  const seenWhenAsked: number[] = []
+  autoBehaviour = async () => {
+    seenWhenAsked.push(optionsCalls.length, queryCalls.length)
+    return TO_CODE
+  }
+
+  await runTurn({ sessionId: 'sess-1' })
+
+  expect(seenWhenAsked).toEqual([0, 0])
+})
+
+test('a prompt sent as Code or Talk never asks the router', async () => {
+  turnBehaviour = succeeds
+  for (const row of [CODE_ROW, QA_PROMPT]) {
+    pending = [row]
+    await runTurn({ sessionId: 'sess-1' })
+  }
+
+  expect(autoCalls).toEqual([])
+  expect(optionsCalls.map((args) => args[4])).toEqual(['code', 'qa'])
+})
+
+test('a decision that cannot be recorded fails the turn before anything runs', async () => {
+  // resolveAutoMode never throws over the model call itself (that is a
+  // 'failed' verdict, run as Talk); what can throw is the database under it.
+  pending = [AUTO_PROMPT]
+  turnBehaviour = succeeds
+  autoBehaviour = async () => {
+    throw new Error(DB_DOWN)
+  }
+
+  await runTurn({ sessionId: 'sess-1' })
+
+  expect(optionsCalls).toEqual([])
+  expect(queryCalls).toEqual([])
+  expect(statuses.at(-1)?.status).toBe('failed')
+  expect(lastError()).toContain(DB_DOWN)
+})
+
+test('Stop pressed while the mode is being chosen interrupts the turn before it runs', async () => {
+  pending = [AUTO_PROMPT]
+  turnBehaviour = succeeds
+  autoBehaviour = async (args) => {
+    for (const interrupt of interrupters) interrupt({ kind: 'interrupt' })
+    expect(args.signal?.aborted).toBe(true)
+    return { mode: 'qa', verdict: 'failed', reason: 'Call was cancelled by its caller', costUsd: 0 }
+  }
+
+  await runTurn({ sessionId: 'sess-1' })
+
+  expect(optionsCalls).toEqual([])
+  expect(queryCalls).toEqual([])
+  expect(statuses.at(-1)?.status).toBe('interrupted')
+})
+
+test('a kill during an auto turn the router sent to Talk continues as Talk', async () => {
+  // The continuation inherits the *decided* mode, so an auto message that was
+  // judged a question cannot come back from a crash with write permissions.
+  transcript = [spoken]
+  pending = [AUTO_PROMPT]
+  autoBehaviour = async () => ({ mode: 'qa', verdict: 'unclear', reason: 'could be either', costUsd: 0 })
+  turnBehaviour = () => throwing(KILLED)
+
+  await runTurn({ sessionId: 'sess-1' })
+
+  expect(rowsOfType('prompt')[0]?.payload).toMatchObject({ auto: true, mode: 'qa' })
 })
 
 // --- seeding a compacted session's first turn ------------------------------------

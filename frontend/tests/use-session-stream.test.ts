@@ -133,13 +133,15 @@ test('each of the compared scalars, changed on its own, produces a new array', (
 
 test('a different payload at an existing seq is DELIBERATELY ignored', () => {
   // Documenting the contract, not endorsing it: sameMessage does not look at
-  // `payload`, because the backend writes it once at insert and its only
-  // in-place UPDATE on the messages table sets `pending` (session-run.worker
-  // `.update(messages).set({ pending: false })`). Nothing else can make a
-  // payload differ at a seq that already arrived — so the cheap comparison is
-  // exact *given that backend*. If a future write patches `payload`, this
-  // test is the one that will say so, and it fails loudly rather than the UI
-  // silently showing stale text.
+  // `payload`, because the backend writes it once at insert and its in-place
+  // UPDATEs on the messages table set `pending` (session-run.worker
+  // `.update(messages).set({ pending: false })`) — and, for a prompt sent as
+  // Auto, merge the mode decision into the payload, which is the one payload
+  // sameMessage does look at (next test). Nothing else can make a payload
+  // differ at a seq that already arrived — so the cheap comparison is exact
+  // *given that backend*. If a future write patches `payload`, this test is
+  // the one that will say so, and it fails loudly rather than the UI silently
+  // showing stale text.
   const list = transcript(3)
   const original = list[1]
   if (!original) throw new Error('fixture')
@@ -153,6 +155,64 @@ test('a different payload at an existing seq is DELIBERATELY ignored', () => {
   expect(next[1]).not.toBe(rewritten)
   expect(JSON.stringify(next[1]?.payload)).toContain('body 1')
   expect(JSON.stringify(next[1]?.payload)).not.toContain('REWRITTEN')
+})
+
+// An Auto prompt is published twice at one seq: as sent (`mode: 'auto'`), then
+// again when its turn starts and Auto has decided. When the turn start also
+// published it for its attachments, `pending` has already flipped by then, so
+// the decision arrives with every scalar unchanged and the payload is the only
+// thing that moved.
+const autoPrompt = (payload: unknown, o: Partial<M> = {}) =>
+  msg({ seq: 3, type: 'prompt', payload, ...o })
+
+test('a prompt turning from pending Auto into decided is taken even though no scalar changed', () => {
+  const sent = autoPrompt({ text: 'fix it', mode: 'auto' })
+  const list = [...transcript(3), sent]
+  const decided = {
+    ...sent,
+    payload: { text: 'fix it', mode: 'qa', modeDecision: { verdict: 'unclear', reason: 'could be either' } },
+  }
+
+  const next = mergeSessionMessages(list, [decided])
+
+  expect(next).not.toBe(list)
+  expect(next[3]).toBe(decided)
+  expect(next.slice(0, 3)).toEqual(list.slice(0, 3))
+  for (let i = 0; i < 3; i++) expect(next[i]).toBe(list[i])
+})
+
+test('a changed verdict or reason on a decided prompt is taken, and so is the mode it ran in', () => {
+  const decision = (verdict: string, reason: string) => ({ verdict, reason })
+  const base = autoPrompt({ text: 'x', mode: 'qa', modeDecision: decision('read_only', 'a question') })
+  for (const payload of [
+    { text: 'x', mode: 'qa', modeDecision: decision('failed', 'a question') },
+    { text: 'x', mode: 'qa', modeDecision: decision('read_only', 'another reason') },
+    { text: 'x', mode: 'code', modeDecision: decision('read_only', 'a question') },
+  ]) {
+    const list = [base]
+    const next = mergeSessionMessages(list, [{ ...base, payload }])
+    expect(next).not.toBe(list)
+  }
+})
+
+test('a prompt replayed with its mode and decision unchanged is still a no-op', () => {
+  for (const payload of [
+    { text: 'x' },
+    { text: 'x', mode: 'qa' },
+    { text: 'x', mode: 'auto' },
+    { text: 'x', mode: 'code', modeDecision: { verdict: 'make_changes', reason: 'r' } },
+  ]) {
+    const list = [autoPrompt(payload)]
+    expect(mergeSessionMessages(list, rewire(list))).toBe(list)
+  }
+})
+
+test('a prompt\'s text is not compared: only its mode and decision are', () => {
+  // Prompts are never edited, so comparing the text would cost a walk of up to
+  // 100k characters per replayed prompt for a change that cannot happen.
+  const base = autoPrompt({ text: 'original', mode: 'auto' })
+  const list = [base]
+  expect(mergeSessionMessages(list, [{ ...base, payload: { text: 'edited', mode: 'auto' } }])).toBe(list)
 })
 
 test('a payload change riding along with a scalar change is NOT lost', () => {

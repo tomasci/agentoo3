@@ -10,7 +10,7 @@
 // queues them per chat), so nothing here has to guard against two messages of
 // one conversation running at once.
 
-import type { TurnMode } from '@/features/sessions/schema'
+import type { RequestedMode } from '@/features/sessions/schema'
 import { AppError } from '@/lib/errors'
 import type { TelegramTopic } from './bindings'
 import { decodeCallback } from './callbacks'
@@ -41,6 +41,26 @@ import { describeError } from './runtime'
 
 /** Telegram will not let a bot download a file over this, whatever the size says. */
 export const TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024
+
+/** The mode `/mode <word>` names. Talk was called Q&A, so `qa` still works and
+ * means the same (as `/qa` does for `/talk`). */
+function modeNamed(word: string): RequestedMode | null {
+  switch (word.toLowerCase()) {
+    case 'auto':
+      return 'auto'
+    case 'code':
+      return 'code'
+    case 'talk':
+    case 'qa':
+      return 'qa'
+    default:
+      return null
+  }
+}
+
+/** What a mode is confirmed with: the reply to /auto, /code, /talk, and the button's toast. */
+const MODE_REPLY = { auto: 'mode.auto', code: 'mode.code', qa: 'mode.qa' } as const
+const MODE_TOAST = { auto: 'toast.modeAuto', code: 'toast.modeCode', qa: 'toast.modeQa' } as const
 
 /** How long an album is waited on for another picture before its prompt is sent. */
 export const MEDIA_GROUP_SETTLE_MS = 1_200
@@ -167,13 +187,13 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
 
   // --- topics --------------------------------------------------------------------
 
-  async function setMode(topic: TelegramTopic, mode: TurnMode, locale: Locale) {
+  async function setMode(topic: TelegramTopic, mode: RequestedMode, locale: Locale) {
     await services.bindings.setTopicMode(topic.id, mode)
     const updated = { ...topic, mode }
     await replyHtml(
       ctx,
       { chatId: topic.chatId, threadId: topic.messageThreadId },
-      tHtml(locale, mode === 'qa' ? 'mode.qa' : 'mode.code'),
+      tHtml(locale, MODE_REPLY[mode]),
       await keyboardFor(updated, locale),
     )
   }
@@ -408,13 +428,16 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     const command = parseCommand(message.text)
     if (command) {
       switch (command.name) {
+        case 'auto':
+          return setMode(topic, 'auto', locale)
         case 'code':
           return setMode(topic, 'code', locale)
+        case 'talk':
         case 'qa':
           return setMode(topic, 'qa', locale)
         case 'mode': {
-          const wanted = command.args.toLowerCase()
-          if (wanted === 'code' || wanted === 'qa') return setMode(topic, wanted, locale)
+          const wanted = modeNamed(command.args)
+          if (wanted) return setMode(topic, wanted, locale)
           await replyHtml(
             ctx,
             to,
@@ -497,7 +520,9 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
           'app.lobby',
         )
       case 'mode':
+      case 'auto':
       case 'code':
+      case 'talk':
       case 'qa':
       case 'stop':
         await replyHtml(
@@ -629,7 +654,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
           if (!(error instanceof TelegramApiError && error.isNotModified)) throw error
         }
       }
-      await ack(t(locale, callback.mode === 'qa' ? 'toast.modeQa' : 'toast.modeCode'))
+      await ack(t(locale, MODE_TOAST[callback.mode]))
     } catch (error) {
       log.warn(`Callback failed: ${describeError(error)}`)
       await ack(t(locale, 'toast.failed'))

@@ -226,5 +226,17 @@ test("a Q&A message is stored as { text, mode: 'qa' } and published the same way
   // Still a valid transcript message: the extra key lives inside `payload`, and
   // the instruction itself is never stored — the UI renders `payload.text`.
   expect(sessionMessageSchema.safeParse(published).success).toBe(true)
-  expect(JSON.stringify(messageRows[0]?.payload)).not.toContain('[Q&A mode]')
+  expect(JSON.stringify(messageRows[0]?.payload)).not.toContain('[Talk mode]')
+})
+
+test("an Auto message is stored as { text, mode: 'auto' }, undecided until its turn starts", async () => {
+  // The decision is made by the worker when the turn starts (auto-mode.ts), so
+  // what sendMessage stores and publishes is the request as sent.
+  const sent = await sendMessage(SESSION_ID, 'yep', 'auto')
+
+  expect(messageRows[0]?.payload).toStrictEqual({ text: 'yep', mode: 'auto' })
+  expect(sent.payload).toStrictEqual({ text: 'yep', mode: 'auto' })
+  const published = publishedEvents.find((e) => e.kind === 'message')?.message as Row
+  expect(published.payload).toStrictEqual({ text: 'yep', mode: 'auto' })
+  expect(sessionMessageSchema.safeParse(published).success).toBe(true)
 })

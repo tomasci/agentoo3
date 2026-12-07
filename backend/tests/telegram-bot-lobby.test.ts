@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'bun:test'
 import './setup-env'
 import { t, tHtml } from '../src/features/telegram/i18n'
+import { CURRENT_MODE_MARK } from '../src/features/telegram/keyboards'
 import { createBot } from '../src/features/telegram/poller'
 import type { TelegramSettings } from '../src/features/telegram/settings'
 import {
@@ -155,7 +156,7 @@ describe('/new', () => {
       [PROJECT2_ID, { orchestrator: 'orchestrator' }],
     ])
     expect(s.tg.of('createForumTopic')[0]?.params.name).toBe(`Api · ${t('en', 'session.untitled')}`)
-    expect(s.world.callsOf('bindings.bindTopic')[0]?.args[3]).toBe('code')
+    expect(s.world.callsOf('bindings.bindTopic')[0]?.args[3]).toBe('auto')
   })
 
   test('a topic name over 128 characters is cut to 128', async () => {
@@ -224,7 +225,7 @@ describe('/sessions', () => {
 
     expect(s.tg.of('createForumTopic').map((c) => c.params.name)).toEqual(['Web · Fix login'])
     expect(s.world.callsOf('bindings.bindTopic').map((c) => c.args)).toEqual([
-      [ALICE.id, 500, SESSION_ID, 'code'],
+      [ALICE.id, 500, SESSION_ID, 'auto'],
     ])
     const inTopic = s.tg.of('sendMessage').filter((c) => c.params.message_thread_id === 500)
     expect(inTopic).toHaveLength(1)
@@ -315,7 +316,7 @@ describe('forged and expired callbacks', () => {
     const s = await running({ topics: [theirs] })
     await s.deliver(callback(ALICE, `m:${theirs.id}:q`))
     expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.failed'))
-    expect(s.world.topics.get(theirs.id)?.mode).toBe('code')
+    expect(s.world.topics.get(theirs.id)?.mode).toBe('auto')
     nothingDone(s)
   })
 })
@@ -365,22 +366,180 @@ describe('in a topic', () => {
     expect(reply.params.text).toBe(t('en', 'topic.unbound'))
   })
 
-  test('/code, /qa and the m: button set the mode', async () => {
+  test('text goes to the session in the topic’s mode, Auto included', async () => {
+    const s = await running({ topics: [boundTopic({ mode: 'auto' })] })
+    await s.deliver({ message: message(ALICE, { text: 'fix the typo in the README', thread: THREAD }) })
+    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
+      [SESSION_ID, 'fix the typo in the README', 'auto'],
+    ])
+  })
+
+  test('/auto, /code, /talk and /qa set the mode; /qa is /talk under its old name', async () => {
     const topic = boundTopic()
     const s = await running({ topics: [topic] })
-    await s.deliver({ message: message(ALICE, { text: '/qa', thread: THREAD }) })
-    expect(s.world.topics.get(topic.id)?.mode).toBe('qa')
-    await s.deliver({ message: message(ALICE, { text: '/code', thread: THREAD }) })
-    expect(s.world.topics.get(topic.id)?.mode).toBe('code')
-    await s.deliver(callback(ALICE, `m:${topic.id}:q`, { thread: THREAD }))
-    expect(s.world.topics.get(topic.id)?.mode).toBe('qa')
-    expect(s.world.callsOf('bindings.setTopicMode').map((c) => c.args[1])).toEqual([
-      'qa',
-      'code',
-      'qa',
+    for (const [command, mode] of [
+      ['/qa', 'qa'],
+      ['/code', 'code'],
+      ['/talk', 'qa'],
+      ['/auto', 'auto'],
+      ['/Talk', 'qa'],
+      ['/talk@agentoo_test_bot', 'qa'],
+    ] as const) {
+      await s.deliver({ message: message(ALICE, { text: command, thread: THREAD }) })
+      expect(s.world.topics.get(topic.id)?.mode).toBe(mode)
+    }
+    expect(s.world.callsOf('bindings.setTopicMode').map((c) => c.args)).toEqual([
+      [topic.id, 'qa'],
+      [topic.id, 'code'],
+      [topic.id, 'qa'],
+      [topic.id, 'auto'],
+      [topic.id, 'qa'],
+      [topic.id, 'qa'],
     ])
-    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.modeQa'))
-    expect(s.tg.of('editMessageReplyMarkup')).toHaveLength(1)
+    // A mode command is the bot's, never a prompt for the agent.
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+  })
+
+  test('/mode <word> sets the mode; no word, or one that is no mode, only says which it is in', async () => {
+    const topic = boundTopic({ mode: 'code' })
+    const s = await running({ topics: [topic] })
+    for (const [word, mode] of [
+      ['auto', 'auto'],
+      ['code', 'code'],
+      ['talk', 'qa'],
+      ['qa', 'qa'],
+      ['AUTO', 'auto'],
+      [' Talk ', 'qa'],
+    ] as const) {
+      await s.deliver({ message: message(ALICE, { text: `/mode ${word}`, thread: THREAD }) })
+      expect(s.world.topics.get(topic.id)?.mode).toBe(mode)
+    }
+    const writes = s.world.callsOf('bindings.setTopicMode').length
+    expect(writes).toBe(6)
+
+    // Q&A as one word is not a name anyone was told; neither is plan.
+    for (const text of ['/mode', '/mode plan', '/mode q&a', '/mode auto code', '/mode constructor']) {
+      await s.deliver({ message: message(ALICE, { text, thread: THREAD }) })
+      const reply = last(s.tg.of('sendMessage'))
+      expect(reply.params.text).toBe(tHtml('en', 'mode.current', { mode: t('en', 'mode.name.qa') }))
+    }
+    expect(s.world.callsOf('bindings.setTopicMode')).toHaveLength(writes)
+    expect(s.world.topics.get(topic.id)?.mode).toBe('qa')
+  })
+
+  test('each mode is confirmed in the user’s language, with the three buttons marking it', async () => {
+    const mine = boundTopic({ chatId: ALICE.id })
+    const theirs = boundTopic({ chatId: BORIS.id })
+    const s = await running({ topics: [mine, theirs] })
+    for (const [who, locale, id] of [
+      [ALICE, 'en', mine.id],
+      [BORIS, 'ru', theirs.id],
+    ] as const) {
+      for (const [command, mode, marked] of [
+        ['/auto', 'auto', 0],
+        ['/code', 'code', 1],
+        ['/talk', 'qa', 2],
+      ] as const) {
+        s.tg.clear()
+        await s.deliver({ message: message(who, { text: command, thread: THREAD }) })
+        const reply = last(s.tg.of('sendMessage'))
+        expect(reply.params.text).toBe(tHtml(locale, `mode.${mode}`))
+        const modeButtons = buttonsOf(reply.params).filter((b) => b.callback_data?.startsWith('m:'))
+        expect(modeButtons.map((b) => b.text)).toEqual(
+          ['auto', 'code', 'qa'].map(
+            (name, i) =>
+              `${i === marked ? CURRENT_MODE_MARK : ''}${t(locale, `mode.name.${name as 'auto'}`)}`,
+          ),
+        )
+        expect(callbackDataOf(reply.params).filter((d) => d.startsWith('m:'))).toEqual([
+          `m:${id}:a`,
+          `m:${id}:c`,
+          `m:${id}:q`,
+        ])
+      }
+    }
+  })
+
+  test('the buttons set the mode they name and say so; pressing the marked one changes nothing and is not an error', async () => {
+    const topic = boundTopic({ mode: 'auto' })
+    const s = await running({ topics: [topic] })
+    const press = (token: 'a' | 'c' | 'q') =>
+      s.deliver(callback(ALICE, `m:${topic.id}:${token}`, { thread: THREAD }))
+    const toast = () => last(s.tg.of('answerCallbackQuery')).params.text
+    const markedAfter = () =>
+      buttonsOf(last(s.tg.of('editMessageReplyMarkup')).params)
+        .filter((b) => b.text.startsWith(CURRENT_MODE_MARK))
+        .map((b) => b.text)
+
+    await press('q')
+    expect(s.world.topics.get(topic.id)?.mode).toBe('qa')
+    expect(toast()).toBe(t('en', 'toast.modeQa'))
+    expect(markedAfter()).toEqual([`${CURRENT_MODE_MARK}Talk`])
+
+    await press('c')
+    expect(s.world.topics.get(topic.id)?.mode).toBe('code')
+    expect(toast()).toBe(t('en', 'toast.modeCode'))
+    expect(markedAfter()).toEqual([`${CURRENT_MODE_MARK}Code`])
+
+    await press('a')
+    expect(s.world.topics.get(topic.id)?.mode).toBe('auto')
+    expect(toast()).toBe(t('en', 'toast.modeAuto'))
+    expect(markedAfter()).toEqual([`${CURRENT_MODE_MARK}Auto`])
+
+    // The one already marked, and Telegram says the markup did not change.
+    s.tg.fail('editMessageReplyMarkup', {
+      code: 400,
+      description:
+        'Bad Request: message is not modified: specified new message content and reply markup are exactly the same',
+    })
+    s.log.lines.length = 0
+    await press('a')
+    expect(s.world.topics.get(topic.id)?.mode).toBe('auto')
+    expect(toast()).toBe(t('en', 'toast.modeAuto'))
+    expect(s.log.lines.filter((l) => l.level === 'warn' || l.level === 'error')).toEqual([])
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).not.toContain(
+      t('en', 'toast.failed'),
+    )
+    // Four presses, four edits, no message sent, and nothing went to the agent.
+    expect(s.tg.of('editMessageReplyMarkup')).toHaveLength(4)
+    expect(s.tg.of('sendMessage')).toEqual([])
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+  })
+
+  test('a button on a stale keyboard does what its label said, not what the mode is now', async () => {
+    // The keyboard under an old answer still marks Auto; the topic has moved to Talk since.
+    const topic = boundTopic({ mode: 'qa' })
+    const s = await running({ topics: [topic] })
+    await s.deliver(callback(ALICE, `m:${topic.id}:a`, { thread: THREAD }))
+    expect(s.world.topics.get(topic.id)?.mode).toBe('auto')
+    expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('en', 'toast.modeAuto'))
+  })
+
+  test('the mode toasts are in Russian for a Russian user', async () => {
+    const topic = boundTopic({ chatId: BORIS.id })
+    const s = await running({ topics: [topic] })
+    for (const [token, key] of [
+      ['q', 'toast.modeQa'],
+      ['a', 'toast.modeAuto'],
+      ['c', 'toast.modeCode'],
+    ] as const) {
+      await s.deliver(callback(BORIS, `m:${topic.id}:${token}`, { thread: THREAD }))
+      expect(last(s.tg.of('answerCallbackQuery')).params.text).toBe(t('ru', key))
+    }
+    expect(t('ru', 'toast.modeQa')).toBe('Режим: Разговор (только чтение)')
+    expect(t('ru', 'toast.modeAuto')).toBe('Режим: Авто')
+  })
+
+  test('/auto, /code, /talk, /qa and /mode in the main chat are for topics: told so, nothing changed', async () => {
+    const topic = boundTopic()
+    const s = await running({ topics: [topic] })
+    for (const command of ['/auto', '/code', '/talk', '/qa', '/mode auto']) {
+      await s.deliver({ message: message(ALICE, { text: command }) })
+      expect(last(s.tg.of('sendMessage')).params.text).toBe(
+        tHtml('en', 'lobby.topicOnly', { command: `/${command.slice(1).split(' ')[0]}` }),
+      )
+    }
+    expect(s.world.callsOf('bindings.setTopicMode')).toEqual([])
     expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
   })
 
@@ -405,7 +564,7 @@ describe('in a topic', () => {
     const s = await running({ topics: [boundTopic()] })
     await s.deliver({ message: message(ALICE, { text: '/review src/app.ts', thread: THREAD }) })
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, '/review src/app.ts', 'code'],
+      [SESSION_ID, '/review src/app.ts', 'auto'],
     ])
   })
 
@@ -447,7 +606,7 @@ describe('in a topic', () => {
       mime: 'image/jpeg',
     })
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, 'what is this error?', 'code'],
+      [SESSION_ID, 'what is this error?', 'auto'],
     ])
     const upload = s.world.calls.findIndex((c) => c.fn === 'attachments.uploadFile')
     const prompt = s.world.calls.findIndex((c) => c.fn === 'sessions.sendMessage')
@@ -465,7 +624,7 @@ describe('in a topic', () => {
     })
     expect(s.world.uploads.map((u) => u.name)).toEqual(['notes.txt'])
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, t('ru', 'file.see'), 'code'],
+      [SESSION_ID, t('ru', 'file.see'), 'auto'],
     ])
   })
 
@@ -486,7 +645,7 @@ describe('in a topic', () => {
     await s.clock.advance(2_000)
     await s.bot.idle()
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, 'compare these', 'code'],
+      [SESSION_ID, 'compare these', 'auto'],
     ])
   })
 
@@ -522,7 +681,7 @@ describe('in a topic', () => {
     await s.bot.idle()
     await s.clock.advance(5_000)
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, 'look', 'code'],
+      [SESSION_ID, 'look', 'auto'],
     ])
   })
 
@@ -618,7 +777,7 @@ describe('in a topic', () => {
     await s.deliver({ message: message(ALICE, { text: 'also check the logout', thread: THREAD }) })
     await s.bot.idle()
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, 'also check the logout', 'code'],
+      [SESSION_ID, 'also check the logout', 'auto'],
     ])
     const deleted = s.tg.of('deleteMessage')
     expect(deleted.map((c) => c.params.message_id)).toEqual([messageId])

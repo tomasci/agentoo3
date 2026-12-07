@@ -355,10 +355,22 @@
     },
     "turnMode": {
       "label": "Agent mode",
+      "auto": "Auto",
       "code": "Code",
-      "qa": "Q&A",
+      "qa": "Talk",
+      "autoTooltip": "Picks Code or Talk for each message from what you wrote. When it isn't sure, it uses Talk",
       "codeTooltip": "The agent works on the task and can change files",
-      "qaTooltip": "The agent only answers, in this same session, and won't change anything"
+      "qaTooltip": "The agent only replies, in this same session, and won't change anything",
+      "autoPending": "Auto…",
+      "autoPendingTooltip": "Code or Talk is chosen when this message's turn starts",
+      "codeAuto": "Code · auto",
+      "qaAuto": "Talk · auto",
+      "autoChoseCode": "Auto chose Code: {{reason}}",
+      "autoChoseTalk": "Auto chose Talk: {{reason}}",
+      "autoFailed": "Auto couldn't decide, so this ran as Talk: {{reason}}",
+      "noReason": "no reason given",
+      "runAsCode": "Run as Code",
+      "runAsCodeTooltip": "Send this message again in Code mode, so the agent can make changes"
     },
     "compact": {
       "action": "Compact session",
@@ -1743,15 +1755,16 @@
     "users": {
       "heading": "Allowed users",
       "lead": "The bot ignores everyone who isn't on this list.",
-      "modeHint": "The mode is what a new topic starts in. Code: the agent works on the task and can change files. Q&A: the agent only answers and won't change anything. /code and /qa switch it for one topic.",
+      "modeHint": "The mode is what a new topic starts in. Auto: each message runs as Code or Talk, whichever it asks for. Code: the agent works on the task and can change files. Talk: the agent only replies and won't change anything. /auto, /code and /talk switch it for one topic.",
       "loadFailed": "Couldn't load the allowed users",
       "empty": "Nobody is allowed yet. Add your own Telegram ID below.",
       "label": "Label for user {{id}}",
       "labelPlaceholder": "Add a label",
       "defaultMode": "Default mode for user {{id}}",
       "mode": {
+        "auto": "Auto",
         "code": "Code",
-        "qa": "Q&A"
+        "qa": "Talk"
       },
       "unreachable": "Unreachable",
       "unreachableHint": "This user blocked the bot or never pressed Start",
@@ -1788,7 +1801,7 @@
       "sessions": "<cmd>/sessions</cmd> opens an existing session in a topic: pick a project, then one of its ten most recent sessions.",
       "topic": "Messages, photos and files you send in a topic go to that session (files up to 20 MB). A /command the bot doesn't recognise goes to the agent as your message.",
       "stop": "While the agent works, one status message in the topic shows its progress: time, plan, running agents and recent steps. Its Stop button, or /stop in the topic, interrupts the turn. When the turn ends, that message becomes a “done” summary whose step log you can expand, and the answer arrives as a separate message, even if you have already sent another one.",
-      "mode": "<cmd>/code</cmd> and <cmd>/qa</cmd> switch the topic's mode between working on the task and only answering. The mode button under a message does the same.",
+      "mode": "<cmd>/auto</cmd>, <cmd>/code</cmd> and <cmd>/talk</cmd> switch the topic's mode: Auto runs each message as Code or Talk, whichever it asks for, Code works on the task, and Talk only replies. The mode button under a message does the same.",
       "app": "<cmd>/app</cmd> shows a button that opens agentoo: in the bot's main chat it opens the app, and in a session's topic it opens that session.",
       "autoLink": "Auto-link, which you switch on per user in the list above, puts every new session into Telegram as its own topic. A compacted session gets its own topic too, linked to the original."
     }

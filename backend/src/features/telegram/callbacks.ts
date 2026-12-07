@@ -6,7 +6,7 @@
 // not a callback of ours.
 //
 // Formats (the part before the first `:` picks the kind):
-//   m:<topicId>:<c|q>        set a topic's mode to Code / Q&A
+//   m:<topicId>:<a|c|q>      set a topic's mode to Auto / Code / Talk (stored as 'qa')
 //   st:<topicId>             stop the turn running in a topic (the status message's button)
 //   ck:<sessionId>           open the session a compaction produced, here (the note in the old topic)
 //   np:<flow>:<n>            /new: project number n of the snapshot
@@ -23,12 +23,12 @@
 // later): the handler therefore proves the id is a compaction's result whose
 // source this chat has a topic for, instead of trusting it (compaction-links.ts).
 
-import type { TurnMode } from '@/features/sessions/schema'
+import type { RequestedMode } from '@/features/sessions/schema'
 
 export const MAX_CALLBACK_BYTES = 64
 
 export type Callback =
-  | { kind: 'mode'; topicId: string; mode: TurnMode }
+  | { kind: 'mode'; topicId: string; mode: RequestedMode }
   | { kind: 'stop'; topicId: string }
   | { kind: 'compacted'; sessionId: string }
   | { kind: 'newProject'; flow: string; index: number }
@@ -38,6 +38,14 @@ export type Callback =
   | { kind: 'sessionsPage'; flow: string; page: number }
   | { kind: 'sessionsOpen'; flow: string; index: number }
   | { kind: 'cancel'; flow: string }
+
+/** The one character each mode travels as in `m:` data. */
+const MODE_TOKEN: Record<RequestedMode, string> = { auto: 'a', code: 'c', qa: 'q' }
+// A Map, not an object lookup: `second` is whatever a client sent, and `{}`
+// would answer "constructor" or "__proto__" with something that is not a mode.
+const MODE_OF_TOKEN = new Map<string, RequestedMode>(
+  Object.entries(MODE_TOKEN).map(([mode, token]) => [token, mode as RequestedMode]),
+)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const FLOW = /^[0-9a-z]{4,16}$/
@@ -60,7 +68,7 @@ export function encodeCallback(callback: Callback): string {
   let data: string
   switch (callback.kind) {
     case 'mode':
-      data = `m:${callback.topicId}:${callback.mode === 'qa' ? 'q' : 'c'}`
+      data = `m:${callback.topicId}:${MODE_TOKEN[callback.mode]}`
       break
     case 'stop':
       data = `st:${callback.topicId}`
@@ -104,8 +112,9 @@ export function decodeCallback(data: string | undefined): Callback | null {
   if (rest.length > 0 || first === undefined) return null
 
   if (kind === 'm') {
-    if (!UUID.test(first) || (second !== 'c' && second !== 'q')) return null
-    return { kind: 'mode', topicId: first.toLowerCase(), mode: second === 'q' ? 'qa' : 'code' }
+    const mode = second === undefined ? undefined : MODE_OF_TOKEN.get(second)
+    if (!UUID.test(first) || mode === undefined) return null
+    return { kind: 'mode', topicId: first.toLowerCase(), mode }
   }
 
   if (kind === 'st') {

@@ -1,13 +1,16 @@
-// The Code / Q&A switch through the real `SessionPage`: what `submit()` puts
-// in the body of `POST /api/sessions/{id}/messages`, and how long the chosen
-// mode lasts (hooks/use-turn-mode.ts).
+// The Auto / Code / Talk switch through the real `SessionPage`: what `submit()`
+// puts in the body of `POST /api/sessions/{id}/messages`, and how long the
+// chosen mode lasts (hooks/use-turn-mode.ts).
 //
+//   M0  a session opens in Auto, and Auto sends `{ text, mode: 'auto' }` —
+//       deciding is the backend's, never the page's;
 //   M1  Code sends exactly `{ text }` — no `mode` key at all, the body every
 //       client had before the field existed;
-//   M2  Q&A sends `{ text, mode: 'qa' }`, the text untouched, and the mode
-//       stays selected for the next send; switching back goes back to `{ text }`;
+//   M2  Talk sends `{ text, mode: 'qa' }` (the stored value is still `qa`), the
+//       text untouched, and the mode stays selected for the next send;
+//       switching to Code goes back to `{ text }`;
 //   M3  the mode is per session, survives navigating away and back, and is
-//       forgotten by a reload;
+//       forgotten by a reload — which starts over in Auto;
 //   M4  it stays operable while the session is running, and a message sent
 //       then carries the mode it was sent with;
 //   M5  a failed send hands the text back and leaves the mode alone.
@@ -184,14 +187,15 @@ async function clickSend() {
   })
   await settle()
 }
-const item = (label: 'sessions.turnMode.code' | 'sessions.turnMode.qa') => {
+type ItemLabel = 'sessions.turnMode.auto' | 'sessions.turnMode.code' | 'sessions.turnMode.qa'
+const item = (label: ItemLabel) => {
   const found = [
     ...(container?.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group"] button') ?? []),
   ].filter((b) => b.textContent === label)
   if (found.length !== 1) throw new Error(`expected one "${label}" item, got ${found.length}`)
   return found[0] as HTMLButtonElement
 }
-async function pick(label: 'sessions.turnMode.code' | 'sessions.turnMode.qa') {
+async function pick(label: ItemLabel) {
   await act(async () => {
     item(label).click()
   })
@@ -211,6 +215,7 @@ const storageEntries = () => {
   return entries.sort()
 }
 
+const AUTO = 'sessions.turnMode.auto'
 const CODE = 'sessions.turnMode.code'
 const QA = 'sessions.turnMode.qa'
 
@@ -231,15 +236,33 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-// --- M1. Code ----------------------------------------------------------------
+// --- M0. Auto ----------------------------------------------------------------
 
-test('a fresh session opens in Code', async () => {
+test('a fresh session opens in Auto', async () => {
   await show('s-a')
-  expect(pressed()).toEqual([CODE])
+  expect(pressed()).toEqual([AUTO])
 })
+
+test('Auto sends { text, mode: "auto" } with the text exactly as typed, and stays selected afterwards', async () => {
+  await show('s-a')
+  await type('  fix the build  ')
+  await clickSend()
+  expect(sends.map((s) => s.body)).toStrictEqual([{ text: 'fix the build', mode: 'auto' }])
+  expect(pressed()).toEqual([AUTO])
+
+  await type('and the tests?')
+  await clickSend()
+  expect(sends.map((s) => s.body)).toStrictEqual([
+    { text: 'fix the build', mode: 'auto' },
+    { text: 'and the tests?', mode: 'auto' },
+  ])
+})
+
+// --- M1. Code ----------------------------------------------------------------
 
 test('Code sends exactly { text } — no mode key in the body at all', async () => {
   await show('s-a')
+  await pick(CODE)
   await type('  fix the build  ')
   await clickSend()
   expect(sends).toHaveLength(1)
@@ -248,9 +271,9 @@ test('Code sends exactly { text } — no mode key in the body at all', async () 
   expect(Object.keys(sends[0]?.body as object)).toEqual(['text'])
 })
 
-// --- M2. Q&A -------------------------------------------------------------------
+// --- M2. Talk ------------------------------------------------------------------
 
-test('Q&A sends { text, mode: "qa" } with the text exactly as typed, and stays selected afterwards', async () => {
+test('Talk sends { text, mode: "qa" } with the text exactly as typed, and stays selected afterwards', async () => {
   await show('s-a')
   await pick(QA)
   expect(pressed()).toEqual([QA])
@@ -267,7 +290,7 @@ test('Q&A sends { text, mode: "qa" } with the text exactly as typed, and stays s
   ])
 })
 
-test('the text sent in Q&A carries no instruction of the frontend\'s own', async () => {
+test('the text sent in Talk carries no instruction of the frontend\'s own', async () => {
   await show('s-a')
   await pick(QA)
   await type('what does this do?')
@@ -312,7 +335,8 @@ test('the mode is per session: switching sessions on one mounted page shows each
   await show('s-a')
   await pick(QA)
   await show('s-b')
-  expect(pressed()).toEqual([CODE])
+  expect(pressed()).toEqual([AUTO])
+  await pick(CODE)
   await type('b is code')
   await clickSend()
   await show('s-a')
@@ -333,17 +357,17 @@ test('the mode survives leaving the page and coming back while the app stays ope
   expect(pressed()).toEqual([QA])
 })
 
-test('a reload puts every session back in Code, and the mode was never written to storage', async () => {
+test('a reload puts every session back in Auto, and the mode was never written to storage', async () => {
   await show('s-a')
   const before = storageEntries()
-  await pick(QA)
+  await pick(CODE)
   expect(storageEntries()).toEqual(before)
   await reload()
   await show('s-a')
-  expect(pressed()).toEqual([CODE])
+  expect(pressed()).toEqual([AUTO])
   await type('after the reload')
   await clickSend()
-  expect(sends.map((s) => s.body)).toStrictEqual([{ text: 'after the reload' }])
+  expect(sends.map((s) => s.body)).toStrictEqual([{ text: 'after the reload', mode: 'auto' }])
 })
 
 // --- M4. while the session is running ---------------------------------------------
@@ -355,7 +379,7 @@ test('while the session is running the switch is not disabled, and a message que
     (b) => b.getAttribute('aria-label') === 'sessions.stop',
   )
   expect(stop).toBeDefined()
-  for (const label of [CODE, QA] as const) expect(item(label).disabled).toBe(false)
+  for (const label of [AUTO, CODE, QA] as const) expect(item(label).disabled).toBe(false)
   await pick(QA)
   await type('a question while it works')
   await clickSend()
@@ -364,7 +388,7 @@ test('while the session is running the switch is not disabled, and a message que
 
 // --- M5. a failed send ---------------------------------------------------------------
 
-test('a failed Q&A send hands the text back and leaves Q&A selected for the retry', async () => {
+test('a failed Talk send hands the text back and leaves Talk selected for the retry', async () => {
   sendReject = { response: { status: 500, data: { error: 'boom' } } }
   await show('s-a')
   await pick(QA)
@@ -396,7 +420,7 @@ async function enterIn(el: Element) {
   await settle()
 }
 
-test('raw: Enter after picking Q&A sends { text, mode: "qa" }; Enter after picking Code again sends { text }', async () => {
+test('raw: Enter after picking Talk sends { text, mode: "qa" }; Enter after picking Code again sends { text }', async () => {
   await show('s-a')
   await pick(QA)
   await type('a question')

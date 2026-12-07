@@ -5,7 +5,11 @@
 
 import type { SessionFileDto } from '../src/features/attachments/schema'
 import type { ProjectDto } from '../src/features/projects/schema'
-import type { SessionDto, SessionMessageDto, TurnMode } from '../src/features/sessions/schema'
+import type {
+  RequestedMode,
+  SessionDto,
+  SessionMessageDto,
+} from '../src/features/sessions/schema'
 import type { SessionSummary } from '../src/features/sessions/service'
 import {
   BindingConflictError,
@@ -334,11 +338,14 @@ export function sessionDto(p: Partial<SessionDto> & { id: string; projectId: str
   }
 }
 
+// `defaultMode` and the topic's `mode` below are the column defaults of
+// migration 0020 ('auto'), so a test that does not choose a mode runs the way a
+// new user's topic does.
 export function userRow(id: number, p: Partial<TelegramUser> = {}): TelegramUser {
   return {
     telegramUserId: id,
     label: null,
-    defaultMode: 'code',
+    defaultMode: 'auto',
     displayName: null,
     languageCode: null,
     unreachableAt: null,
@@ -357,7 +364,7 @@ export function topicRow(
   return {
     id: crypto.randomUUID(),
     sessionId: SESSION_ID,
-    mode: 'code',
+    mode: 'auto',
     lastRelayedSeq: -1,
     statusMessageId: null,
     statusPromptSeq: null,
@@ -578,7 +585,7 @@ export function createWorld(
         const topic = topics.get(topicId)
         if (topic && topic.lastRelayedSeq < seq) topic.lastRelayedSeq = seq
       },
-      async bindTopic(chatId: number, threadId: number, sessionId: string, mode: TurnMode) {
+      async bindTopic(chatId: number, threadId: number, sessionId: string, mode: RequestedMode) {
         record('bindings.bindTopic', [chatId, threadId, sessionId, mode])
         const byThread = [...topics.values()].find(
           (t) => t.chatId === chatId && t.messageThreadId === threadId,
@@ -696,7 +703,7 @@ export function createWorld(
         topic.statusMessageId = messageId
         topic.statusPromptSeq = promptSeq
       },
-      async setTopicMode(topicId: string, mode: TurnMode) {
+      async setTopicMode(topicId: string, mode: RequestedMode) {
         record('bindings.setTopicMode', [topicId, mode])
         const topic = topics.get(topicId)
         if (topic) topic.mode = mode
@@ -753,7 +760,7 @@ export function createWorld(
         record('sessions.listSessions', [projectId])
         return [...sessions.values()].filter((s) => s.projectId === projectId)
       },
-      async sendMessage(sessionId: string, text: string, mode?: TurnMode) {
+      async sendMessage(sessionId: string, text: string, mode?: RequestedMode) {
         record('sessions.sendMessage', [sessionId, text, mode])
         if (!sessions.has(sessionId)) throw notFound('Session')
         const seq = (maxSeq.get(sessionId) ?? -1) + 1

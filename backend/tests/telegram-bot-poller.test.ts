@@ -469,7 +469,7 @@ describe('access control', () => {
     await bot.idle()
     expect(tg.sends()).toEqual([])
     expect(nonOffsetWrites(world)).toEqual([])
-    expect(world.topics.get(topic.id)?.mode).toBe('code')
+    expect(world.topics.get(topic.id)?.mode).toBe('auto')
   })
 
   test('stopped_message_generation for a chat that is not allowlisted does nothing', async () => {

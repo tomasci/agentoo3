@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
-import type { TurnMode } from '@/features/sessions/schema'
+import type { RequestedMode } from '@/features/sessions/schema'
 
 // --- projects -----------------------------------------------------------------
 
@@ -1164,9 +1164,11 @@ export const telegramUsers = pgTable('telegram_users', {
   label: text('label'),
   // Which mode a message from this user is sent in unless the topic says
   // otherwise. Text rather than an enum, like session_compactions.method: the
-  // legal values are turnModeSchema's (features/sessions/schema.ts), which is
-  // what the API pins.
-  defaultMode: text('default_mode').$type<TurnMode>().notNull().default('code'),
+  // legal values are requestedModeSchema's (features/sessions/schema.ts: auto,
+  // code, qa), which is what the API pins. 'auto' is the default for a user
+  // added from now on (migration 0020); rows that already exist keep the mode
+  // they have, since that was somebody's choice.
+  defaultMode: text('default_mode').$type<RequestedMode>().notNull().default('auto'),
   // Written by the bot from Telegram's first/last name and username, never by
   // the operator, so the UI can show who a numeric id actually is.
   displayName: text('display_name'),
@@ -1214,8 +1216,11 @@ export const telegramTopics = pgTable(
     // itself: that chat history is the user's to keep or delete.
     sessionId: uuid('session_id').references(() => sessions.id, { onDelete: 'set null' }),
     // The mode this topic's messages are sent in. Text for the same reason as
-    // telegram_users.default_mode.
-    mode: text('mode').$type<TurnMode>().notNull().default('code'),
+    // telegram_users.default_mode, with the same legal values and the same
+    // default for a topic made from now on (migration 0020). The bot always
+    // writes it explicitly (the user's default, or what the user picked), so the
+    // default only matters for a row inserted any other way.
+    mode: text('mode').$type<RequestedMode>().notNull().default('auto'),
     // The highest session message seq already relayed to this topic. -1, not 0,
     // for "nothing yet": seqs start at 0 (the first prompt of a fresh session
     // is seq 0), so a 0 here would mean "the first message is already

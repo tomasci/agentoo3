@@ -728,7 +728,8 @@ session its own topic:
   has only one) and creates a session with its topic; `/sessions` opens one of a
   project's ten most recent sessions in a topic; `/help` lists the commands.
 - Text, photos and files in a topic go to that session (files up to 20 MB, and
-  an album is one prompt). `/code` and `/qa` switch the topic's mode, `/stop`
+  an album is one prompt). `/auto`, `/code` and `/talk` switch the topic's mode
+  (Auto picks Code or Talk per message; Talk only answers), `/stop`
   interrupts the turn, `/app` opens that session in the app, and any other
   `/command` is passed to the agent as your message. A session with no title is
   named after your first message.

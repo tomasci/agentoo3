@@ -17,6 +17,7 @@ import { messageFiles, messages, projects, sessionFiles, sessions } from '@/db/s
 import { env, hasClaudeCredential } from '@/env'
 import { announcementFor } from '@/features/attachments/manifest'
 import { toManifestFile } from '@/features/attachments/service'
+import { resolveAutoMode } from '@/features/sessions/auto-mode'
 import { optionsFor } from '@/features/sessions/runner-options'
 import type { TurnMode } from '@/features/sessions/schema'
 import { messageDto, toMessageDto } from '@/features/sessions/service'
@@ -25,6 +26,7 @@ import {
   COMPACT_CONTEXT_TYPE,
   compactContextOf,
   composeTurnPrompt,
+  requestedModeOf,
   turnModeOf,
   withCompactedContext,
 } from '@/features/sessions/turn-mode'
@@ -1208,9 +1210,11 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
   const userText = String((userRow.payload as { text?: unknown }).text ?? '')
   // Per prompt, not per session: read off the row this turn is answering, so a
   // Q&A message queued behind a Code turn (or the reverse) gets its own mode
-  // when its turn comes.
-  const mode = turnModeOf(userRow.payload)
-  const prompt = composeTurnPrompt({ announcement, text: userText, mode })
+  // when its turn comes. A message sent as 'auto' reads as Q&A here and is
+  // only decided inside the try below — so every path that can leave before
+  // the decision lands (a failure, an interrupt, a recovery continuation that
+  // inherits this `mode`) carries the read-only mode, never Code.
+  let mode = turnModeOf(userRow.payload)
 
   const abortController = new AbortController()
   let interrupted = false
@@ -1267,9 +1271,38 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
   let cancelledOutsideInterrupt = false
 
   try {
+    // After the heartbeat and the Stop subscription above, not before: the
+    // decision is a Claude Code subprocess of its own and takes seconds, and in
+    // that time the worker must neither look dead to the reconciler nor be
+    // deaf to Stop. Inside the try so a database failure while recording it
+    // fails the turn visibly instead of escaping with the session `running`.
+    if (requestedModeOf(userRow.payload) === 'auto') {
+      const decision = await resolveAutoMode({
+        sessionId,
+        promptId: userRow.id,
+        text: userText,
+        signal: abortController.signal,
+      })
+      // Stop pressed while deciding: the decision was not recorded (see
+      // resolveAutoMode), and the catch below takes the interrupted path.
+      if (abortController.signal.aborted) throw new Error('Interrupted while choosing a mode')
+      mode = decision.mode
+      logger.info(
+        `Session ${sessionId}: auto mode chose ${mode} (${decision.verdict}: ${decision.reason})`,
+      )
+      // The transcript is holding the prompt as it was sent, still 'auto'. The
+      // same shape listMessages returns, as with the attachments refresh above,
+      // so the badge turns into what was chosen without a refetch.
+      const dto = await messageDto(userRow.id)
+      if (dto) {
+        await publishSessionEvent({ kind: 'message', sessionId, seq: userRow.seq, message: dto })
+      }
+    }
+    const prompt = composeTurnPrompt({ announcement, text: userText, mode })
+
     const options = await optionsFor(claimed, project.slug, abortController, project.sshKeyId, mode)
     logger.info(`Session ${sessionId} running in ${options.cwd}`)
-    if (mode === 'qa') logger.info(`Session ${sessionId} running a Q&A (read-only) turn`)
+    if (mode === 'qa') logger.info(`Session ${sessionId} running a Talk (read-only) turn`)
 
     // Seeds a compacted session's conversation, once. Only while there is no
     // SDK session to resume: after the first turn's `init` persists one,

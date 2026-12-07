@@ -1,5 +1,5 @@
 // The composer's icon-only controls — attach, stop, send, the source toggle —
-// and the Code / Q&A switch's text items, each wrapped in a Base UI Tooltip
+// and the Auto / Code / Talk switch's text items, each wrapped in a Base UI Tooltip
 // (components/composer.tsx):
 //
 //   T1  focusing or hovering a control opens a tooltip with its own key;
@@ -9,7 +9,7 @@
 //   T3  the wrapped control keeps `data-slot="button"`, which
 //       `TooltipTrigger`'s own `data-slot="tooltip-trigger"` would otherwise
 //       overwrite;
-//   T4  the Code / Q&A switch's text-only items get the same tooltip
+//   T4  the Auto / Code / Talk switch's text-only items get the same tooltip
 //       treatment, and keep working while a run is in progress.
 //
 // How Base UI tooltips open under happy-dom, found by probing before this was
@@ -278,16 +278,17 @@ test('the toggle keeps data-slot="toggle", not the tooltip trigger\'s slot', () 
   expect(byLabel(TOGGLE).getAttribute('data-slot')).toBe('toggle')
 })
 
-// --- T4: the Code / Q&A switch -----------------------------------------------
+// --- T4: the Auto / Code / Talk switch ---------------------------------------
 //
-// Its two items are text, not icons, so there is no aria-label to find them
+// Its three items are text, not icons, so there is no aria-label to find them
 // by, and each still gets a Base UI tooltip rather than a `title=` — the same
 // reason as every control above. The group is never disabled, so a tooltip
 // and a click work during a run exactly as they do while idle.
 
 const SWITCH_ITEMS = [
+  { what: 'Auto', label: 'sessions.turnMode.auto', tip: 'sessions.turnMode.autoTooltip', mode: 'auto' },
   { what: 'Code', label: 'sessions.turnMode.code', tip: 'sessions.turnMode.codeTooltip', mode: 'code' },
-  { what: 'Q&A', label: 'sessions.turnMode.qa', tip: 'sessions.turnMode.qaTooltip', mode: 'qa' },
+  { what: 'Talk', label: 'sessions.turnMode.qa', tip: 'sessions.turnMode.qaTooltip', mode: 'qa' },
 ] as const
 
 const switchItem = (label: string) => {
@@ -338,7 +339,14 @@ test('clicking a switch item still reports its mode, never submits or stops', as
   await act(async () => {
     switchItem('sessions.turnMode.qa').click()
   })
-  expect(picked).toEqual(['qa'])
+  await act(async () => {
+    switchItem('sessions.turnMode.auto').click()
+  })
+  expect(picked).toEqual(['qa', 'auto'])
   expect(calls.onSubmit).toBe(0)
   expect(calls.onStop).toBe(0)
+})
+
+test('the three switch items carry three different tooltips', () => {
+  expect(new Set(SWITCH_ITEMS.map((i) => i.tip)).size).toBe(3)
 })
