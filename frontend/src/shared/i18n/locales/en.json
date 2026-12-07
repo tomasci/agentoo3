@@ -1661,6 +1661,15 @@
       "fixed": "Fixed"
     }
   },
+  "updates": {
+    "availableTitle": "Update available",
+    "availableDescription": "agentoo {{version}} is out — you're on {{current}}. Time to update.",
+    "open": "How to update",
+    "drawerTitle": "Updating agentoo",
+    "drawerDescription": "From the project README",
+    "readmeLabel": "Project README",
+    "close": "Close"
+  },
   "notifications": {
     "bell": "Notifications",
     "bellUnread": "Notifications, unread",

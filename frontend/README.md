@@ -48,7 +48,7 @@ src/
   features/            one directory per feature, self-contained
     appearance/  automations/  docker/  editor/  health/  ideas/  library/
     notifications/
-    projects/  sessions/  settings/  ssh-keys/  storage/  system/  whats-new/
+    projects/  sessions/  settings/  ssh-keys/  storage/  system/  updates/  whats-new/
   shared/
     api/               client config + generated/ (kubb output, git-ignored)
     components/        hand-written app compositions, one barrel
@@ -130,8 +130,9 @@ same way and seeds `globalThis.__CHANGELOG__` itself, before any test can
 import `model/changelog.ts` — component tests render the real changelog, not
 a fixture. `vite dev` also can't pick up an edit to either file on its own
 (`define` is fixed at config-load time); a small inline plugin in
-`vite.config.ts` watches both and calls `server.restart()` when either
-changes, which re-reads and re-parses them from scratch.
+`vite.config.ts` watches both (and the root `README.md`, see "Layout") and
+calls `server.restart()` when any of them changes, which re-reads and
+re-parses them from scratch.
 
 ## Styling
 
@@ -369,6 +370,28 @@ Read state lives on the server (`GET`/`POST /api/notifications`): opening the
 panel marks what it just showed as read there, not in `localStorage` or a
 Jotai atom, so it agrees with whatever else is reading the same feed rather
 than keeping its own second opinion.
+
+`features/updates` tells the reader a newer release is out. Once, five seconds
+after `Shell` mounts, and then every hour, the browser fetches the repo's
+`version.json` from `raw.githubusercontent.com` (`VERSION_URL` in
+`lib/update-check.ts` — a plain cross-origin `fetch`, no backend involved) and
+compares it, numerically major → minor → build (`shared/lib/version.ts`, the
+same comparison `features/health`'s version-skew banner uses), with
+`env.appVersion`. If it is newer, one toast appears through the same `toast` as
+everything else — `timeout: 0`, so a once-per-release notice is not lost —
+whose action button opens a bottom `Drawer` rendering the repo-root
+`README.md` through `Markdown`, where the update instructions live. The toast
+stays after the click, so the drawer can be reopened until the reader closes
+the toast with its own X. The newest version already announced is kept in
+`localStorage['agentoo:update-notified-version']` and read fresh on every
+check, so the same release never notifies twice — not on the next hour, not
+after a reload, not in a second open tab — while a later one still does. A
+failed request (offline, GitHub down, an unexpected body) is a log line and a
+retry next hour, never an error on screen. `UpdateCheck` is mounted once in
+`Shell`, next to `WhatsNewScreen`, so the bare editor launcher never runs the
+check. The README text is not fetched or copied: `vite.config.ts` reads
+`../README.md` at config-load time and `define`s it as `__README__`, the same
+way `__CHANGELOG__` works (`tests/setup.ts` seeds it for `bun test`).
 
 Below `md` (768px), the sidebar becomes shadcn's `Sheet`, opened by a
 `SidebarTrigger` in the tab bar and closed again on every navigation, so a tap

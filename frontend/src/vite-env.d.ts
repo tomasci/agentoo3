@@ -24,3 +24,8 @@ declare const __APP_VERSION__: string
 // schema changelog.schema.ts always has), the same division as
 // __APP_VERSION__ above.
 declare const __CHANGELOG__: unknown
+
+// Substituted by vite.config.ts's `define`, from the repo root's README.md,
+// read as raw text at config-load time. features/updates/model/readme.ts reads
+// it back through the same `typeof` guard as __APP_VERSION__ above.
+declare const __README__: string

@@ -42,18 +42,27 @@ const changelog = mergeChangelogMarkdown(
   'CHANGELOG.ru.md',
 )
 
+// The update drawer (features/updates) renders the repo root's README.md, so
+// the update instructions are written once, for GitHub, and never copied into
+// the app. Read here at config-load time for the same reason the changelog is
+// (see above): `define` bakes the text into the bundle, so there is nothing
+// to fetch at runtime and no second copy to fall out of date.
+const readmePath = fileURLToPath(new URL('../README.md', import.meta.url))
+const readmeText = readFileSync(readmePath, 'utf8')
+
 /**
- * `define` freezes __CHANGELOG__ at the moment this config file is loaded, so
- * editing either Markdown file while `vite dev` is already running would
- * otherwise show the old list until the next manual restart. Chokidar's
- * default watch root is the Vite project root (`frontend/`), which does not
- * cover `../CHANGELOG*.md` on its own, so both paths are added to the
- * watcher explicitly; `server.restart()` re-runs this whole module, which
- * re-reads and re-parses them the same way a cold `vite dev` would.
+ * `define` freezes __CHANGELOG__ and __README__ at the moment this config
+ * file is loaded, so editing any of the Markdown files while `vite dev` is
+ * already running would otherwise show the old text until the next manual
+ * restart. Chokidar's default watch root is the Vite project root
+ * (`frontend/`), which does not cover `../CHANGELOG*.md` or `../README.md` on
+ * its own, so every path is added to the watcher explicitly;
+ * `server.restart()` re-runs this whole module, which re-reads (and, for the
+ * changelog, re-parses) them the same way a cold `vite dev` would.
  */
-function changelogReloadPlugin(paths: string[]): Plugin {
+function markdownReloadPlugin(paths: string[]): Plugin {
   return {
-    name: 'whats-new-changelog-reload',
+    name: 'repo-markdown-reload',
     configureServer(server) {
       for (const path of paths) server.watcher.add(path)
       server.watcher.on('change', (file) => {
@@ -64,7 +73,11 @@ function changelogReloadPlugin(paths: string[]): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), changelogReloadPlugin([changelogEnPath, changelogRuPath])],
+  plugins: [
+    react(),
+    tailwindcss(),
+    markdownReloadPlugin([changelogEnPath, changelogRuPath, readmePath]),
+  ],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
@@ -81,6 +94,9 @@ export default defineConfig({
     // through the same zod schema the old hand-edited changelog.json was
     // validated with.
     __CHANGELOG__: JSON.stringify(changelog),
+    // See the comment above readmePath: the raw text, rendered by
+    // features/updates' drawer through the shared Markdown component.
+    __README__: JSON.stringify(readmeText),
   },
   build: {
     outDir: 'dist',

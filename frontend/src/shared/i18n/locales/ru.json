@@ -1673,6 +1673,15 @@
       "fixed": "Исправлено"
     }
   },
+  "updates": {
+    "availableTitle": "Доступно обновление",
+    "availableDescription": "Вышел agentoo {{version}}, у вас {{current}}. Пора обновиться.",
+    "open": "Как обновить",
+    "drawerTitle": "Обновление agentoo",
+    "drawerDescription": "Из README проекта",
+    "readmeLabel": "README проекта",
+    "close": "Закрыть"
+  },
   "notifications": {
     "bell": "Уведомления",
     "bellUnread": "Уведомления, есть непрочитанные",
