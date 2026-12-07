@@ -9,6 +9,7 @@ import {
   useBackdropActive,
   useHighlightTint,
 } from '@/features/appearance'
+import { UpdateCheck } from '@/features/updates'
 import { WhatsNewScreen } from '@/features/whats-new'
 import { cn } from '@/shared/lib/utils'
 import {
@@ -183,6 +184,11 @@ function Shell() {
           launcher route (isBareShellPath, above) renders with no Shell at
           all, and the "Update installed" screen must never show there. */}
       <WhatsNewScreen />
+
+      {/* Same reasoning: the bare launcher route must not run the hourly
+          check for a newer release (features/updates), and its drawer has
+          no business there either. */}
+      <UpdateCheck />
     </SidebarProvider>
   )
 }

@@ -1,24 +1,4 @@
-import { z } from 'zod'
-
-// `major.minor.build` (version.json → vite.config.ts's `__APP_VERSION__`,
-// e.g. "0.1.79"), turned into three comparable integers. `useHealth` does not
-// validate its own response (getApiHealthSchema.ts exists but nothing runs
-// it), so a backend's `version` is untrusted input here the same way an SSE
-// frame is in streamed-message.ts — parsed, not cast. Anything that is not
-// exactly three dot-separated integers — a future format, a backend that
-// hasn't added the field yet, `undefined` while the poll is still in
-// flight — comes back `undefined` rather than throwing, which is what makes
-// "cannot compare" and "compares equal" the same silent outcome below.
-const versionSchema = z
-  .string()
-  .regex(/^\d+\.\d+\.\d+$/)
-  .transform((value) => value.split('.').map(Number) as [number, number, number])
-
-function parseVersion(value: string | undefined): [number, number, number] | undefined {
-  if (!value) return undefined
-  const result = versionSchema.safeParse(value)
-  return result.success ? result.data : undefined
-}
+import { compareVersions, parseVersion } from '@/shared/lib/version'
 
 /**
  * Whether this tab's own bundle is *behind* the backend it is polling — the
@@ -52,12 +32,5 @@ export function isVersionSkewed(
   const build = parseVersion(buildVersion)
   const backend = parseVersion(backendVersion)
   if (!build || !backend) return false
-  const [buildMajor, buildMinor, buildBuild] = build
-  const [backendMajor, backendMinor, backendBuild] = backend
-  // Destructured rather than indexed in a loop: under
-  // `noUncheckedIndexedAccess` a tuple read by a variable index types as
-  // possibly `undefined`, even though the length is fixed at 3.
-  if (buildMajor !== backendMajor) return buildMajor < backendMajor
-  if (buildMinor !== backendMinor) return buildMinor < backendMinor
-  return buildBuild < backendBuild
+  return compareVersions(build, backend) < 0
 }

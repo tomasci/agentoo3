@@ -70,3 +70,12 @@ const changelogRu = parseChangelogMarkdown(
   'CHANGELOG.md',
   'CHANGELOG.ru.md',
 )
+
+// __README__ is the same story as __CHANGELOG__ above: vite.config.ts's
+// `define` bakes the repo root's README.md into the bundle, `bun test` never
+// runs vite, so the same file is read here and set as the same global. The
+// update drawer's tests render the real README, not a fixture.
+;(globalThis as { __README__?: string }).__README__ = readFileSync(
+  fileURLToPath(new URL('../../README.md', import.meta.url)),
+  'utf8',
+)
