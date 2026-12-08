@@ -138,7 +138,8 @@ function ToolResultView({ result }: { result: ToolResult }) {
 
   const body = (
     <>
-      <Code block wrap>
+      {/* The whole result, not the clamped preview with its `…`. */}
+      <Code block wrap copyValue={result.text}>
         {shown}
       </Code>
       {long && (

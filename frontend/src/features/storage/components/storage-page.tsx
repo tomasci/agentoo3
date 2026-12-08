@@ -77,7 +77,7 @@ function SessionRefLink({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId)
   const short = sessionId.slice(0, 8)
 
-  if (session.isPending) return <Code>{short}</Code>
+  if (session.isPending) return <Code copyValue={sessionId}>{short}</Code>
   if (session.isError || !session.data) {
     return (
       <span className="text-sm text-muted-foreground">

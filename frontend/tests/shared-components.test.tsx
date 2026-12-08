@@ -417,15 +417,31 @@ test('Code renders an inline token as a bare <code>, with no <pre> around it', (
   expect(el.querySelector('pre') === null).toBe(true)
 })
 
-test('Code block renders <pre><code>, preserving the text exactly', () => {
+test('Code block renders <pre><code>, preserving the text exactly, with the copy icon beside the pre', () => {
   const text = 'line one\n  indented two\nline three'
   const el = dom(<Code block>{text}</Code>)
   expect(el.children).toHaveLength(1)
-  const pre = el.firstElementChild
-  expect(pre?.tagName).toBe('PRE')
+  // The icon is a sibling of the <pre>, not inside it, so it does not scroll
+  // away with the content; the wrapper is what positions it.
+  const wrapper = el.firstElementChild
+  expect(wrapper?.tagName).toBe('DIV')
+  expect(classes(wrapper)).toContain('relative')
+  expect([...(wrapper?.children ?? [])].map((c) => c.tagName)).toEqual(['PRE', 'BUTTON'])
+  const pre = wrapper?.querySelector('pre')
   expect(pre?.children).toHaveLength(1)
   expect(pre?.firstElementChild?.tagName).toBe('CODE')
   expect(pre?.textContent).toBe(text)
+})
+
+test('Code block without a copy icon is a bare <pre>, exactly as before', () => {
+  const el = dom(
+    <Code block copyable={false}>
+      x
+    </Code>,
+  )
+  expect(el.children).toHaveLength(1)
+  expect(el.firstElementChild?.tagName).toBe('PRE')
+  expect(el.querySelector('button')).toBeNull()
 })
 
 test('Code only wraps long lines when asked to, inline and block alike', () => {
@@ -435,12 +451,12 @@ test('Code only wraps long lines when asked to, inline and block alike', () => {
   const WRAP = ['whitespace-pre-wrap', 'break-words']
   const inline = dom(<Code>x</Code>).firstElementChild
   const inlineWrap = dom(<Code wrap>x</Code>).firstElementChild
-  const block = dom(<Code block>x</Code>).firstElementChild
+  const block = dom(<Code block>x</Code>).querySelector('pre')
   const blockWrap = dom(
     <Code block wrap>
       x
     </Code>,
-  ).firstElementChild
+  ).querySelector('pre')
 
   for (const c of WRAP) {
     expect(classes(inline)).not.toContain(c)

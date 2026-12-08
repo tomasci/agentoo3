@@ -71,7 +71,9 @@ export function SshKeyCard({ sshKey }: { sshKey: SshKey }) {
       </ItemHeader>
 
       <div className="flex w-full basis-full flex-col gap-3">
-        <Code block wrap>
+        {/* "Copy public key" right below is the copy here; a corner icon
+            would be a second button for the same thing. */}
+        <Code block wrap copyable={false}>
           {sshKey.publicKey}
         </Code>
 

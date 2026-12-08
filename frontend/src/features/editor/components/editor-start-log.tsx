@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CodeCopyButton } from '@/shared/components'
 import { cn } from '@/shared/lib/utils'
 import { Card, CardContent } from '@/shared/ui/card'
 import type { EditorOperation } from '../hooks/use-editor'
@@ -35,29 +36,40 @@ export function EditorStartLog({ operation }: { operation: EditorOperation | nul
     <Card>
       <CardContent className="flex flex-col gap-2">
         <h3 className="text-base font-semibold">{t('editor.log.heading')}</h3>
-        <div
-          ref={paneRef}
-          className="max-h-64 overflow-y-auto rounded-md border bg-muted p-3 font-mono text-xs leading-relaxed"
-        >
-          {lines.length === 0 ? (
-            <p className="m-0 text-muted-foreground">{t('editor.log.empty')}</p>
-          ) : (
-            // No id of its own, and `at` is not unique enough on its own
-            // (several lines can land in the same millisecond) — position is
-            // stable regardless, since this is an append-only snapshot the
-            // page never reorders.
-            lines.map((line, i) => (
-              <p
-                // biome-ignore lint/suspicious/noArrayIndexKey: see above
-                key={i}
-                className={cn(
-                  'm-0 break-words whitespace-pre-wrap',
-                  line.stream === 'stderr' && 'text-destructive',
-                )}
-              >
-                {line.text}
-              </p>
-            ))
+        <div className="relative min-w-0">
+          <div
+            ref={paneRef}
+            className={cn(
+              'max-h-64 overflow-y-auto rounded-md border bg-muted p-3 font-mono text-xs leading-relaxed',
+              lines.length > 0 && 'pr-10',
+            )}
+          >
+            {lines.length === 0 ? (
+              <p className="m-0 text-muted-foreground">{t('editor.log.empty')}</p>
+            ) : (
+              // No id of its own, and `at` is not unique enough on its own
+              // (several lines can land in the same millisecond) — position is
+              // stable regardless, since this is an append-only snapshot the
+              // page never reorders.
+              lines.map((line, i) => (
+                <p
+                  // biome-ignore lint/suspicious/noArrayIndexKey: see above
+                  key={i}
+                  className={cn(
+                    'm-0 break-words whitespace-pre-wrap',
+                    line.stream === 'stderr' && 'text-destructive',
+                  )}
+                >
+                  {line.text}
+                </p>
+              ))
+            )}
+          </div>
+          {lines.length > 0 && (
+            <CodeCopyButton
+              value={() => lines.map((line) => line.text).join('\n')}
+              className="absolute top-2 right-2"
+            />
           )}
         </div>
       </CardContent>
