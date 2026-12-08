@@ -4,12 +4,6 @@ The What's new screen inside agentoo shows this same list after each update — 
 
 ## 1.5.189 — 2026-12-08
 
-### Improved
-- Groundwork for running agentoo on several machines, with one hub and several nodes: the installer's step list (install.sh --list) now shows which role each step belongs to, and --role previews what a hub or node install will contain (with --list or --dry-run; only the full install is available for now). Nothing changes on an existing install.
-- A skill or prompt file with broken frontmatter is now skipped every time it is read. Before, it was skipped only on the first read; after that a skill reappeared with its raw header as the description, and a prompt (idea-to-prompt, session learning, orchestration method) handed its own header to the model instead of falling back to the built-in text.
-
-## 1.5.188 — 2026-12-07
-
 ### New
 - System → Updates checks whether a newer agentoo is out and installs it with Update now, showing live progress. Agent turns that are running finish first, for up to 30 minutes, and new messages wait and run after the update; agentoo updates itself, restarts, and the page reconnects on its own.
 
@@ -17,6 +11,13 @@ The What's new screen inside agentoo shows this same list after each update — 
 - The update notification now comes from your own server and follows the repository and branch you installed from, so forks and installs from another branch hear about their own releases.
 - Re-running the installer now waits for running agent turns to finish before restarting (set NODE_DRAIN=0 to skip the wait).
 - The /usr/local/bin/agentoo shortcut from the README now works.
+- Groundwork for running agentoo on several machines, with one hub and several nodes: the installer's step list (install.sh --list) now shows which role each step belongs to, and --role previews what a hub or node install will contain (with --list or --dry-run; only the full install is available for now). Nothing changes on an existing install.
+- A skill or prompt file with broken frontmatter is now skipped every time it is read. Before, it was skipped only on the first read; after that a skill reappeared with its raw header as the description, and a prompt (idea-to-prompt, session learning, orchestration method) handed its own header to the model instead of falling back to the built-in text.
+
+## 1.5.188 — 2026-12-08
+
+### New
+- Every code area now has a small copy icon: code blocks and inline code in agent replies, commands and tool output in the transcript, branch, commit and worktree in session details, paths in tables, and Docker and editor logs. A short commit copies as the full hash, and a shortened tool result copies in full.
 
 ## 1.5.187 — 2026-12-07
 

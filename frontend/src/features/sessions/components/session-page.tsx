@@ -814,9 +814,10 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
           {
             id: 'baseSha',
             // Convention, not this session's choice: 7 characters is what git
-            // itself abbreviates a sha to.
+            // itself abbreviates a sha to. The copy is the full sha, which
+            // stays unambiguous however large the repository grows.
             term: t('sessions.meta.baseSha'),
-            description: <Code>{data.baseSha.slice(0, 7)}</Code>,
+            description: <Code copyValue={data.baseSha}>{data.baseSha.slice(0, 7)}</Code>,
           },
         ]
       : []),

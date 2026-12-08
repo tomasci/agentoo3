@@ -8,7 +8,11 @@ test('headings, emphasis and inline code render as elements', () => {
   const out = html('# agentoo\n\nA **self-hosted** platform using `curl`.')
   expect(out).toMatch(/<h1[^>]*>agentoo<\/h1>/)
   expect(out).toContain('<strong>self-hosted</strong>')
-  expect(out).toMatch(/<code[^>]*>curl<\/code>/)
+  // The pill also holds its copy icon, so the text is asserted rather than
+  // the exact markup.
+  const host = document.createElement('div')
+  host.innerHTML = out
+  expect(host.querySelector('p code')?.textContent).toBe('curl')
 })
 
 test('gfm tables render through the shared table parts', () => {

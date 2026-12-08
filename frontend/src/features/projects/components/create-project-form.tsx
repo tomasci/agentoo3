@@ -245,7 +245,8 @@ export function CreateProjectForm({ onCreated }: { onCreated?: (projectId: strin
               <div className="rounded-md border p-2">
                 <p className="mb-2 text-xs text-muted-foreground">{t('projects.form.folderTip')}</p>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Code>{sources?.dir ?? '…'}</Code>
+                  {/* The labelled button beside it is the copy here. */}
+                  <Code copyable={false}>{sources?.dir ?? '…'}</Code>
                   {sources?.dir && <CopyButton value={sources.dir} />}
                 </div>
               </div>

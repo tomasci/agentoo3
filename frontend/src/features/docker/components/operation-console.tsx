@@ -1,7 +1,7 @@
 import { CircleAlertIcon } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { StatusBadge, StatusDot, type Tone } from '@/shared/components'
+import { CodeCopyButton, StatusBadge, StatusDot, type Tone } from '@/shared/components'
 import { cn } from '@/shared/lib/utils'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
@@ -77,24 +77,36 @@ export function OperationConsole({
           </p>
         )}
 
-        <div
-          ref={paneRef}
-          className="max-h-64 overflow-y-auto rounded-md border bg-muted p-3 font-mono text-xs leading-relaxed"
-        >
-          {lines.length === 0 ? (
-            <p className="m-0 text-muted-foreground">{t('docker.operation.empty')}</p>
-          ) : (
-            lines.map((line) => (
-              <p
-                key={line.seq}
-                className={cn(
-                  'm-0 break-words whitespace-pre-wrap',
-                  line.stream === 'stderr' && 'text-destructive',
-                )}
-              >
-                {line.text}
-              </p>
-            ))
+        <div className="relative min-w-0">
+          <div
+            ref={paneRef}
+            className={cn(
+              'max-h-64 overflow-y-auto rounded-md border bg-muted p-3 font-mono text-xs leading-relaxed',
+              lines.length > 0 && 'pr-10',
+            )}
+          >
+            {lines.length === 0 ? (
+              <p className="m-0 text-muted-foreground">{t('docker.operation.empty')}</p>
+            ) : (
+              lines.map((line) => (
+                <p
+                  key={line.seq}
+                  className={cn(
+                    'm-0 break-words whitespace-pre-wrap',
+                    line.stream === 'stderr' && 'text-destructive',
+                  )}
+                >
+                  {line.text}
+                </p>
+              ))
+            )}
+          </div>
+          {/* Built on click, not per render: the stream re-renders on every line. */}
+          {lines.length > 0 && (
+            <CodeCopyButton
+              value={() => lines.map((line) => line.text).join('\n')}
+              className="absolute top-2 right-2"
+            />
           )}
         </div>
 

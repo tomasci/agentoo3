@@ -1,17 +1,20 @@
-// The 1.5.188 release note for one-click updates (System → Updates, with Check
+// The 1.5.189 release note for one-click updates (System → Updates, with Check
 // for updates and Update now): both root changelogs have a
-// `## 1.5.188 — 2026-12-07` block exactly once, with the previous 1.5.187
-// release directly below it, a New and an Improved section in that order, and
-// the same number of entries under each in both languages. Where 1.5.188 sits
-// relative to newer releases is not asserted, so the next release note does not
-// break this. Modelled on tests/changelog-update-check.test.ts.
+// `## 1.5.189 — 2026-12-08` block exactly once, with the 1.5.188 release
+// directly below it, a New and an Improved section in that order, and the
+// same number of entries under each in both languages. It is one release
+// that also carries the installer's hub/node groundwork and the frontmatter
+// fix, the last two Improved entries, which
+// tests/changelog-roles-groundwork.test.ts pins. Where 1.5.189 sits relative
+// to newer releases is not asserted, so the next release note does not break
+// this. Modelled on tests/changelog-update-check.test.ts.
 
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const read = (file: string) => readFileSync(join(import.meta.dir, '../..', file), 'utf8')
-const HEADING = '## 1.5.188 — 2026-12-07'
+const HEADING = '## 1.5.189 — 2026-12-08'
 
 const releaseHeadings = (md: string) => md.split('\n').filter((l) => l.startsWith('## '))
 const release = (md: string) => {
@@ -42,11 +45,11 @@ for (const [file, sections, mentions] of [
     ['«Система → Обновления»', 'NODE_DRAIN=0', '/usr/local/bin/agentoo'],
   ],
 ] as const) {
-  test(`${file} has ${HEADING} exactly once, with 1.5.187 directly below it`, () => {
+  test(`${file} has ${HEADING} exactly once, with 1.5.188 directly below it`, () => {
     const headings = releaseHeadings(read(file))
     expect(headings.filter((h) => h === HEADING)).toHaveLength(1)
     const at = headings.indexOf(HEADING)
-    expect(headings[at + 1]).toBe('## 1.5.187 — 2026-12-07')
+    expect(headings[at + 1]).toBe('## 1.5.188 — 2026-12-08')
   })
 
   test(`${file}'s ${HEADING} has ${sections.join(' then ')}, each with entries`, () => {
@@ -56,9 +59,10 @@ for (const [file, sections, mentions] of [
     )
     const found = bySection(block)
     for (const section of sections) expect(found[section]?.length ?? 0).toBeGreaterThan(0)
-    // The release the brief describes: one New entry, three Improved ones.
+    // One New entry (the updates page); five Improved ones: three for updates,
+    // then the groundwork and the frontmatter fix.
     expect(found[sections[0]]).toHaveLength(1)
-    expect(found[sections[1]]).toHaveLength(3)
+    expect(found[sections[1]]).toHaveLength(5)
   })
 
   test(`${file}'s ${HEADING} says what the brief asks it to`, () => {
@@ -78,11 +82,11 @@ test(`${HEADING} has the same number of entries, section by section, in CHANGELO
   expect(ruSections).toEqual(enSections)
 })
 
-test('the changelog still parses as a whole, and still lists 1.5.188', () => {
+test('the changelog still parses as a whole, and still lists 1.5.189', () => {
   // The same merge vite.config.ts and tests/setup.ts run: it throws on a
   // malformed heading, a bullet outside a section, or the two languages
-  // disagreeing about versions, dates, kinds or entry counts. Whether 1.5.188
+  // disagreeing about versions, dates, kinds or entry counts. Whether 1.5.189
   // is the newest release is not asserted, as the header says.
   const releases = (globalThis as { __CHANGELOG__?: { version: string }[] }).__CHANGELOG__
-  expect(releases?.map((r) => r.version)).toContain('1.5.188')
+  expect(releases?.map((r) => r.version)).toContain('1.5.189')
 })

@@ -1,7 +1,7 @@
 import { CircleAlertIcon } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { StatusDot } from '@/shared/components'
+import { CodeCopyButton, StatusDot } from '@/shared/components'
 import { cn } from '@/shared/lib/utils'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
 import { useContainerLogs } from '../hooks/use-container-logs'
@@ -65,30 +65,52 @@ export function ContainerLogs({
         </span>
       </div>
 
-      <div
-        ref={paneRef}
-        className="max-h-64 overflow-y-auto rounded-md border bg-muted p-3 font-mono text-xs leading-relaxed"
-      >
-        {entries.length === 0 ? (
-          <p className="m-0 text-muted-foreground">{t('docker.logs.empty')}</p>
-        ) : (
-          entries.map((entry) =>
-            entry.kind === 'dropped' ? (
-              <p key={entry.id} className="my-1 text-muted-foreground italic">
-                {t('docker.logs.dropped', { count: entry.lines })}
-              </p>
-            ) : (
-              <p
-                key={entry.id}
-                className={cn(
-                  'm-0 break-words whitespace-pre-wrap',
-                  entry.stream === 'stderr' && 'text-destructive',
-                )}
-              >
-                {entry.text}
-              </p>
-            ),
-          )
+      <div className="relative min-w-0">
+        <div
+          ref={paneRef}
+          className={cn(
+            'max-h-64 overflow-y-auto rounded-md border bg-muted p-3 font-mono text-xs leading-relaxed',
+            entries.length > 0 && 'pr-10',
+          )}
+        >
+          {entries.length === 0 ? (
+            <p className="m-0 text-muted-foreground">{t('docker.logs.empty')}</p>
+          ) : (
+            entries.map((entry) =>
+              entry.kind === 'dropped' ? (
+                <p key={entry.id} className="my-1 text-muted-foreground italic">
+                  {t('docker.logs.dropped', { count: entry.lines })}
+                </p>
+              ) : (
+                <p
+                  key={entry.id}
+                  className={cn(
+                    'm-0 break-words whitespace-pre-wrap',
+                    entry.stream === 'stderr' && 'text-destructive',
+                  )}
+                >
+                  {entry.text}
+                </p>
+              ),
+            )
+          )}
+        </div>
+        {/* What the pane shows, gap markers included, so a pasted log does
+            not silently read as continuous. Built on click: the stream can
+            hold thousands of lines and re-renders on every one. */}
+        {entries.length > 0 && (
+          <CodeCopyButton
+            value={() =>
+              entries
+                .map((entry) =>
+                  entry.kind === 'dropped'
+                    ? t('docker.logs.dropped', { count: entry.lines })
+                    : entry.text,
+                )
+                .join('\n')
+            }
+            className="absolute top-2 right-2"
+          />
         )}
       </div>
 

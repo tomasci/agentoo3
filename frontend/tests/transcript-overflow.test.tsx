@@ -213,11 +213,12 @@ const grid = (container: Element) => {
  * CSS-module classes the pre-shadcn design system resolved to nothing under
  * `bun test`), so the wrapping vs. scrolling `<pre>` kinds can be told apart
  * by their own rendered classes rather than a module-scoped one.
- * `Code`'s own `<pre>` never carries `mb-3`; react-markdown's fenced-code
- * override always does (`markdown.tsx`'s own `pre` component) — the one
- * class neither ever needs to share.
+ * `Code`'s own `<pre>` never sits in a box carrying `mb-3`; react-markdown's
+ * fenced-code override always does (`markdown.tsx`'s own `pre` component
+ * moved that margin onto the wrapper that also holds its copy icon) — the
+ * one class neither ever needs to share.
  */
-const isMarkdownPre = (pre: Element) => pre.classList.contains('mb-3')
+const isMarkdownPre = (pre: Element) => pre.parentElement?.classList.contains('mb-3') === true
 const codeBlocks = (container: Element) =>
   [...container.querySelectorAll('pre')].filter((pre) => !isMarkdownPre(pre))
 const markdownPres = (container: Element) => [...container.querySelectorAll('pre')].filter(isMarkdownPre)
