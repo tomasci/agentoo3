@@ -211,8 +211,9 @@ test('the System sidebar has no Prompts item: exactly the expected hrefs, in ord
     '/ports',
     '/usage',
     '/telegram',
-    '/updates',
     '/settings',
+    // System → Updates (features/updates), added last, after Configuration.
+    '/updates',
   ])
   expect(sidebarHrefs().some((href) => href?.includes('prompts'))).toBe(false)
 })

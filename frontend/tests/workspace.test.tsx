@@ -258,8 +258,8 @@ test('the workspace opens as one system tab, showing system navigation only', as
 
   expect(tabs()).toEqual(['System'])
   expect(activeTab()).toBe('System')
-  // Sessions, docker, library, ssh keys, storage, ports, usage, telegram, updates,
-  // configuration —
+  // Sessions, docker, library, ssh keys, storage, ports, usage, telegram,
+  // configuration, updates —
   // and nothing about any project. The brand heading link and the Sessions
   // item both point at `/sessions` now — see shared/store/tabs.ts's
   // `SYSTEM_HOME`. Prompts moved into the Library page itself (library-page.tsx),
@@ -274,8 +274,9 @@ test('the workspace opens as one system tab, showing system navigation only', as
     '/ports',
     '/usage',
     '/telegram',
-    '/updates',
     '/settings',
+    // System → Updates (features/updates), added last, after Configuration.
+    '/updates',
   ])
   expect(navLinks().some((href) => href?.startsWith('/projects'))).toBe(false)
   expect(problems).toEqual([])

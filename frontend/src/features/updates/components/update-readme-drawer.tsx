@@ -1,3 +1,4 @@
+import { useAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
 import { Markdown } from '@/shared/components'
 import { Button } from '@/shared/ui/button'
@@ -10,18 +11,15 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/shared/ui/drawer'
+import { updateDrawerOpenAtom } from '../model/open-state'
 import { readme } from '../model/readme'
 
-interface UpdateReadmeDrawerProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}
-
 /**
- * The repo's README, in a drawer: it is where the instructions for updating by
- * hand live, for an install that cannot update itself or a reader who would
- * rather do it from a terminal. Controlled by the Updates page, which renders
- * the one button that opens it — it has no trigger of its own.
+ * The repo's README, in a drawer: it is where the update instructions live,
+ * and the places that announce a release (the bell's update row, the
+ * System → Updates page) only have room to say there is one. Fully controlled
+ * by `updateDrawerOpenAtom` — it renders no trigger of its own; those places
+ * open it through `useOpenUpdateDrawer`.
  *
  * The default bottom drawer rather than a side one: the README is long, with
  * wide code blocks and tables, and reads best at full width. The scroll
@@ -29,11 +27,12 @@ interface UpdateReadmeDrawerProps {
  * is `overflow-hidden`), so the header and the close button stay put while the
  * text scrolls.
  */
-export function UpdateReadmeDrawer({ open, onOpenChange }: UpdateReadmeDrawerProps) {
+export function UpdateReadmeDrawer() {
   const { t } = useTranslation()
+  const [open, setOpen] = useAtom(updateDrawerOpenAtom)
 
   return (
-    <Drawer open={open} onOpenChange={(next) => onOpenChange(next)}>
+    <Drawer open={open} onOpenChange={(next) => setOpen(next)}>
       <DrawerContent>
         <DrawerHeader>
           <DrawerTitle>{t('updates.drawerTitle')}</DrawerTitle>

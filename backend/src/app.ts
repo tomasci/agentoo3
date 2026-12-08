@@ -20,6 +20,7 @@ import { sourcesRouter } from '@/features/sources/routes'
 import { sshKeysRouter } from '@/features/ssh-keys/routes'
 import { systemRouter } from '@/features/system/routes'
 import { telegramRouter } from '@/features/telegram/routes'
+import { updateRunRouter } from '@/features/update-run/routes'
 import { updatesRouter } from '@/features/updates/routes'
 import { whatsNewRouter } from '@/features/whats-new/routes'
 import { AppError, errorBody } from '@/lib/errors'
@@ -68,9 +69,10 @@ export function createApp() {
   app.route('/api', ideasRouter)
   app.route('/api', automationsRouter)
   app.route('/api', systemRouter)
-  app.route('/api', updatesRouter)
+  app.route('/api', updateRunRouter)
   app.route('/api', whatsNewRouter)
   app.route('/api', notificationsRouter)
+  app.route('/api', updatesRouter)
   app.route('/api', telegramRouter)
 
   app.doc('/api/openapi.json', {

@@ -82,7 +82,7 @@ process.env.BACKUPS_DIR = TEST_BACKUPS_DIR
 // Scratch update directories, per process, for the same reason as BACKUPS_DIR:
 // `@/env` defaults these to /var/lib/agentoo/update, /var/log/agentoo/update and
 // /etc/agentoo/update.conf, which on a deployed box are the live updater's state.
-// The update API creates files in the first (its trigger directory), and a trigger
+// The update-run API creates files in the first (its trigger directory), and a trigger
 // created there would start a real update. Nothing in the shared process should
 // ever reach those defaults, so this makes sure it cannot. The directories are
 // not created here: a test that wants a supported install lays one out, and every
@@ -117,3 +117,12 @@ export const TEST_SSH_KEYS_DIR = `/tmp/agentoo-test-ssh-keys-${process.pid}`
 process.env.LIBRARY_DIR = TEST_LIBRARY_DIR
 process.env.SOURCES_DIR = TEST_SOURCES_DIR
 process.env.SSH_KEYS_DIR = TEST_SSH_KEYS_DIR
+
+// Somewhere nothing answers, so no test — and no child spawned with this
+// process's environment — can ever fetch the real version.json from GitHub.
+// `@/env` turns a blank UPDATE_CHECK_URL into the GitHub default, so blank
+// counts as unset here too (a `.env` line `UPDATE_CHECK_URL=` would otherwise
+// slip through). Port 1 on loopback refuses at once rather than hanging.
+if (!process.env.UPDATE_CHECK_URL) {
+  process.env.UPDATE_CHECK_URL = 'http://127.0.0.1:1/version.json'
+}

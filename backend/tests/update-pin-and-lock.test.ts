@@ -3,22 +3,20 @@
 //   * the commit that is installed is the one the configured repository advertises,
 //     asked by root with nothing a user can write in its way (pin_release), and the
 //     service account's git ignores the configuration that user can write;
-//   * the install lock: where it is, what happens while it is busy, and that a
-//     check never leaves check.json saying "checking" for good;
-//   * a commit whose metadata cannot be read is a failed fetch, never a null date.
+//   * the install lock: where it is, and what happens while it is busy;
+//   * a commit whose metadata cannot be read is a failed fetch, never installed.
 //
 // update-runner.test.ts covers the happy path and the refusals that predate these.
 
-import { mkdir, readFile, rename, symlink, utimes, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, symlink, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { updateCheckSchema, updateStatusSchema } from '@/features/updates/schema'
+import { updateRunStatusSchema } from '@/features/update-run/schema'
 import {
   type Box,
   cleanupBoxes,
   git,
   readJson,
-  readCalls,
   readOr,
   readyBox,
   REAL_FLOCK,
@@ -36,7 +34,6 @@ afterAll(cleanupBoxes)
 type Json = Record<string, any>
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/
 const status = (b: Box): Promise<Json> => readJson(join(b.state, 'status.json'))
-const check = (b: Box): Promise<Json> => readJson(join(b.state, 'check.json'))
 const head = (b: Box): Promise<string> => git(b, b.checkout, 'rev-parse', 'HEAD')
 const modeOf = async (p: string) => ((await stat(p)).mode & 0o777).toString(8)
 
@@ -181,18 +178,6 @@ describe('the release is pinned by root, from the configured repository', () => 
     }
   })
 
-  test('a check reads everything from the mirror and copies nothing into the checkout', async () => {
-    const box = await boxWithUpdate()
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    expect(checkoutFetches(r)).toEqual([])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'available', behindBy: 1, latest: { sha: shaOf(box, 2), version: '1.0.2' } })
-    // release 2 is in the mirror and not in the checkout
-    await git(box, mirrorOf(box), 'cat-file', '-e', `${shaOf(box, 2)}^{commit}`)
-    await expect(git(box, box.checkout, 'cat-file', '-e', `${shaOf(box, 2)}^{commit}`)).rejects.toThrow()
-  })
-
   test('the pinned commit not being among the objects copied into the checkout is fetch_failed, and nothing is touched', async () => {
     const box = await boxWithUpdate()
     const before = await head(box)
@@ -205,7 +190,7 @@ describe('the release is pinned by root, from the configured repository', () => 
     expect(s.error.message).toContain(`do not contain ${shaOf(box, 2)}`)
     expect(s.error.message).toContain(box.remote)
     expect(s.error.message).toContain('url.*.insteadOf')
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(await head(box)).toBe(before)
     expect(r.calls.filter((c) => c.name === 'git-merge' || c.name === 'installer')).toEqual([])
     expect(r.drain).toEqual([])
@@ -226,10 +211,10 @@ describe('the release is pinned by root, from the configured repository', () => 
     expect(r.drain).toEqual([])
 
     await writeFile(join(box.fake, 'git-fetch-fail'), 'fatal: unable to access: Could not resolve host: github.com\n')
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', latest: null, error: { code: 'fetch_failed' } })
-    expect(c.error?.message).toContain('Could not fetch branch main from https://github.com/example/private.git')
+    await runUpdater(box, ['run'])
+    s = await status(box)
+    expect(s).toMatchObject({ state: 'failed', error: { code: 'fetch_failed' } })
+    expect(s.error.message).toContain('Could not fetch branch main from https://github.com/example/private.git')
 
     await Bun.$`rm ${join(box.fake, 'git-fetch-fail')}`.quiet()
     await writeFile(join(box.fake, 'git-fetch-sleep'), '3')
@@ -250,11 +235,11 @@ describe('the release is pinned by root, from the configured repository', () => 
     const box = await boxWithUpdate()
     await writeConf(box, { REPO_URL: 'git@example.com:me/agentoo3.git' })
     await writeFile(join(box.fake, 'git-fetch-fail'), 'git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n')
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c.error?.code).toBe('auth_failed')
-    expect(c.error?.message).toContain('UPDATE_GIT_SSH_COMMAND')
-    expect(c.error?.message).not.toContain('UPDATE_GITHUB_TOKEN')
+    await runUpdater(box, ['run'])
+    const s = updateRunStatusSchema.parse(await status(box))
+    expect(s.error?.code).toBe('auth_failed')
+    expect(s.error?.message).toContain('UPDATE_GIT_SSH_COMMAND')
+    expect(s.error?.message).not.toContain('UPDATE_GITHUB_TOKEN')
   })
 
   test('GIT_SSH_COMMAND from update.env reaches root, and nothing else', async () => {
@@ -287,7 +272,7 @@ describe('the release is pinned by root, from the configured repository', () => 
     await writeConf(box, { REPO_URL: 'https://github.com/example/private.git' })
     await writeFile(box.envFile, `GITHUB_TOKEN=${TOKEN}\n`, { mode: 0o600 })
     await writeFile(join(box.fake, 'git-fetch-fail'), 'fatal: unable to access: Could not resolve host\n')
-    const r = await runUpdater(box, ['check'])
+    const r = await runUpdater(box, ['run'])
     const roots = fetches(r)
     expect(roots).toHaveLength(1)
     const args = roots[0]?.args ?? ''
@@ -303,7 +288,7 @@ describe('the release is pinned by root, from the configured repository', () => 
   test('the token is not sent for a repository that is not on github.com', async () => {
     const box = await boxWithUpdate()
     await writeFile(box.envFile, 'GITHUB_TOKEN=ghp_FAKEtoken0123456789\n', { mode: 0o600 })
-    const r = await runUpdater(box, ['check'])
+    const r = await runUpdater(box, ['run'])
     expect(fetches(r).length).toBeGreaterThan(0)
     for (const c of fetches(r)) expect(c.args).toContain('config_count= key0= value0=')
   })
@@ -319,15 +304,12 @@ describe('.git must be a real directory', () => {
     const s = await status(box)
     expect(s).toMatchObject({ state: 'refused', phase: 'done', error: { code: 'untrusted_config' } })
     expect(s.error.message).toContain('.git')
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     // not one git command was run against it, by root or by the service account
     expect(r.calls.filter((c) => c.name.startsWith('git-'))).toEqual([])
     expect(r.drain).toEqual([])
     expect(r.calls.filter((c) => c.name === 'installer')).toEqual([])
     expect(await head(box)).toBe(before)
-
-    await runUpdater(box, ['check'])
-    expect(updateCheckSchema.parse(await check(box))).toMatchObject({ state: 'error', error: { code: 'untrusted_config' } })
   }
 
   test('a gitfile is refused', async () => {
@@ -378,7 +360,7 @@ describe('the install lock', () => {
   test('an existing lock file left with looser permissions is tightened to 0600', async () => {
     const box = await boxWithUpdate()
     await writeFile(box.lock, '', { mode: 0o644 })
-    await runUpdater(box, ['check'])
+    await runUpdater(box, ['run'])
     expect(await modeOf(box.lock)).toBe('600')
   })
 
@@ -390,7 +372,7 @@ describe('the install lock', () => {
       await symlink(join(box.root, 'elsewhere.lock'), join(dir, 'install.lock'))
     }, 'untrusted_config'],
     ['a directory that is a file', async (box: Box, dir: string) => { await writeFile(dir, 'not a directory') }, 'lock_failed'],
-  ] as const)('%s: run is refused with a status that says so, and check records the same', async (_label, prepare, code) => {
+  ] as const)('%s: run is refused with a status that says so', async (_label, prepare, code) => {
     const box = await boxWithUpdate()
     const dir = join(box.root, 'lockdir')
     await prepare(box, dir)
@@ -402,13 +384,9 @@ describe('the install lock', () => {
     const s = await status(box)
     expect(s).toMatchObject({ state: 'refused', phase: 'done', error: { code } })
     expect(s.error.message).toContain('install lock')
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(r.calls.filter((c) => c.name.startsWith('git-') || c.name === 'installer')).toEqual([])
     expect(await head(box)).toBe(before)
-
-    await runUpdater(box, ['check'], env)
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', inProgress: false, error: { code } })
   })
 
   test('run: a busy lock shows as waiting_for_lock, keeps its heartbeat, and the run goes on when it frees', async () => {
@@ -432,7 +410,7 @@ describe('the install lock', () => {
       finishedAt: null,
       error: null,
     })
-    expect(updateStatusSchema.safeParse(waiting).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(waiting).success).toBe(true)
     // while it waits nothing is fetched or moved
     expect(await head(box)).toBe(shaOf(box, 1))
     // and it is alive: the heartbeat moves, so nobody can mistake it for a dead run
@@ -463,7 +441,7 @@ describe('the install lock', () => {
     expect(s.error.message).toMatch(/waited \d+s/)
     expect(s.error.message).toContain('1s')
     expect(s.finishedAt).toMatch(ISO)
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(r.calls.filter((c) => c.name.startsWith('git-') || c.name === 'installer')).toEqual([])
     expect(r.drain).toEqual([])
     expect(await head(box)).toBe(before)
@@ -534,95 +512,9 @@ describe('the install lock', () => {
   })
 })
 
-// ===================================================== check.json, never stuck ====
-
-describe('check never leaves check.json saying a check is running', () => {
-  /** A check.json from a real check, then marked in progress with a given age. */
-  async function stuckCheck(box: Box, ageSec: number): Promise<Json> {
-    await runUpdater(box, ['check'])
-    const done = await check(box)
-    await writeFile(join(box.state, 'check.json'), JSON.stringify({ ...done, inProgress: true }))
-    const t = new Date(Date.now() - ageSec * 1000)
-    await utimes(join(box.state, 'check.json'), t, t)
-    return done
-  }
-
-  test('a busy lock still skips the check, and clears a marker no check can own', async () => {
-    const box = await boxWithUpdate()
-    const done = await stuckCheck(box, 3600) // far older than a check can run
-    const fetchesBefore = fetches({ calls: await readCalls(box) }).length
-    const holder = await holdLock(box)
-    const r = await runUpdater(box, ['check'])
-    holder.kill()
-    expect(r.code).toBe(0)
-    expect(r.stdout).toContain('skipping this check')
-    expect(r.stdout).toContain('marking it failed')
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ inProgress: false, state: 'error', error: { code: 'check_failed' } })
-    // what the last real answer said is still there
-    expect(c.current).toEqual(done.current)
-    expect(c.latest).toEqual(done.latest)
-    // and nothing was fetched
-    expect(fetches(r)).toHaveLength(fetchesBefore)
-  })
-
-  test('a marker that is recent may be a check that is running: left alone', async () => {
-    const box = await boxWithUpdate()
-    await stuckCheck(box, 5)
-    const holder = await holdLock(box)
-    const r = await runUpdater(box, ['check'])
-    holder.kill()
-    expect(r.stdout).toContain('skipping this check')
-    expect(r.stdout).not.toContain('marking it failed')
-    expect((await check(box)).inProgress).toBe(true)
-  })
-
-  test('a busy lock with no check.json at all creates none', async () => {
-    const box = await boxWithUpdate()
-    const holder = await holdLock(box)
-    await runUpdater(box, ['check'])
-    holder.kill()
-    expect(await readOr(join(box.state, 'check.json'), 'none')).toBe('none')
-  })
-
-  test('a stop request in the middle of a check: inProgress is cleared on the way out', async () => {
-    const box = await boxWithUpdate()
-    await runUpdater(box, ['check']) // a previous answer to keep
-    await writeFile(join(box.fake, 'git-fetch-sleep'), '3')
-    const pending = runUpdater(box, ['check'])
-    const during = await pollFor(async () => {
-      const c = await readJson<Json>(join(box.state, 'check.json')).catch(() => undefined)
-      return c?.inProgress ? c : undefined
-    })
-    expect(during).toBeDefined()
-    const pid = Number((await readFile(join(box.fake, 'updater.pid'), 'utf8')).trim())
-    process.kill(pid, 'SIGTERM')
-    await pending
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ inProgress: false, state: 'error', error: { code: 'check_failed' } })
-  })
-
-  test('the check that follows a successful update is cleared the same way if it is stopped', async () => {
-    const box = await boxWithUpdate()
-    // the update's own fetch is the first; the refresh of check.json after it is the second, and slow
-    await writeFile(join(box.fake, 'git-fetch-sleep-second'), '4')
-    const pending = runUpdater(box, ['run'])
-    const during = await pollFor(async () => {
-      const c = await readJson<Json>(join(box.state, 'check.json')).catch(() => undefined)
-      return c?.inProgress ? c : undefined
-    }, 400, 50)
-    expect(during).toBeDefined()
-    expect((await status(box)).state).toBe('succeeded') // the update itself is over; only the refresh is running
-    process.kill(Number((await readFile(join(box.fake, 'updater.pid'), 'utf8')).trim()), 'SIGTERM')
-    await pending
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ inProgress: false, state: 'error', error: { code: 'check_failed' } })
-  })
-})
-
 // ============================================================== the metadata ====
 
-describe('a commit whose metadata cannot be read is never reported with a null date', () => {
+describe('a commit whose metadata cannot be read is never installed', () => {
   /** Pushes a fast-forward commit whose committer date is `date`: git itself accepts it and prints an empty %ct. */
   async function pushDated(box: Box, date: string): Promise<string> {
     const tree = await git(box, box.seed, 'rev-parse', 'HEAD^{tree}')
@@ -639,31 +531,16 @@ describe('a commit whose metadata cannot be read is never reported with a null d
     ['garbage', 'notanumber +0000'],
     ['out of range', '99999999999999 +0000'],
     ['negative', '-5 +0000'],
-  ])('check, a %s committer date: fetch_failed, latest null, nothing the API would reject', async (_l, date) => {
-    const box = await readyBox()
-    const sha = await pushDated(box, date)
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    const raw = await readFile(join(box.state, 'check.json'), 'utf8')
-    expect(raw).not.toMatch(/"committedAt":\s*null/)
-    const c = updateCheckSchema.parse(JSON.parse(raw))
-    expect(c).toMatchObject({ state: 'error', inProgress: false, latest: null, behindBy: null, error: { code: 'fetch_failed' } })
-    expect(c.error?.message).toContain(sha.slice(0, 12))
-    expect(c.current.sha).toBe(shaOf(box, 1))
-  })
-
-  test.each([
-    ['garbage', 'notanumber +0000'],
-    ['out of range', '99999999999999 +0000'],
   ])('run, a %s committer date: failed with fetch_failed before anything is touched', async (_l, date) => {
     const box = await readyBox()
-    await pushDated(box, date)
+    const sha = await pushDated(box, date)
     const before = await head(box)
     const r = await runUpdater(box, ['run'])
     expect(r.code).toBe(1)
     const s = await status(box)
     expect(s).toMatchObject({ state: 'failed', phase: 'done', error: { code: 'fetch_failed' } })
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(s.error.message).toContain(sha.slice(0, 12))
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(await head(box)).toBe(before)
     expect(r.drain).toEqual([])
     expect(r.calls.filter((c) => c.name === 'git-merge' || c.name === 'installer')).toEqual([])
@@ -674,16 +551,17 @@ describe('a commit whose metadata cannot be read is never reported with a null d
     await release(box, 2)
     // the fetched commit is fine, but git log fails: what a damaged object store does
     await writeFile(join(box.fake, 'git-log-fail'), 'fatal: bad object\n')
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', latest: null, error: { code: 'fetch_failed' } })
+    const before = await head(box)
+    const r = await runUpdater(box, ['run'])
+    expect(r.code).toBe(1)
+    expect(await status(box)).toMatchObject({ state: 'failed', error: { code: 'fetch_failed' } })
+    expect(await head(box)).toBe(before)
   })
 
-  test('an ordinary commit still has its date, version and subject', async () => {
+  test('an ordinary commit is installed: its date, version and subject all read', async () => {
     const box = await boxWithUpdate()
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c.latest).toMatchObject({ sha: shaOf(box, 2), version: '1.0.2', subject: 'release 1.0.2' })
-    expect(c.latest?.committedAt).toMatch(ISO)
+    const r = await runUpdater(box, ['run'])
+    expect(r.code).toBe(0)
+    expect(await status(box)).toMatchObject({ state: 'succeeded', to: { sha: shaOf(box, 2), version: '1.0.2' } })
   })
 })

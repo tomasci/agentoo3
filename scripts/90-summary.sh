@@ -104,31 +104,34 @@ svc_report telegram "${APP_NAME}-telegram"
 svc_report updater  "${APP_NAME}-update.path"
 printf '\n' >&2
 
-# --- one-click updates ---------------------------------------------------------
-# Where updates come from (update.conf) and what the last check found
-# (check.json, which the updater writes). Reporting only: an install that has
-# not been checked yet, or has no updater, is not a broken install.
+# --- updates ---------------------------------------------------------------------
+# Where Update now installs from (update.conf) and which version.json the
+# backend's update check compares against (UPDATE_CHECK_URL in .env, which the
+# update step sets for a GitHub repository). Reporting only: an install without
+# an updater is not a broken install.
 updates_line() {
   local conf="${UPDATE_CONF_FILE:-/etc/${APP_NAME}/update.conf}"
-  local check="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}/check.json"
-  local repo branch checked state
+  local repo branch url
   if [[ ! -r "$conf" ]]; then
     printf '  %s%-10s%s %s\n' "$C_DIM" "updates" "$C_RESET" "not configured (sudo $INSTALL_SH --only update)" >&2
-    return 0
-  fi
-  repo="$(sed -n 's/^REPO_URL=//p' "$conf" | tail -n 1 || true)"
-  branch="$(sed -n 's/^BRANCH=//p' "$conf" | tail -n 1 || true)"
-  if [[ -r "$check" ]] && have jq; then
-    checked="$(jq -r '.checkedAt // empty' "$check" 2>/dev/null || true)"
-    state="$(jq -r '.state // empty' "$check" 2>/dev/null || true)"
-  fi
-  if [[ -n "${state:-}" ]]; then
-    local colour="$C_YLW"
-    [[ "$state" == "up_to_date" ]] && colour="$C_GRN"
-    printf '  %s%-10s%s %s (%s) — last check %s: %s\n' "$colour" "updates" "$C_RESET" \
-      "${repo:-?}" "${branch:-?}" "${checked:-?}" "$state" >&2
   else
-    printf '  %s%-10s%s %s (%s) — no check yet\n' "$C_DIM" "updates" "$C_RESET" "${repo:-?}" "${branch:-?}" >&2
+    # Stripped before anything is printed: update.conf is readable by everyone and
+    # a hand edit can leave a credential in it.
+    repo="$(strip_url_credentials "$(sed -n 's/^REPO_URL=//p' "$conf" | tail -n 1 || true)")"
+    branch="$(sed -n 's/^BRANCH=//p' "$conf" | tail -n 1 || true)"
+    printf '  %s%-10s%s %s (%s)\n' "$C_DIM" "updates" "$C_RESET" "${repo:-?}" "${branch:-?}" >&2
+  fi
+
+  # The query string and any credentials are never printed: a private
+  # raw.githubusercontent.com URL carries its token in the query.
+  url="$(loggable_url "$(env_get "$ENV_FILE" UPDATE_CHECK_URL 2>/dev/null || true)")"
+  if [[ -n "$url" ]]; then
+    printf '  %s%-10s%s %s\n' "$C_DIM" "latest" "$C_RESET" "the update check reads $url" >&2
+  elif [[ -n "${repo:-}" && ! "${repo,,}" =~ github\.com[:/] ]]; then
+    printf '  %s%-10s%s %s\n' "$C_YLW" "latest" "$C_RESET" \
+      "the update check reads the project's own version.json: ${repo} is not on GitHub, so UPDATE_CHECK_URL is not derived. Set it in $ENV_FILE to follow that repository" >&2
+  else
+    printf '  %s%-10s%s %s\n' "$C_DIM" "latest" "$C_RESET" "the update check reads the project's own version.json (UPDATE_CHECK_URL is not set in $ENV_FILE)" >&2
   fi
 }
 updates_line

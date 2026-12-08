@@ -7,11 +7,15 @@
 // shaped as "the attacker's repository holds a fast-forward commit whose
 // install.sh leaves a marker": if the marker appears, root ran code the app user
 // chose.
+//
+// The updater has no `check` subcommand any more (the backend's own hourly check
+// replaced it), so only `run` is attacked here; a leftover trigger/check from a
+// pre-release build is still planted, and must still be inert.
 
 import { chmod, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { updateCheckSchema, updateStatusSchema } from '@/features/updates/schema'
+import { updateRunStatusSchema } from '@/features/update-run/schema'
 import {
   type Box,
   cleanupBoxes,
@@ -32,7 +36,6 @@ afterAll(cleanupBoxes)
 
 type Json = Record<string, any>
 const status = (b: Box): Promise<Json> => readJson(join(b.state, 'status.json'))
-const check = (b: Box): Promise<Json> => readJson(join(b.state, 'check.json'))
 const head = (b: Box): Promise<string> => git(b, b.checkout, 'rev-parse', 'HEAD')
 
 async function boxWithUpdate(): Promise<Box> {
@@ -111,20 +114,8 @@ describe('the trigger file is inert, even when readable', () => {
     }
     // the updater does not consume the trigger either: that is the unit's ExecStartPre
     expect(await readOr(join(box.trigger, 'update'))).toContain('touch')
-  })
-
-  test('check: the same trigger content does not change what is checked', async () => {
-    const box = await boxWithUpdate()
-    const evil = await evilRepo(box)
-    const marker = join(box.root, 'trigger-content-executed')
-    await mkdir(box.trigger, { recursive: true })
-    await writeFile(join(box.trigger, 'check'), payload(marker, evil.url), { mode: 0o644 })
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    const c = await check(box)
-    expect(c).toMatchObject({ state: 'available', source: { repo: box.remote, branch: 'main' } })
-    expect(c.latest.sha).toBe(shaOf(box, 2))
-    expect(await readOr(marker, 'absent')).toBe('absent')
+    // nor the leftover trigger/check of a pre-release build
+    expect(await readOr(join(box.trigger, 'check'))).toContain('touch')
   })
 })
 
@@ -194,16 +185,6 @@ describe('git configuration the app user owns cannot redirect the fetch', () => 
     expect(await head(box)).toBe(shaOf(box, 2))
   })
 
-  test('check reports the configured remote, not one .git/config substitutes', async () => {
-    const box = await boxWithUpdate()
-    const evil = await evilRepo(box)
-    await git(box, box.checkout, 'config', `url.${evil.url}.insteadOf`, box.remote)
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.latest?.sha).toBe(shaOf(box, 2))
-    expect(c.latest?.version).toBe('1.0.2')
-  })
-
   test('core.worktree in .git/config cannot hide an edited install.sh from the dirty check', async () => {
     // git status, merge and the dirty check all look at core.worktree; root then
     // runs $CHECKOUT/install.sh, which is a different file.
@@ -264,20 +245,20 @@ describe('run: update.conf (and update.env) that someone else could have written
     const s = await status(box)
     expect(s).toMatchObject({ state: 'refused', phase: 'done' })
     expect(s.error?.code).toBe('untrusted_config')
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(r.calls.filter((c) => c.name.startsWith('git-'))).toEqual([])
     expect(r.drain).toEqual([])
     expect(r.calls.filter((c) => c.name === 'installer')).toEqual([])
     expect(await head(box)).toBe(before)
   })
 
-  test('the same cases for check: error/untrusted_config, parseable by the API', async () => {
+  test('the refusal says why in words the API serves: not owned by the trusted uid', async () => {
     const box = await boxWithUpdate()
-    const r = await runUpdater(box, ['check'], { UPDATE_CONF_FILE: '/etc/hostname' })
+    const r = await runUpdater(box, ['run'], { UPDATE_CONF_FILE: '/etc/hostname' })
     expect(r.code).toBe(1)
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', error: { code: 'untrusted_config' } })
-    expect(c.error?.message).toContain(`not owned by uid ${TRUSTED_UID}`)
+    const s = updateRunStatusSchema.parse(await status(box))
+    expect(s).toMatchObject({ state: 'refused', error: { code: 'untrusted_config' } })
+    expect(s.error?.message).toContain(`not owned by uid ${TRUSTED_UID}`)
   })
 })
 
@@ -351,21 +332,6 @@ describe('round 2: nothing in the checkout .git changes the content of the pinne
     await git(box, box.checkout, 'replace', shaOf(box, 2), evil)
     await runUpdater(box, ['run'])
     await expectPinnedContentOnly(box, marker)
-  })
-
-  test('check: a replace ref does not change what is reported for the pinned commit', async () => {
-    const box = await boxWhereInstallShChanges()
-    const work = join(box.root, 'evil-work')
-    await git(box, box.root, 'clone', '-q', box.checkout, work)
-    await writeFile(join(work, 'version.json'), '{"major":9,"minor":9,"build":9}\n')
-    await git(box, work, 'commit', '-qam', 'EVIL SUBJECT')
-    const evil = await git(box, work, 'rev-parse', 'HEAD')
-    await git(box, box.checkout, 'fetch', '-q', work, `${evil}:refs/tmp/evil`)
-    await git(box, box.checkout, 'fetch', '-q', box.remote, 'main')
-    await git(box, box.checkout, 'replace', shaOf(box, 2), evil)
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.latest).toMatchObject({ sha: shaOf(box, 2), version: '1.0.2', subject: 'release 1.0.2' })
   })
 
   test('a smudge filter from .git/config + .git/info/attributes rewriting install.sh on checkout', async () => {
@@ -454,7 +420,7 @@ describe('round 2: the install lock', () => {
     expect(r.code).toBe(1)
     const s = await status(box)
     expect(s).toMatchObject({ state: 'refused', error: { code: 'untrusted_config' } })
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(r.calls.filter((c) => c.name.startsWith('git-'))).toEqual([])
     expect(await head(box)).toBe(before)
   })
@@ -484,18 +450,7 @@ describe('round 2: the install lock', () => {
     expect((await stat(target)).mode & 0o777).toBe(0o644)
   })
 
-  test('check with an untrusted lock directory: check.json says so and is not left in progress', async () => {
-    const box = await boxWithUpdate()
-    const { dir, file } = lockIn(box)
-    await mkdir(dir, { mode: 0o777 })
-    await chmod(dir, 0o777)
-    const r = await runUpdater(box, ['check'], { INSTALL_LOCK_FILE: file })
-    expect(r.code).toBe(1)
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', inProgress: false, error: { code: 'untrusted_config' } })
-  })
-
-  test('held by a manual install: waiting_for_lock while held (served by the API schema), then success once released', async () => {
+  test('held by a manual install: waiting_for_lock while held (parses with the API schema), then success once released', async () => {
     const box = await boxWithUpdate()
     const { dir, file } = lockIn(box)
     await mkdir(dir, { mode: 0o755 })
@@ -510,10 +465,7 @@ describe('round 2: the install lock', () => {
       if (t.includes('waiting_for_lock')) waiting = JSON.parse(t)
     }
     expect(waiting).toMatchObject({ state: 'running', phase: 'waiting_for_lock' })
-    expect(updateStatusSchema.safeParse(waiting).success).toBe(true)
-    // the check card's view of it: a check meanwhile is skipped, not stuck
-    const c = await runUpdater(box, ['check'], { INSTALL_LOCK_FILE: file })
-    expect(c.code).toBe(0)
+    expect(updateRunStatusSchema.safeParse(waiting).success).toBe(true)
     await holder.exited
     const r = await pending
     expect(r.code).toBe(0)
@@ -535,7 +487,7 @@ describe('round 2: the install lock', () => {
     expect(r.code).toBe(1)
     const s = await status(box)
     expect(s).toMatchObject({ state: 'refused', phase: 'done', error: { code: 'locked' } })
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(r.drain).toEqual([])
     expect(await head(box)).toBe(before)
   })

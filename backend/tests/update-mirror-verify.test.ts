@@ -13,8 +13,20 @@
 import { chmod, cp, mkdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { updateCheckSchema, updateStatusSchema } from '@/features/updates/schema'
-import { type Box, cleanupBoxes, git, readJson, readOr, readyBox, release, runUpdater, setHealth, shaOf } from './update-fixtures'
+import { updateRunStatusSchema } from '@/features/update-run/schema'
+import {
+  type Box,
+  cleanupBoxes,
+  git,
+  readJson,
+  readOr,
+  readyBox,
+  release,
+  runUpdater,
+  setHealth,
+  shaOf,
+  writeInstalled,
+} from './update-fixtures'
 
 setDefaultTimeout(90_000)
 afterAll(cleanupBoxes)
@@ -22,7 +34,6 @@ afterAll(cleanupBoxes)
 type Json = Record<string, any>
 type Run = Awaited<ReturnType<typeof runUpdater>>
 const status = (b: Box): Promise<Json> => readJson(join(b.state, 'status.json'))
-const check = (b: Box): Promise<Json> => readJson(join(b.state, 'check.json'))
 const head = (b: Box): Promise<string> => git(b, b.checkout, 'rev-parse', 'HEAD')
 const mirrorOf = (b: Box) => join(b.state, 'mirror.git')
 const modeOf = async (p: string) => ((await stat(p)).mode & 0o777).toString(8)
@@ -75,7 +86,7 @@ async function expectContentMismatch(box: Box, r: Run, paths: string[], marker?:
   expect(r.code).toBe(1)
   const s = await status(box)
   expect(s).toMatchObject({ state: 'refused', phase: 'done', error: { code: 'content_mismatch' }, rollback: null, drain: null })
-  expect(updateStatusSchema.safeParse(s).success).toBe(true)
+  expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
   for (const p of paths) expect(s.error.message).toContain(p)
   expect(s.error.message).toContain('left where it is')
   expect(s.error.message).toContain(shaOf(box, 2).slice(0, 12))
@@ -96,6 +107,22 @@ async function forgeBlob(objects: string, sha: string, content: string) {
   await writeFile(looseObject(objects, sha), deflateSync(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body])))
 }
 
+/**
+ * A mirror the way the updater makes one (a bare repository with the same
+ * configuration, directories 0755 and files 0644, fetched from the remote), made
+ * by hand, so a test can tamper with it without having run an update first: a
+ * run that got as far as pinning would also have copied the release into the
+ * checkout, and these tests assert that a refused run copies nothing.
+ */
+async function makeMirror(box: Box): Promise<void> {
+  const m = mirrorOf(box)
+  await git(box, box.root, 'init', '-q', '--bare', '--template=', m)
+  await git(box, m, 'config', 'core.hooksPath', '/dev/null')
+  await git(box, m, 'config', 'transfer.fsckObjects', 'true')
+  await git(box, m, 'fetch', '-q', '--no-tags', box.remote, '+refs/heads/main:refs/heads/main')
+  await Bun.$`chmod -R go-w ${m}`.quiet()
+}
+
 /** Every object of the remote's history, as loose objects, in a bare repository of its own. */
 async function looseCopyOfRemote(box: Box, name: string): Promise<string> {
   const dir = join(box.root, name)
@@ -110,7 +137,7 @@ describe('the mirror', () => {
   test('is made when it is first needed: root-owned directories 0755 and files 0644, clean configuration, no alternates', async () => {
     const box = await boxWithUpdate()
     expect(await readOr(join(mirrorOf(box), 'HEAD'), 'none')).toBe('none')
-    const r = await runUpdater(box, ['check'])
+    const r = await runUpdater(box, ['run'])
     expect(r.code).toBe(0)
     const m = mirrorOf(box)
     expect(await modeOf(m)).toBe('755')
@@ -132,16 +159,18 @@ describe('the mirror', () => {
 
   test('is rebuilt if it is removed', async () => {
     const box = await boxWithUpdate()
-    await runUpdater(box, ['check'])
+    expect((await runUpdater(box, ['run'])).code).toBe(0)
     await Bun.$`rm -rf ${mirrorOf(box)}`.quiet()
-    const r = await runUpdater(box, ['check'])
+    const r = await runUpdater(box, ['run']) // the second run has nothing to install, and still pins
     expect(r.code).toBe(0)
-    expect((await check(box)).latest.sha).toBe(shaOf(box, 2))
+    expect(await status(box)).toMatchObject({ state: 'up_to_date', to: { sha: shaOf(box, 2) } })
+    expect(await git(box, mirrorOf(box), 'rev-parse', 'refs/heads/main')).toBe(shaOf(box, 2))
   })
 
   test('is fetched into incrementally: the second fetch brings only what is new', async () => {
     const box = await readyBox()
-    await runUpdater(box, ['check'])
+    await writeInstalled(box, shaOf(box, 1)) // so the first run has nothing to install and only pins
+    await runUpdater(box, ['run'])
     const count = async () => {
       const v = await git(box, mirrorOf(box), 'count-objects', '-v')
       const n = (k: string) => Number(new RegExp(`^${k}: (\\d+)`, 'm').exec(v)?.[1] ?? 0)
@@ -150,7 +179,8 @@ describe('the mirror', () => {
     const first = await count()
     const inode = (await stat(mirrorOf(box))).ino
     await release(box, 2)
-    const r = await runUpdater(box, ['check'])
+    await setHealth(box, '1.0.2')
+    const r = await runUpdater(box, ['run'])
     expect(r.code).toBe(0)
     const second = await count()
     // a commit, its tree, version.json: not the whole history over again
@@ -158,10 +188,10 @@ describe('the mirror', () => {
     expect(second - first).toBeLessThanOrEqual(5)
     expect((await stat(mirrorOf(box))).ino).toBe(inode)
     expect(await git(box, mirrorOf(box), 'rev-parse', 'refs/heads/main')).toBe(shaOf(box, 2))
-    expect((await check(box)).latest.sha).toBe(shaOf(box, 2))
+    expect(await status(box)).toMatchObject({ state: 'succeeded', to: { sha: shaOf(box, 2) } })
   })
 
-  test('latest and current come from the mirror, even with a replace ref in the checkout', async () => {
+  test('from and to come from the mirror and the checkout\'s real objects, even with a replace ref in the checkout', async () => {
     const box = await boxWithUpdate()
     const work = join(box.root, 'evil-work')
     await git(box, box.root, 'clone', '-q', box.checkout, work)
@@ -171,11 +201,14 @@ describe('the mirror', () => {
     await git(box, box.checkout, 'fetch', '-q', work, `${evil}:refs/tmp/evil`)
     // the commit the checkout is at now reads as the evil one, and so would the pin if it were fetched
     await git(box, box.checkout, 'replace', shaOf(box, 1), evil)
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c.current).toMatchObject({ sha: shaOf(box, 1), version: '1.0.1' })
-    expect(c.latest).toMatchObject({ sha: shaOf(box, 2), version: '1.0.2', subject: 'release 1.0.2' })
-    expect(c).toMatchObject({ state: 'available', behindBy: 1 })
+    const r = await runUpdater(box, ['run'])
+    expect(r.code).toBe(0)
+    const s = updateRunStatusSchema.parse(await status(box))
+    expect(s).toMatchObject({
+      state: 'succeeded',
+      from: { sha: shaOf(box, 1), version: '1.0.1' },
+      to: { sha: shaOf(box, 2), version: '1.0.2' },
+    })
   })
 
   test.each([
@@ -185,7 +218,7 @@ describe('the mirror', () => {
     ['a symlink inside', async (m: string) => { await symlink('/etc/hostname', join(m, 'planted')) }, 'symlink'],
   ] as const)('a mirror with %s is refused as untrusted_config, and nothing is fetched or moved', async (_l, tamper, word) => {
     const box = await boxWithUpdate()
-    await runUpdater(box, ['check']) // makes it
+    await makeMirror(box)
     await tamper(mirrorOf(box))
     const before = await head(box)
     const fetchesBefore = (await readOr(join(box.fake, 'calls.log'))).split('\n').filter((l) => l.includes('\tgit-fetch\t')).length
@@ -196,15 +229,11 @@ describe('the mirror', () => {
     expect(s).toMatchObject({ state: 'refused', phase: 'done', error: { code: 'untrusted_config' } })
     expect(s.error.message).toContain('mirror')
     expect(s.error.message).toContain(word)
-    expect(updateStatusSchema.safeParse(s).success).toBe(true)
+    expect(updateRunStatusSchema.safeParse(s).success).toBe(true)
     expect(r.calls.filter((c) => c.name === 'git-fetch').length).toBe(fetchesBefore)
     expect(r.calls.filter((c) => c.name === 'git-fetch-checkout' || c.name === 'git-merge' || c.name === 'installer')).toEqual([])
     expect(r.drain).toEqual([])
     expect(await head(box)).toBe(before)
-
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', inProgress: false, latest: null, error: { code: 'untrusted_config' } })
   })
 
   test('a mirror that is not owned by the trusted uid is refused (a directory root owns, for a user that is not root)', async () => {
@@ -219,7 +248,7 @@ describe('the mirror', () => {
 
   test('a mirror that is a symlink to a perfectly good repository is refused', async () => {
     const box = await boxWithUpdate()
-    await runUpdater(box, ['check'])
+    await makeMirror(box)
     const real = join(box.root, 'real-mirror')
     await Bun.$`mv ${mirrorOf(box)} ${real}`.quiet()
     await symlink(real, mirrorOf(box))
@@ -232,10 +261,11 @@ describe('the mirror', () => {
     const box = await boxWithUpdate()
     await mkdir(mirrorOf(box), { mode: 0o755 })
     await writeFile(join(mirrorOf(box), 'something'), 'x')
-    await runUpdater(box, ['check'])
-    const c = updateCheckSchema.parse(await check(box))
-    expect(c).toMatchObject({ state: 'error', error: { code: 'untrusted_config' } })
-    expect(c.error?.message).toContain('not a bare git repository')
+    const r = await runUpdater(box, ['run'])
+    expect(r.code).toBe(1)
+    const s = await status(box)
+    expect(s).toMatchObject({ state: 'refused', error: { code: 'untrusted_config' } })
+    expect(s.error.message).toContain('not a bare git repository')
   })
 })
 
@@ -362,11 +392,10 @@ describe('what git wrote into the checkout is checked before install.sh runs', (
   })
 
   test('an install that never finished is checked the same way: nothing is merged, the files still have to be the commit', async () => {
-    const box = await readyBox() // HEAD is the tip, installed.json says nothing: install_incomplete
+    const box = await readyBox() // HEAD is the tip, installed.json says nothing: the install is incomplete
     await setHealth(box, '1.0.1')
     const marker = join(box.root, 'STAT-FORGED-ON-RETRY-RAN-AS-ROOT')
     await forgeInstallShInvisibly(box, marker)
-    expect(await runUpdater(box, ['check']).then(() => check(box))).toMatchObject({ state: 'install_incomplete' })
 
     const r = await runUpdater(box, ['run'])
     expect(r.code).toBe(1)
@@ -377,9 +406,6 @@ describe('what git wrote into the checkout is checked before install.sh runs', (
     expect(drainVerbs(r)).toEqual(['begin', 'end'])
     expect(await readOr(marker, 'absent')).toBe('absent')
     expect(await readOr(join(box.state, 'installed.json'), 'none')).toBe('none')
-    // and the next check says what it said before: the install is not complete
-    await runUpdater(box, ['check'])
-    expect(await check(box)).toMatchObject({ state: 'install_incomplete' })
   })
 
   test('the same checkout, untouched, installs on the retry', async () => {

@@ -462,10 +462,10 @@ if (( out_of_role )); then role_note=", $out_of_role outside the $INSTALL_ROLE r
 log_ok "Done in ${elapsed}s — $ran step(s) run, $skipped skipped${role_note}."
 (( DRY_RUN )) && log_info "This was a dry run; re-run without --dry-run to apply."
 
-# Record which commit was installed, so the update check can tell "up to date"
-# from "the checkout is current but the install never finished". Only for a run
+# Record which commit was installed, so Update now can tell "up to date" from
+# "the checkout is current but the install never finished". Only for a run
 # that did everything: `--only ufw` has not installed this commit, and saying it
-# has would hide exactly the case the check exists to catch. The upgrade step is
+# has would hide exactly the case that record exists to catch. The upgrade step is
 # the one that may be skipped, because the updater always skips it (OS updates
 # stay manual). The updater writes its own record, after it has verified the
 # result, so it is not written twice here.

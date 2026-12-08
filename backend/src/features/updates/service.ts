@@ -1,303 +1,319 @@
-// The API side of "Update now".
+// Is a newer release out? The worker fetches the project's published
+// version.json hourly (queue/update-check.worker.ts), compares it with the
+// running VERSION, and records the outcome in one system_settings row. Both the
+// bell (features/notifications/service.ts → readPendingUpdateNotice) and the
+// /updates routes read that row back; see backend/README.md's "Updates" section.
 //
-// An update is not something this process does. A root systemd oneshot does it
-// — fast-forwards the checkout and runs the installer — and it is started by a
-// `.path` unit when this API creates an empty file in `<state>/trigger/`. The
-// API cannot call sudo (its unit runs with NoNewPrivileges=true), so a file in
-// a directory the app user owns is the whole of the interface in that
-// direction; in the other, root writes status.json, check.json and
-// installed.json and this reads them.
-//
-// So this module never spawns a process and never writes anywhere but
-// `trigger/`. What it adds on top of the files is judgement: whether updates are
-// possible here at all, whether a request would collide with one already in
-// flight, and which of root's numbers to distrust (a run whose heartbeat
-// stopped is not running, whatever its state says).
-//
-// Anything root wrote is shown to a browser, and it is text from git and the
-// installer, so what could carry a credential is passed through redactSecrets
-// first.
-
-import { AppError, notFound } from '@/lib/errors'
+// Dependency direction: notifications → updates, never the other way.
+import { eq, sql } from 'drizzle-orm'
+import { db } from '@/db/client'
+import { systemSettings } from '@/db/schema'
+import { env } from '@/env'
 import { logger } from '@/lib/logger'
-import { VERSION } from '@/lib/version'
-import { withTimeout } from '@/lib/with-timeout'
-import { nodeDrainStatus } from '@/queue/drain'
+import { isNewerVersion, parseVersion, VERSION } from '@/lib/version'
 import {
-  checkTriggerDir,
-  createTrigger,
-  isRunStale,
-  logPath,
-  readCheck,
-  readInstalled,
-  readStatus,
-  readUpdateConf,
-  redactSecrets,
-  stripCredentials,
-  tailLog,
-  triggerDir,
-  triggerExists,
-  triggerRequestedAt,
-  type UpdatePaths,
-  updatePaths,
-} from './files'
-import {
-  MAX_LOG_LINES,
-  type UpdateCheck,
-  type UpdateLogDto,
-  type UpdateStateDto,
-  type UpdateStatus,
+  remoteVersionSchema,
+  type StoredUpdateCheck,
+  storedUpdateCheckSchema,
+  UPDATE_CHECK_KEY,
+  UPDATE_ERROR_MAX_LENGTH,
+  type UpdateStatusDto,
 } from './schema'
 
-/** A check younger than this answers a "check now" without asking the updater
- * again; the button is easy to hammer and a check is a network round trip to
- * the remote. */
-const CHECK_DEBOUNCE_MS = 30_000
+/**
+ * Serialises every write to the stored check state — two checks (the worker's
+ * hourly one, an operator's manual one from the API process) can finish at the
+ * same moment, and a read-then-compute-then-upsert needs one so neither
+ * overwrites the other's `notifiedVersion`. A transaction-scoped
+ * `pg_advisory_xact_lock`, deliberately not db/client.ts's `withAdvisoryLock`:
+ * that holds one pool connection for the lock and needs a second from the same
+ * pool for the work it guards, which a burst of POST /updates/check could
+ * exhaust (the 10-connection pool, 11 callers). This lock lives on the one
+ * connection the transaction already holds — see notifications/service.ts's
+ * READ_THROUGH_LOCK_KEY for the same reasoning at length.
+ *
+ * The network fetch happens before the transaction, never inside it: a slow
+ * GitHub must not hold a pooled connection (or the lock) for up to the timeout.
+ */
+const UPDATE_CHECK_LOCK_KEY = 'updates:check-state'
 
-/** Reading the drain state touches Redis, whose connection retries forever
- * rather than failing (see lib/with-timeout.ts); a status request must not
- * inherit that. */
-const DRAIN_READ_TIMEOUT_MS = 5_000
+/** 'scheduled' is the hourly tick, 'boot' the worker's start-up check, 'manual'
+ * the operator's POST /updates/check. */
+export type UpdateCheckReason = 'scheduled' | 'boot' | 'manual'
 
-const unsupported = (reason: string) => new AppError(reason, 503, { code: 'update_unsupported' })
+export const UPDATE_CHECK_TIMEOUT_MS = 10_000
 
-const alreadyRunning = (message: string) => new AppError(message, 409, { code: 'update_running' })
-
-interface Support {
-  /** Null when supported. */
-  reason: string | null
-  source: UpdateStateDto['source']
+/**
+ * A run skips itself, without fetching, when the last *successful* check is
+ * younger than this. A failed last check never causes a skip: the point of the
+ * window is not to repeat work that already worked.
+ *
+ * - boot: 5 minutes. A first-time BullMQ `every` scheduler fires at once, and
+ *   one that was down past its slot fires at once on return; the boot job is
+ *   enqueued with a delay too, so without this the two would fetch back to back.
+ * - scheduled / manual: never; the schedule is the cadence, and a manual check
+ *   is somebody asking for a fresh answer.
+ */
+export const SKIP_IF_CHECKED_WITHIN_MS: Record<UpdateCheckReason, number> = {
+  scheduled: 0,
+  boot: 5 * 60_000,
+  manual: 0,
 }
 
 /**
- * Whether this install can be updated from the UI, and from where.
- *
- * Both halves of the answer are about the *API process*, not about the box: a
- * conf the updater could read but this user cannot, or a trigger directory
- * root can write but this user cannot, is unsupported here, because a button
- * that cannot do anything is worse than no button.
+ * What this module needs of `fetch`. Narrower than `typeof fetch`, which under
+ * Bun also carries `preconnect`, so a test's fake needs no cast.
  */
-async function readSupport(paths: UpdatePaths): Promise<Support> {
-  const conf = await readUpdateConf(paths)
-  if (conf.kind === 'missing') {
-    return {
-      reason: `In-app updates are not set up on this install (${paths.confFile} does not exist).`,
-      source: null,
-    }
-  }
-  if (conf.kind === 'unreadable') {
-    return {
-      reason: `The update configuration ${paths.confFile} cannot be read by the API (${conf.reason}).`,
-      source: null,
-    }
-  }
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
-  const { repoUrl, branch } = conf.conf
-  const source =
-    repoUrl && branch ? { repo: redactSecrets(stripCredentials(repoUrl)), branch } : null
+export type FetchOutcome = { ok: true; version: string } | { ok: false; error: string }
 
-  const dir = await checkTriggerDir(paths)
-  const dirReason = {
-    ok: null,
-    // Two causes look the same from here: the operator turned one-click updates
-    // off (the installer removes the directory), or the updater was never
-    // installed. The message names both and the one command that fixes either.
-    missing:
-      'In-app updates are turned off on this install, or the updater is not installed ' +
-      `(the update trigger directory ${triggerDir(paths)} does not exist). ` +
-      'Turn them on with: UPDATE_ENABLE=1 sudo /opt/agentoo/install.sh --only update',
-    not_a_directory: `${triggerDir(paths)} is not a directory.`,
-    not_writable: `The API cannot write to the update trigger directory ${triggerDir(paths)}.`,
-  }[dir]
-  return { reason: dirReason, source }
-}
-
-// --- what root wrote, made safe to show -----------------------------------------
-
-const clean = (text: string | null): string | null => (text === null ? null : redactSecrets(text))
-
-function sanitizeSource<T extends { repo: string }>(source: T): T {
-  return { ...source, repo: redactSecrets(stripCredentials(source.repo)) }
-}
-
-function sanitizeStatus(status: UpdateStatus): UpdateStatus {
-  return {
-    ...status,
-    step: clean(status.step),
-    detail: clean(status.detail),
-    source: sanitizeSource(status.source),
-    error: status.error && { ...status.error, message: redactSecrets(status.error.message) },
-  }
-}
-
-function sanitizeCheck(check: UpdateCheck): UpdateCheck {
-  return {
-    ...check,
-    source: sanitizeSource(check.source),
-    error: check.error && { ...check.error, message: redactSecrets(check.error.message) },
-  }
-}
-
-/** What a POST's response carries when the drain cannot be read: the request
- * it is acknowledging has already taken effect, and a 503 would say it had not. */
-const UNKNOWN_DRAIN: UpdateStateDto['drain'] = {
-  active: false,
-  owner: null,
-  reason: null,
-  startedAt: null,
-  running: 0,
-  waiting: 0,
-}
-
-async function readDrain(onFailure: 'throw' | 'unknown'): Promise<UpdateStateDto['drain']> {
-  let status: Awaited<ReturnType<typeof nodeDrainStatus>>
+/**
+ * A URL safe to log: no credentials, no query string. A private raw.github URL
+ * carries its access token in the query, and an operator-supplied one may carry
+ * userinfo; neither belongs in a log line.
+ */
+function loggableUrl(url: string): string {
   try {
-    status = await withTimeout(nodeDrainStatus(), DRAIN_READ_TIMEOUT_MS, 'Reading the node drain')
-  } catch (error) {
-    logger.warn(`Could not read the node drain state: ${error}`)
-    // A GET is not papered over with "not draining": the page would then tell
-    // an operator the node is serving normally at the very moment it cannot tell.
-    if (onFailure === 'unknown') return UNKNOWN_DRAIN
-    throw new AppError('Could not read the node drain state; is Redis reachable?', 503)
-  }
-  return {
-    active: status.record !== null,
-    owner: status.record?.owner ?? null,
-    reason: status.record?.reason ?? null,
-    startedAt: status.record?.startedAt ?? null,
-    running: status.running,
-    waiting: status.waiting,
+    const { origin, pathname } = new URL(url)
+    return `${origin}${pathname}`
+  } catch {
+    return '(unparseable URL)'
   }
 }
-
-// --- GET /system/update ---------------------------------------------------------
-
-export async function getUpdateState(
-  now: number = Date.now(),
-  onDrainFailure: 'throw' | 'unknown' = 'throw',
-): Promise<UpdateStateDto> {
-  const paths = updatePaths()
-  const [
-    support,
-    installed,
-    check,
-    status,
-    checkRequested,
-    checkRequestedAt,
-    runRequested,
-    runRequestedAt,
-    drain,
-  ] = await Promise.all([
-    readSupport(paths),
-    readInstalled(paths),
-    readCheck(paths),
-    readStatus(paths),
-    triggerExists(paths, 'check'),
-    triggerRequestedAt(paths, 'check'),
-    triggerExists(paths, 'update'),
-    triggerRequestedAt(paths, 'update'),
-    readDrain(onDrainFailure),
-  ])
-
-  return {
-    supported: support.reason === null,
-    unsupportedReason: support.reason,
-    source: support.source,
-    current: { version: VERSION, sha: installed?.sha ?? null },
-    check: check && sanitizeCheck(check),
-    checkRequested,
-    checkRequestedAt,
-    run: status && { ...sanitizeStatus(status), stale: isRunStale(status, now) },
-    runRequested,
-    runRequestedAt,
-    drain,
-  }
-}
-
-// --- POST /system/update/check --------------------------------------------------
 
 /**
- * Asks for a check, unless one just finished.
- *
- * A trigger that already exists is not an error — somebody already asked and
- * the updater has not picked it up yet — and a fresh result is returned as it
- * is rather than refreshed. Both answer 202 with the current state; the
- * caller sees `checkRequested` and `check` and needs no other signal.
+ * Fetches and parses the published version. Never throws: every failure is a
+ * short, fixed-vocabulary `error` that is safe to store and return from the API
+ * — no URL, no response body, nothing the remote end controls. The full detail
+ * goes to the log instead.
  */
-export async function requestCheck(now: number = Date.now()): Promise<UpdateStateDto> {
-  const paths = updatePaths()
-  const support = await readSupport(paths)
-  if (support.reason !== null) throw unsupported(support.reason)
+export async function fetchLatestVersion(
+  opts: { url?: string; fetch?: FetchLike; timeoutMs?: number } = {},
+): Promise<FetchOutcome> {
+  const url = opts.url ?? env.UPDATE_CHECK_URL
+  const timeoutMs = opts.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS
+  // Resolved at call time, not import time, so a test that replaces
+  // globalThis.fetch afterwards is honoured (telegram/client.ts does the same).
+  const doFetch: FetchLike = opts.fetch ?? ((input, init) => globalThis.fetch(input, init))
+  const safeUrl = loggableUrl(url)
 
-  const check = await readCheck(paths)
-  const age = check ? now - Date.parse(check.checkedAt) : Number.NaN
-  // A result dated in the future (a clock that stepped back) is not "recent":
-  // it would otherwise block every check until the clock caught up.
-  const fresh = check !== null && !check.inProgress && age >= 0 && age < CHECK_DEBOUNCE_MS
-  if (!fresh) await createTriggerOrUnsupported(paths, 'check')
-
-  return getUpdateState(now, 'unknown')
-}
-
-// --- POST /system/update/run ----------------------------------------------------
-
-/**
- * Asks for an update.
- *
- * Refused (409 `update_running`) while a run is live — its status says
- * `running` and its heartbeat is recent — or while an earlier request is still
- * waiting to be picked up. A run that says `running` but has gone silent is
- * stale, and does not block: the updater died, and nothing else will ever clear
- * it. The create is O_EXCL, so two requests arriving together cannot both
- * succeed; the loser gets the same 409 as one that arrived a second later.
- */
-export async function requestRun(now: number = Date.now()): Promise<UpdateStateDto> {
-  const paths = updatePaths()
-  const support = await readSupport(paths)
-  if (support.reason !== null) throw unsupported(support.reason)
-
-  const status = await readStatus(paths)
-  if (status && status.state === 'running' && !isRunStale(status, now)) {
-    throw alreadyRunning('An update is already running')
+  const fail = (error: string, detail?: string): FetchOutcome => {
+    logger.warn(`Update check failed (${safeUrl}): ${detail ?? error}`)
+    return { ok: false, error }
   }
 
-  if ((await createTriggerOrUnsupported(paths, 'update')) === 'exists') {
-    throw alreadyRunning('An update has already been requested')
-  }
-  return getUpdateState(now, 'unknown')
-}
+  const signal = AbortSignal.timeout(timeoutMs)
+  // Raced against the signal rather than trusting `fetch` to honour it: the
+  // real one does, a substitute handed in through opts.fetch may not, and a
+  // check that cannot time out would hang whoever awaits it — the operator's
+  // POST /updates/check included.
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
 
-async function createTriggerOrUnsupported(paths: UpdatePaths, name: 'update' | 'check') {
+  let body: string
   try {
-    return await createTrigger(paths, name)
-  } catch (error) {
-    // The directory was fine a moment ago (readSupport checked), so this is it
-    // going away or becoming read-only underneath us. Said as what it is.
-    const code = (error as { code?: string } | undefined)?.code
-    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-      logger.warn(`Could not create the ${name} trigger: ${code}`)
-      throw unsupported(`The API could not create the update trigger (${code}).`)
+    // One try for the request and its body: a connection that drops mid-body is
+    // the same failure as one that never connected.
+    const response = await Promise.race([
+      doFetch(url, { signal, headers: { accept: 'application/json' } }),
+      timedOut,
+    ])
+    if (!response.ok) {
+      // Release the socket without reading whatever the server sent.
+      void response.body?.cancel().catch(() => undefined)
+      return fail(`HTTP ${response.status}`)
     }
-    throw error
+    body = await Promise.race([response.text(), timedOut])
+  } catch (error) {
+    if (signal.aborted) return fail(`Timed out after ${timeoutMs / 1000}s`)
+    // The error text may quote the URL; keep the log line to the loggable form.
+    const message = error instanceof Error ? error.message : String(error)
+    return fail('Network error', url ? message.replaceAll(url, safeUrl) : message)
+  }
+
+  let json: unknown
+  try {
+    json = JSON.parse(body)
+  } catch {
+    return fail('Response is not JSON')
+  }
+  const parsed = remoteVersionSchema.safeParse(json)
+  if (!parsed.success) return fail('Response is not a {major, minor, build} version')
+  const { major, minor, build } = parsed.data
+  return { ok: true, version: `${major}.${minor}.${build}` }
+}
+
+/**
+ * The state after one check. Pure — `now` and `current` are arguments — so the
+ * rules are testable without a clock, a database or a network.
+ *
+ * - A failed fetch changes only the bookkeeping (`lastCheckedAt`, `lastCheckOk`,
+ *   `lastError`); the last good `latestVersion` and what was already announced
+ *   survive it, so an outage neither hides a known update nor re-announces one.
+ * - A successful fetch records `latestVersion`, and announces it (sets
+ *   `notifiedVersion`/`notifiedAt`) only when it is newer than what is running
+ *   AND newer than anything announced before. "Newer than what was announced",
+ *   not "different from": if the file ever steps back (a revert) and then
+ *   forward to the already-announced version, that must not notify twice.
+ */
+export function nextUpdateCheckState(
+  prev: StoredUpdateCheck | undefined,
+  outcome: FetchOutcome,
+  current: string,
+  now: Date,
+): StoredUpdateCheck {
+  const lastCheckedAt = now.toISOString()
+  const latestVersion = prev?.latestVersion ?? null
+  let notifiedVersion = prev?.notifiedVersion ?? null
+  let notifiedAt = prev?.notifiedAt ?? null
+
+  if (!outcome.ok) {
+    return {
+      lastCheckedAt,
+      lastCheckOk: false,
+      lastError: outcome.error.slice(0, UPDATE_ERROR_MAX_LENGTH),
+      latestVersion,
+      notifiedVersion,
+      notifiedAt,
+    }
+  }
+
+  const newerThanAnnounced =
+    notifiedVersion === null ||
+    parseVersion(notifiedVersion) === undefined ||
+    isNewerVersion(outcome.version, notifiedVersion)
+  if (isNewerVersion(outcome.version, current) && newerThanAnnounced) {
+    notifiedVersion = outcome.version
+    notifiedAt = lastCheckedAt
+  }
+  return {
+    lastCheckedAt,
+    lastCheckOk: true,
+    lastError: null,
+    latestVersion: outcome.version,
+    notifiedVersion,
+    notifiedAt,
   }
 }
 
-// --- GET /system/update/log -----------------------------------------------------
+/**
+ * Reads the one system_settings row this feature owns, treating both "no row"
+ * and "a row that fails to validate" as absent — mirrors notifications/
+ * service.ts's readStoredReadThrough, so a hand-edited or stale value degrades
+ * the feature (the next check rewrites it) instead of 500ing the request.
+ *
+ * Takes its executor so runUpdateCheck can read from inside the transaction that
+ * holds UPDATE_CHECK_LOCK_KEY, on that transaction's own connection.
+ */
+export async function readUpdateCheckState(
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<StoredUpdateCheck | undefined> {
+  const [row] = await executor
+    .select({ value: systemSettings.value })
+    .from(systemSettings)
+    .where(eq(systemSettings.key, UPDATE_CHECK_KEY))
+    .limit(1)
+  if (!row) return undefined
 
-export async function getUpdateLog(
-  runId: string | undefined,
-  lines: number,
-): Promise<UpdateLogDto> {
-  const paths = updatePaths()
+  const parsed = storedUpdateCheckSchema.safeParse(row.value)
+  if (!parsed.success) {
+    logger.warn(
+      `Stored ${UPDATE_CHECK_KEY} does not match the expected shape — treating it as unset`,
+    )
+    return undefined
+  }
+  return parsed.data
+}
 
-  let id = runId
-  if (id === undefined) {
-    const status = await readStatus(paths)
-    if (!status) throw notFound('Update run')
-    id = status.runId
+/**
+ * The version the bell should be announcing, if any. Present only while the
+ * announced version is still newer than what is running, which is what makes the
+ * notification disappear on its own once the install is upgraded — nothing has
+ * to clear it.
+ */
+export async function readPendingUpdateNotice(
+  current: string = VERSION,
+): Promise<{ version: string; notifiedAt: string } | undefined> {
+  const state = await readUpdateCheckState()
+  if (!state?.notifiedVersion || !state.notifiedAt) return undefined
+  if (!isNewerVersion(state.notifiedVersion, current)) return undefined
+  return { version: state.notifiedVersion, notifiedAt: state.notifiedAt }
+}
+
+function toStatus(state: StoredUpdateCheck | undefined, current: string): UpdateStatusDto {
+  return {
+    currentVersion: current,
+    latestVersion: state?.latestVersion ?? null,
+    // Computed here on every read, never stored: the running version changes
+    // under a stored answer when the install is upgraded.
+    updateAvailable: isNewerVersion(state?.latestVersion, current),
+    lastCheckedAt: state ? new Date(state.lastCheckedAt).toISOString() : null,
+    lastCheckOk: state?.lastCheckOk ?? null,
+    lastError: state && !state.lastCheckOk ? state.lastError : null,
+  }
+}
+
+export async function getUpdateStatus(): Promise<UpdateStatusDto> {
+  return toStatus(await readUpdateCheckState(), VERSION)
+}
+
+/**
+ * Runs one check and returns the resulting status. A failed fetch is a normal
+ * result here (`lastCheckOk: false`), not a throw; only a database failure
+ * throws. Safe to run twice at once or to repeat: the write is one upsert under
+ * UPDATE_CHECK_LOCK_KEY, and the notify-once rule in nextUpdateCheckState is
+ * evaluated against the row as it is at that moment.
+ */
+export async function runUpdateCheck(opts: {
+  reason: UpdateCheckReason
+  fetch?: FetchLike
+  url?: string
+  now?: () => Date
+}): Promise<UpdateStatusDto> {
+  const now = opts.now ?? (() => new Date())
+
+  const skipWindowMs = SKIP_IF_CHECKED_WITHIN_MS[opts.reason]
+  if (skipWindowMs > 0) {
+    const last = await readUpdateCheckState()
+    if (last?.lastCheckOk) {
+      const ageMs = now().getTime() - new Date(last.lastCheckedAt).getTime()
+      // ageMs >= 0: a stamp in the future (the clock was stepped back) must not
+      // count as "recent", or every boot check would skip until it caught up.
+      if (ageMs >= 0 && ageMs < skipWindowMs) {
+        logger.info(
+          `Update check (${opts.reason}) skipped: the last successful check was ${Math.round(ageMs / 1000)}s ago`,
+        )
+        return toStatus(last, VERSION)
+      }
+    }
   }
 
-  const tail = await tailLog(logPath(paths, id), Math.min(lines, MAX_LOG_LINES))
-  if (!tail) throw notFound('Update log')
-  return { runId: id, lines: tail.lines.map(redactSecrets), truncated: tail.truncated }
+  // Outside any lock or transaction — see UPDATE_CHECK_LOCK_KEY.
+  const outcome = await fetchLatestVersion({ url: opts.url, fetch: opts.fetch })
+  const checkedAt = now()
+
+  const { state, announced } = await db.transaction(async (tx) => {
+    // Held by the transaction, released at commit or rollback, on the
+    // connection the read and upsert below already use.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${UPDATE_CHECK_LOCK_KEY}, 0))`,
+    )
+    const prev = await readUpdateCheckState(tx)
+    const next = nextUpdateCheckState(prev, outcome, VERSION, checkedAt)
+    await tx
+      .insert(systemSettings)
+      .values({ key: UPDATE_CHECK_KEY, value: next, updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: systemSettings.key,
+        set: { value: next, updatedAt: new Date() },
+      })
+    return { state: next, announced: next.notifiedVersion !== (prev?.notifiedVersion ?? null) }
+  })
+
+  if (announced) {
+    logger.info(`Update available: ${state.notifiedVersion} (running ${VERSION})`)
+  }
+  return toStatus(state, VERSION)
 }

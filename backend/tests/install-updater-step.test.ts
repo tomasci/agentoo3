@@ -1,13 +1,15 @@
 // scripts/75-setup-updater.sh, run for real in a sandbox: the directories and
 // their owners and modes, update.conf (when it is written and when it is not),
-// the token file, the updater binary, the five systemd units, and what it asks
-// systemctl to do — which must never include stopping or restarting the
-// updater, because the updater may be the process running this step.
+// the token file, the updater binary, the two systemd units, the retired
+// update-check units it takes down, the UPDATE_CHECK_URL it derives for the
+// backend's own update check, and what it asks systemctl to do — which must never
+// include stopping or restarting the updater, because the updater may be the
+// process running this step.
 //
 // The fake install(1) records every argument list (and drops -o/-g, which an
 // unprivileged test cannot honour), so owners and modes are asserted exactly.
 
-import { chmod, copyFile, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import {
@@ -112,11 +114,10 @@ const exists = (p: string) => stat(p).then(() => true, () => false)
 /** What an install that has already updated leaves behind, outside trigger/. */
 const records = (b: StepBox): Record<string, string> => ({
   [join(b.state, 'status.json')]: '{"state":"succeeded","phase":"done"}\n',
-  [join(b.state, 'check.json')]: '{"checkedAt":"2026-12-07T00:00:00Z","behind":false}\n',
   [join(b.state, 'installed.json')]: '{"commit":"0123456789abcdef"}\n',
   [join(b.logs, 'run-1.log')]: 'an earlier run\n',
 })
-const triggers = (b: StepBox) => [join(b.trigger, 'update'), join(b.trigger, 'check')]
+const triggers = (b: StepBox) => [join(b.trigger, 'update')]
 
 /** The state directory as the UI leaves it mid-request: two requests waiting, plus the records. */
 async function seedState(b: StepBox): Promise<void> {
@@ -197,7 +198,7 @@ describe('a first run', () => {
     }
   })
 
-  test('writes the five units as the contract specifies', async () => {
+  test('writes the two units as the contract specifies, and none for a check', async () => {
     const b = await stepBox()
     await run(b)
     const unit = (n: string) => readFile(join(b.unitDir, n), 'utf8')
@@ -211,47 +212,23 @@ describe('a first run', () => {
     expect(update).toContain(`ExecStart=${b.libexec} run\n`)
     expect(update).toMatch(/^TimeoutStartSec=3h$/m)
 
-    const check = await unit('agentoo-update-check.service')
-    expect(check).toMatch(/^Type=oneshot$/m)
-    expect(check).toMatch(/^User=root$/m)
-    expect(check).toMatch(/^StandardInput=null$/m)
-    expect(check).toMatch(/^Environment=NO_COLOR=1$/m)
-    expect(check).toContain(`ExecStartPre=-/bin/rm -f ${b.trigger}/check\n`)
-    expect(check).toContain(`ExecStart=${b.libexec} check\n`)
-    expect(check).toMatch(/^TimeoutStartSec=10min$/m)
-
     const upath = await unit('agentoo-update.path')
     expect(upath).toContain(`PathExists=${b.trigger}/update\n`)
     expect(upath).toContain('Unit=agentoo-update.service\n')
     expect(upath).toMatch(/^WantedBy=multi-user\.target$/m)
-    const cpath = await unit('agentoo-update-check.path')
-    expect(cpath).toContain(`PathExists=${b.trigger}/check\n`)
-    expect(cpath).toContain('Unit=agentoo-update-check.service\n')
 
-    const timer = await unit('agentoo-update-check.timer')
-    expect(timer).toMatch(/^OnBootSec=10min$/m)
-    expect(timer).toMatch(/^OnUnitActiveSec=1h$/m)
-    expect(timer).toMatch(/^RandomizedDelaySec=10min$/m)
-    expect(timer).toContain('Unit=agentoo-update-check.service\n')
-    expect(timer).toMatch(/^WantedBy=timers\.target$/m)
-    expect(await ourUnits(b)).toHaveLength(5)
+    expect(await ourUnits(b)).toEqual(['agentoo-update.path', 'agentoo-update.service'])
     expect(await modeOf(join(b.unitDir, 'agentoo-update.service'))).toBe('644')
   })
 
-  test('reloads systemd, enables the two paths and the timer — and never stops, restarts or starts the updater', async () => {
+  test('reloads systemd, enables the path — and never stops, restarts or starts the updater', async () => {
     const b = await stepBox()
     const r = await run(b)
     const calls = systemctlCalls(r)
-    expect(calls[0]).toBe('daemon-reload')
-    expect(calls.slice(1)).toEqual([
-      'enable --now agentoo-update.path',
-      'enable --now agentoo-update-check.path',
-      'enable --now agentoo-update-check.timer',
-    ])
+    expect(calls).toEqual(['daemon-reload', 'enable --now agentoo-update.path'])
     for (const c of calls) {
       expect(c).not.toMatch(/^(stop|restart|start|kill|try-restart|reload-or-restart)\b/)
       expect(c).not.toContain('agentoo-update.service')
-      expect(c).not.toContain('agentoo-update-check.service')
     }
   })
 
@@ -356,7 +333,7 @@ describe('UPDATE_REPO_URL and UPDATE_BRANCH', () => {
     expect(await readOr(b.conf, 'none')).toBe('none')
     expect(r.stderr).toMatch(/WARN\s+Cannot tell where updates should come from/)
     expect(r.stderr).toContain('UPDATE_REPO_URL=<url> UPDATE_BRANCH=<branch>')
-    expect(await ourUnits(b)).toHaveLength(5)
+    expect(await ourUnits(b)).toHaveLength(2)
   })
 
   test('a detached HEAD has no branch to derive', async () => {
@@ -584,17 +561,12 @@ describe('GIT_SSH_COMMAND, for a repository reached over ssh', () => {
 // ================================================================== switches ====
 
 describe('UPDATE_ENABLE', () => {
-  test('0 disables the paths and the timer, still installs everything, and is remembered', async () => {
+  test('0 disables the path, still installs everything, and is remembered', async () => {
     const b = await stepBox()
     const r = await run(b, { UPDATE_ENABLE: '0' })
     expect(r.code).toBe(0)
-    expect(systemctlCalls(r)).toEqual([
-      'daemon-reload',
-      'disable --now agentoo-update.path',
-      'disable --now agentoo-update-check.path',
-      'disable --now agentoo-update-check.timer',
-    ])
-    expect(await ourUnits(b)).toHaveLength(5)
+    expect(systemctlCalls(r)).toEqual(['daemon-reload', 'disable --now agentoo-update.path'])
+    expect(await ourUnits(b)).toHaveLength(2)
     expect(await readOr(b.settings)).toContain('UPDATE_ENABLE=0')
 
     // a later plain run keeps it off
@@ -602,12 +574,12 @@ describe('UPDATE_ENABLE', () => {
     const again = await run(b)
     expect(again.stderr).toContain('Using remembered UPDATE_ENABLE=0')
     expect(systemctlCalls(again).filter((c) => c.startsWith('enable'))).toEqual([])
-    expect(systemctlCalls(again).filter((c) => c.startsWith('disable'))).toHaveLength(3)
+    expect(systemctlCalls(again).filter((c) => c.startsWith('disable'))).toHaveLength(1)
 
     // and an explicit 1 turns it back on, and is remembered
     await Bun.$`rm -f ${join(b.fake, 'calls.log')}`.quiet()
     const on = await run(b, { UPDATE_ENABLE: '1' })
-    expect(systemctlCalls(on).filter((c) => c.startsWith('enable'))).toHaveLength(3)
+    expect(systemctlCalls(on).filter((c) => c.startsWith('enable'))).toHaveLength(1)
     expect(await readOr(b.settings)).toContain('UPDATE_ENABLE=1')
   })
 
@@ -642,15 +614,15 @@ describe('the trigger directory follows UPDATE_ENABLE', () => {
     expect(await exists(b.trigger)).toBe(false)
     for (const t of triggers(b)) expect(await exists(t)).toBe(false)
     await expectRecordsKept(b)
-    expect((await readdir(b.state)).sort()).toEqual(['check.json', 'installed.json', 'status.json'])
+    expect((await readdir(b.state)).sort()).toEqual(['installed.json', 'status.json'])
     expect(await readdir(b.logs)).toEqual(['run-1.log'])
     expect(await modeOf(b.logs)).toBe('750')
     expect(r.stderr).toContain(`Removed the trigger directory ${b.trigger}`)
     // not re-created on the way: nothing asked install(1) for it
     expect((await installs(b)).map((a) => a.at(-1))).not.toContain(b.trigger)
     // the units are still off and still installed
-    expect(systemctlCalls(r).filter((c) => c.startsWith('disable'))).toHaveLength(3)
-    expect(await ourUnits(b)).toHaveLength(5)
+    expect(systemctlCalls(r).filter((c) => c.startsWith('disable'))).toHaveLength(1)
+    expect(await ourUnits(b)).toHaveLength(2)
     expect(await sandboxBlocked(b)).toBe('')
   })
 
@@ -687,7 +659,7 @@ describe('the trigger directory follows UPDATE_ENABLE', () => {
     expect((await stat(b.trigger)).isDirectory()).toBe(true)
     expect(await modeOf(b.trigger)).toBe('755')
     expect(await readdir(b.trigger)).toEqual([])
-    expect(systemctlCalls(on).filter((c) => c.startsWith('enable'))).toHaveLength(3)
+    expect(systemctlCalls(on).filter((c) => c.startsWith('enable'))).toHaveLength(1)
     await expectRecordsKept(b)
     expect(await readOr(b.settings)).toContain('UPDATE_ENABLE=1')
   })
@@ -696,10 +668,10 @@ describe('the trigger directory follows UPDATE_ENABLE', () => {
     const b = await stepBox()
     await run(b)
     await chmod(b.trigger, 0o700)
-    await writeFile(join(b.trigger, 'check'), '')
+    await writeFile(join(b.trigger, 'update'), '')
     const r = await run(b)
     expect(r.code).toBe(0)
-    expect(await exists(join(b.trigger, 'check'))).toBe(true) // a request on its way is not dropped
+    expect(await exists(join(b.trigger, 'update'))).toBe(true) // a request on its way is not dropped
     expect(await modeOf(b.trigger)).toBe('755')
   })
 
@@ -792,3 +764,578 @@ describe('what it will not do', () => {
   })
 })
 
+
+// ====================================== the retired update-check units ====
+//
+// A pre-release build ran its own check as a timer, a path and a service. The
+// backend's check (features/updates/) replaced it, so this step takes them down:
+// disabled and removed, on a box that has them, and not a word on one that never
+// did.
+
+describe('the retired agentoo-update-check units', () => {
+  const RETIRED = ['agentoo-update-check.timer', 'agentoo-update-check.path', 'agentoo-update-check.service']
+
+  const plant = async (b: StepBox, names: string[] = RETIRED) => {
+    await mkdir(b.unitDir, { recursive: true })
+    for (const n of names) await writeFile(join(b.unitDir, n), '[Unit]\nDescription=a pre-release build\n')
+  }
+  const retiredLeft = async (b: StepBox) => (await readdir(b.unitDir)).filter((n) => n.startsWith('agentoo-update-check'))
+
+  test('are disabled — timer and path first, then the service — removed, and the units are reloaded after', async () => {
+    const b = await stepBox()
+    await plant(b)
+    const r = await run(b)
+    expect(r.code).toBe(0)
+    expect(systemctlCalls(r)).toEqual([
+      'disable --now agentoo-update-check.timer',
+      'disable --now agentoo-update-check.path',
+      'disable --now agentoo-update-check.service',
+      'daemon-reload',
+      'enable --now agentoo-update.path',
+    ])
+    expect(await retiredLeft(b)).toEqual([])
+    expect(await ourUnits(b)).toEqual(['agentoo-update.path', 'agentoo-update.service'])
+    expect(r.stderr).toContain('Removed the retired update-check units')
+    expect(await sandboxBlocked(b)).toBe('')
+  })
+
+  test('never touch the update service itself', async () => {
+    const b = await stepBox()
+    await plant(b)
+    const r = await run(b)
+    for (const c of systemctlCalls(r)) {
+      expect(c).not.toMatch(/^(stop|restart|start|kill|try-restart|reload-or-restart)\b/)
+      expect(c).not.toBe('disable --now agentoo-update.service')
+    }
+  })
+
+  test('a second run finds nothing to do: no call about them, no message, nothing rewritten', async () => {
+    const b = await stepBox()
+    await plant(b)
+    await run(b)
+    await Bun.$`rm -f ${join(b.fake, 'calls.log')} ${join(b.fake, 'install.log')}`.quiet()
+    const r = await run(b)
+    expect(r.code).toBe(0)
+    expect(systemctlCalls(r).join('\n')).not.toContain('update-check')
+    expect(r.stderr).not.toContain('retired')
+    expect(await retiredLeft(b)).toEqual([])
+  })
+
+  test('a box that never had them is not told anything about them', async () => {
+    const b = await stepBox()
+    const r = await run(b)
+    expect(systemctlCalls(r).join('\n')).not.toContain('update-check')
+    expect(r.stderr).not.toContain('retired')
+  })
+
+  test('a leftover of only one of them is taken down too', async () => {
+    const b = await stepBox()
+    await plant(b, ['agentoo-update-check.timer'])
+    const r = await run(b)
+    expect(r.code).toBe(0)
+    expect(systemctlCalls(r).filter((c) => c.includes('update-check'))).toEqual(['disable --now agentoo-update-check.timer'])
+    expect(await retiredLeft(b)).toEqual([])
+  })
+
+  test('are removed with UPDATE_ENABLE=0 as well', async () => {
+    const b = await stepBox()
+    await plant(b)
+    const r = await run(b, { UPDATE_ENABLE: '0' })
+    expect(r.code).toBe(0)
+    expect(await retiredLeft(b)).toEqual([])
+    expect(systemctlCalls(r).filter((c) => c.startsWith('enable'))).toEqual([])
+  })
+
+  test('--dry-run says it would remove them and removes nothing', async () => {
+    const b = await stepBox()
+    await plant(b)
+    const r = await run(b, { DRY_RUN: '1' })
+    expect(r.code).toBe(0)
+    for (const n of RETIRED) expect(r.stderr).toContain(`would disable and remove the retired update-check unit ${n}`)
+    expect((await retiredLeft(b)).sort()).toEqual([...RETIRED].sort())
+    expect(systemctlCalls(r)).toEqual([])
+    expect(await installs(b)).toEqual([])
+  })
+
+  test('--dry-run on a box without them does not mention them', async () => {
+    const b = await stepBox()
+    const r = await run(b, { DRY_RUN: '1' })
+    expect(r.code).toBe(0)
+    expect(r.stderr).not.toContain('retired')
+  })
+})
+
+// ======================================================= UPDATE_CHECK_URL ====
+//
+// The backend's hourly check reads a version.json from UPDATE_CHECK_URL, by default
+// the project's own. When update.conf names a GitHub repository this step writes
+// the URL of that repository's file on that branch into .env, through env_set, so
+// a fork or a --branch install is told about the release it would actually get.
+// Only ever added: a line that is already there is the operator's.
+
+describe('UPDATE_CHECK_URL: the update check follows the repository updates come from', () => {
+  const raw = (owner: string, repo: string, branch = 'main') =>
+    `https://raw.githubusercontent.com/${owner}/${repo}/refs/heads/${branch}/version.json`
+  const envText = (b: StepBox) => readFile(b.envFile, 'utf8')
+  const urlLines = async (b: StepBox) =>
+    (await envText(b)).split('\n').filter((l) => /^\s*UPDATE_CHECK_URL=/.test(l))
+  const BASELINE = (b: StepBox) => envText(b)
+
+  describe('what is derived', () => {
+    test('an https GitHub origin: one line is added to .env, the rest of it untouched, 0600', async () => {
+      const b = await stepBox() // origin https://octocat:<token>@github.com/example/agentoo3.git, branch main
+      const before = await BASELINE(b)
+      const r = await run(b)
+      expect(r.code).toBe(0)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}`])
+      expect(await envText(b)).toBe(`${before}UPDATE_CHECK_URL=${raw('example', 'agentoo3')}\n`)
+      expect(await modeOf(b.envFile)).toBe('600')
+      // the origin carried credentials: none of them is anywhere it can be read
+      expect(await envText(b)).not.toContain('SECRETCRED')
+      expect(await envText(b)).not.toContain('octocat')
+      expect(r.stderr + r.stdout).not.toContain('SECRETCRED')
+      expect(r.stderr).toContain('The update check follows https://github.com/example/agentoo3.git (main)')
+    })
+
+    test('says plainly that .env is read when the services start, so the value is not live yet', async () => {
+      const b = await stepBox()
+      const r = await run(b)
+      expect(r.stderr).toMatch(/read \.env when they start, so this takes effect the next time they do/)
+    })
+
+    test.each([
+      ['https, with .git', 'https://github.com/o/r.git', raw('o', 'r')],
+      ['https, without .git', 'https://github.com/o/r', raw('o', 'r')],
+      ['https, trailing slash', 'https://github.com/o/r/', raw('o', 'r')],
+      ['https, an upper-case host', 'https://GitHub.com/o/r.git', raw('o', 'r')],
+      ['https, dots, hyphens and underscores in the names', 'https://github.com/My-Org/my.repo_name.git', raw('My-Org', 'my.repo_name')],
+      ['https, credentials in what the operator gave', 'https://me:hunter2@github.com/o/r.git', raw('o', 'r')],
+      ['ssh, scp-style', 'git@github.com:o/r.git', raw('o', 'r')],
+      ['ssh, scp-style, without .git', 'git@github.com:o/r', raw('o', 'r')],
+      ['ssh://, with a user', 'ssh://git@github.com/o/r.git', raw('o', 'r')],
+      ['ssh://, without .git', 'ssh://github.com/o/r', raw('o', 'r')],
+      ['ssh://, with a port', 'ssh://git@github.com:22/o/r.git', raw('o', 'r')],
+    ])('%s: %s', async (_label, origin, expected) => {
+      const b = await stepBox({ origin: null })
+      const r = await run(b, { UPDATE_REPO_URL: origin, UPDATE_BRANCH: 'main' })
+      expect(r.code).toBe(0)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${expected}`])
+      expect(await envText(b)).not.toContain('hunter2')
+    })
+
+    test('the same from the checkout\'s own origin, with no UPDATE_REPO_URL given', async () => {
+      const b = await stepBox({ origin: 'git@github.com:fork/agentoo3.git' })
+      await run(b)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('fork', 'agentoo3')}`])
+    })
+
+    test.each([
+      ['a branch with one slash', 'feature/x'],
+      ['a branch with several', 'user/topic/deep-one'],
+      ['dots and hyphens', 'release-1.6.x'],
+    ])('%s: %s, kept as written after refs/heads/', async (_label, branch) => {
+      const b = await stepBox({ origin: null })
+      const r = await run(b, { UPDATE_REPO_URL: 'https://github.com/o/r.git', UPDATE_BRANCH: branch })
+      expect(r.code).toBe(0)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('o', 'r', branch)}`])
+    })
+
+    test('the branch the checkout is on, when none is given', async () => {
+      const b = await stepBox({ branch: 'release/1.6' })
+      await run(b)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3', 'release/1.6')}`])
+    })
+
+    test('it follows update.conf, not the checkout: a stored conf is read even when the checkout now says something else', async () => {
+      const b = await stepBox()
+      await run(b, { UPDATE_REPO_URL: 'https://github.com/stored/agentoo3.git', UPDATE_BRANCH: 'stable' })
+      // .env had nothing before; a later run with only the checkout to go on still reads the stored conf
+      await writeFile(b.envFile, 'DATABASE_URL=x\n')
+      await run(b)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('stored', 'agentoo3', 'stable')}`])
+    })
+
+    test('a .env that does not exist yet is created, 0600, with just that line', async () => {
+      const b = await stepBox()
+      await rm(b.envFile)
+      const r = await run(b)
+      expect(r.code).toBe(0)
+      expect(await envText(b)).toBe(`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}\n`)
+      expect(await modeOf(b.envFile)).toBe('600')
+    })
+
+    test('with UPDATE_ENABLE=0 too: the check is the backend\'s, not the updater\'s', async () => {
+      const b = await stepBox()
+      await run(b, { UPDATE_ENABLE: '0' })
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}`])
+    })
+
+    test('during an update run too: update.conf is left alone, and still read', async () => {
+      const b = await stepBox()
+      await run(b)
+      await writeFile(b.envFile, 'DATABASE_URL=x\n') // as on a box that existed before this was derived
+      const r = await run(b, { AGENTOO_UPDATE_RUN: '1' })
+      expect(r.code).toBe(0)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}`])
+    })
+
+    test('a second run changes nothing', async () => {
+      const b = await stepBox()
+      await run(b)
+      const first = await envText(b)
+      const r = await run(b)
+      expect(await envText(b)).toBe(first)
+      expect(r.stderr).toContain('UPDATE_CHECK_URL is already set')
+      expect(r.stderr).not.toMatch(/WARN.*UPDATE_CHECK_URL/)
+    })
+  })
+
+  describe('a line that is already there is never changed', () => {
+    const MOCK = 'http://127.0.0.1:9000/mock/version.json'
+
+    test('the operator\'s own value is kept byte for byte, and the step says it differs', async () => {
+      const b = await stepBox()
+      await writeFile(b.envFile, `DATABASE_URL=x\nUPDATE_CHECK_URL=${MOCK}\nREDIS_URL=y\n`)
+      const r = await run(b)
+      expect(r.code).toBe(0)
+      expect(await envText(b)).toBe(`DATABASE_URL=x\nUPDATE_CHECK_URL=${MOCK}\nREDIS_URL=y\n`)
+      expect(r.stderr).toMatch(/WARN\s+UPDATE_CHECK_URL in .* is http:\/\/127\.0\.0\.1:9000\/mock\/version\.json, but updates follow https:\/\/github\.com\/example\/agentoo3\.git \(main\); keeping it/)
+      expect(r.stderr).toContain('delete that line and run')
+    })
+
+    test('a value that is what would be derived is just "already set", with no warning', async () => {
+      const b = await stepBox()
+      await writeFile(b.envFile, `UPDATE_CHECK_URL=${raw('example', 'agentoo3')}\n`)
+      const r = await run(b)
+      expect(await envText(b)).toBe(`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}\n`)
+      expect(r.stderr).toContain('UPDATE_CHECK_URL is already set')
+      expect(r.stderr).not.toMatch(/WARN.*UPDATE_CHECK_URL/)
+    })
+
+    test('a blank line is a line: it stays blank, and the check reads the project\'s own file', async () => {
+      const b = await stepBox()
+      await writeFile(b.envFile, 'DATABASE_URL=x\nUPDATE_CHECK_URL=\n')
+      const r = await run(b)
+      expect(await envText(b)).toBe('DATABASE_URL=x\nUPDATE_CHECK_URL=\n')
+      expect(r.stderr).toContain('present but blank')
+    })
+
+    test('an indented line counts too, and so does a quoted value', async () => {
+      const b = await stepBox()
+      await writeFile(b.envFile, `  UPDATE_CHECK_URL="${MOCK}"\n`)
+      await run(b)
+      expect(await envText(b)).toBe(`  UPDATE_CHECK_URL="${MOCK}"\n`)
+    })
+
+    test('a commented-out line is not a line', async () => {
+      const b = await stepBox()
+      await writeFile(b.envFile, `# UPDATE_CHECK_URL=${MOCK}\nDATABASE_URL=x\n`)
+      await run(b)
+      expect(await envText(b)).toBe(`# UPDATE_CHECK_URL=${MOCK}\nDATABASE_URL=x\nUPDATE_CHECK_URL=${raw('example', 'agentoo3')}\n`)
+    })
+
+    test('and a name that only starts the same way is not the key', async () => {
+      const b = await stepBox()
+      await writeFile(b.envFile, 'UPDATE_CHECK_URL_OTHER=1\n')
+      await run(b)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}`])
+      expect(await envText(b)).toContain('UPDATE_CHECK_URL_OTHER=1\n')
+    })
+
+    test('moving updates to another repository or branch does not move it: it says so, and deleting the line re-derives it', async () => {
+      const b = await stepBox()
+      await run(b) // derives example/agentoo3 on main
+      const r = await run(b, { UPDATE_REPO_URL: 'https://github.com/fork/agentoo3.git', UPDATE_BRANCH: 'dev' })
+      expect(r.code).toBe(0)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}`])
+      expect(r.stderr).toMatch(/WARN\s+UPDATE_CHECK_URL in .* but updates follow https:\/\/github\.com\/fork\/agentoo3\.git \(dev\); keeping it/)
+
+      await writeFile(b.envFile, (await envText(b)).replace(/^UPDATE_CHECK_URL=.*\n/m, ''))
+      await run(b)
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('fork', 'agentoo3', 'dev')}`])
+    })
+
+    test('a private URL with a token in its query is never printed, in whole or in part', async () => {
+      const b = await stepBox()
+      const priv = 'https://raw.githubusercontent.com/o/private/refs/heads/main/version.json?token=GHSAT0AAAASECRETVALUE'
+      await writeFile(b.envFile, `UPDATE_CHECK_URL=${priv}\n`)
+      const r = await run(b)
+      expect(await envText(b)).toBe(`UPDATE_CHECK_URL=${priv}\n`)
+      expect(r.stderr).toContain('https://raw.githubusercontent.com/o/private/refs/heads/main/version.json')
+      expect(r.stderr + r.stdout).not.toContain('SECRETVALUE')
+      expect(r.stderr + r.stdout).not.toContain('token=')
+      expect(await readOr(join(b.logDir, 'install.log'))).not.toContain('SECRETVALUE')
+    })
+  })
+
+  describe('a repository that is not on GitHub is left alone, and the step says so', () => {
+    test.each([
+      ['another host, https', 'https://git.example.com/me/agentoo3.git'],
+      ['another host, scp-style', 'git@gitlab.com:me/agentoo3.git'],
+      ['a local path', '/srv/repo.git'],
+      ['a host that only starts with github.com', 'https://github.com.evil.example/o/r.git'],
+      ['a host that only ends with github.com', 'https://notgithub.com/o/r.git'],
+      ['plain http', 'http://github.com/o/r.git'],
+      ['the git protocol', 'git://github.com/o/r.git'],
+      ['an owner and no repository', 'https://github.com/o'],
+      ['a URL below the repository', 'https://github.com/o/r/tree/main'],
+      ['an owner that is a path segment', 'https://github.com/../r.git'],
+      ['a repository that is a path segment', 'https://github.com/o/..'],
+    ])('%s: %s', async (_label, repo) => {
+      const b = await stepBox({ origin: null })
+      const before = await envText(b)
+      const r = await run(b, { UPDATE_REPO_URL: repo, UPDATE_BRANCH: 'main' })
+      expect(r.code).toBe(0)
+      expect(await envText(b)).toBe(before)
+      expect(await urlLines(b)).toEqual([])
+      expect(r.stderr).toMatch(/WARN\s+Updates follow .*, which is not on GitHub, so UPDATE_CHECK_URL is not set/)
+      expect(r.stderr).toContain("the update check reads the project's own version.json")
+      // the rest of the step is not affected
+      expect(await ourUnits(b)).toHaveLength(2)
+    })
+
+    test('an existing value for such a repository is kept without a warning about GitHub', async () => {
+      const b = await stepBox({ origin: 'https://git.example.com/me/agentoo3.git' })
+      await writeFile(b.envFile, 'UPDATE_CHECK_URL=https://git.example.com/raw/version.json\n')
+      const r = await run(b)
+      expect(await envText(b)).toBe('UPDATE_CHECK_URL=https://git.example.com/raw/version.json\n')
+      expect(r.stderr).not.toContain('not on GitHub')
+      expect(r.stderr).not.toMatch(/WARN.*UPDATE_CHECK_URL/)
+    })
+
+    test('with no origin and nothing given there is no source at all: .env is left alone', async () => {
+      const b = await stepBox({ origin: null })
+      const before = await envText(b)
+      const r = await run(b)
+      expect(r.code).toBe(0)
+      expect(await envText(b)).toBe(before)
+      expect(r.stderr).toContain('No update source is configured, so UPDATE_CHECK_URL is left alone')
+    })
+
+    test('a hand-edited update.conf with a repository that cannot be a clone URL derives nothing', async () => {
+      const b = await stepBox()
+      await run(b)
+      await writeFile(b.envFile, 'DATABASE_URL=x\n')
+      await writeFile(b.conf, (await confOf(b)).replace(/^REPO_URL=.*$/m, 'REPO_URL=https://github.com/o%0a/r.git'))
+      await chmod(b.conf, 0o644)
+      const r = await run(b)
+      expect(await urlLines(b)).toEqual([])
+      expect(r.stderr).toContain('not on GitHub')
+    })
+
+    test('a hand-edited update.conf with a branch that is not a branch name derives nothing', async () => {
+      const b = await stepBox()
+      await run(b)
+      await writeFile(b.envFile, 'DATABASE_URL=x\n')
+      await writeFile(b.conf, (await confOf(b)).replace(/^BRANCH=.*$/m, 'BRANCH=main;touch pwned'))
+      await chmod(b.conf, 0o644)
+      await run(b)
+      expect(await urlLines(b)).toEqual([])
+      expect(await readOr(join(b.root, 'pwned'), 'absent')).toBe('absent')
+    })
+  })
+
+  describe('--dry-run', () => {
+    test('says what it would set and writes nothing: .env is byte for byte as it was', async () => {
+      const b = await stepBox()
+      const before = await envText(b)
+      const r = await run(b, { DRY_RUN: '1' })
+      expect(r.code).toBe(0)
+      expect(r.stderr).toContain('[dry-run] would set UPDATE_CHECK_URL')
+      expect(await envText(b)).toBe(before)
+      expect(await installs(b)).toEqual([])
+      expect(r.calls.filter(([, n]) => n === 'systemctl')).toEqual([])
+    })
+
+    test('does not create a .env that is not there', async () => {
+      const b = await stepBox()
+      await rm(b.envFile)
+      await run(b, { DRY_RUN: '1' })
+      expect(await readOr(b.envFile, 'none')).toBe('none')
+    })
+
+    test('UPDATE_CHECK_URL in the process environment is not what is written: only update.conf decides', async () => {
+      const b = await stepBox()
+      await run(b, { UPDATE_CHECK_URL: 'http://127.0.0.1:1/x.json' })
+      expect(await urlLines(b)).toEqual([`UPDATE_CHECK_URL=${raw('example', 'agentoo3')}`])
+    })
+  })
+})
+
+// ======================================================= what is printed ====
+//
+// update.conf is readable by everyone, and the terminal and the install log are
+// kept: no credential may reach any of them, whether it came from a URL the
+// operator typed, from the checkout's origin or from a hand edit of update.conf.
+// The rule is scripts/lib/common.sh's strip_url_credentials (and is checked
+// against the API's and the updater's in update-strip-credentials.test.ts).
+
+describe('credentials never reach update.conf, the terminal or the log', () => {
+  const SECRET = 'S3CRETvalue0123'
+  const everything = async (b: StepBox, r: Out) =>
+    [r.stdout, r.stderr, await readOr(join(b.logDir, 'install.log')), await readOr(b.conf), await readOr(b.envFile)].join('\n')
+
+  test.each([
+    ['a password with an unencoded @', `https://me:p@ss${SECRET}@github.com/o/r.git`],
+    ['a password with a #', `https://me:pa#${SECRET}@github.com/o/r.git`],
+    ['a token as the user', `https://${SECRET}@github.com/o/r.git`],
+  ])('UPDATE_REPO_URL with %s is stored without any of it, and the update check is still derived', async (_l, url) => {
+    const b = await stepBox({ origin: null })
+    const r = await run(b, { UPDATE_REPO_URL: url, UPDATE_BRANCH: 'main' })
+    expect(r.code).toBe(0)
+    expect(await confOf(b)).toContain('\nREPO_URL=https://github.com/o/r.git\n')
+    expect(await everything(b, r)).not.toContain(SECRET)
+    expect(await readFile(b.envFile, 'utf8')).toContain('UPDATE_CHECK_URL=https://raw.githubusercontent.com/o/r/refs/heads/main/version.json')
+  })
+
+  test('an explicit URL this installer will not store is refused without echoing its credentials', async () => {
+    const b = await stepBox({ origin: null })
+    const r = await run(b, { UPDATE_REPO_URL: `https://me:${SECRET}@host.example/with space`, UPDATE_BRANCH: 'main' })
+    expect(r.code).not.toBe(0)
+    expect(r.stderr).toContain('not a repository URL')
+    expect(await everything(b, r)).not.toContain(SECRET)
+    expect(await readOr(b.conf, 'none')).toBe('none')
+  })
+
+  test('an origin carrying credentials is stored without them and printed without them', async () => {
+    const b = await stepBox({ origin: `https://deploy:${SECRET}@github.com/o/r.git` })
+    const r = await run(b)
+    expect(await confOf(b)).toContain('\nREPO_URL=https://github.com/o/r.git\n')
+    expect(await everything(b, r)).not.toContain(SECRET)
+  })
+
+  describe('a hand-edited update.conf that carries one', () => {
+    async function editedConf(): Promise<StepBox> {
+      const b = await stepBox()
+      await run(b)
+      await writeFile(b.conf, (await confOf(b)).replace(/^REPO_URL=.*$/m, `REPO_URL=https://deploy:${SECRET}@github.com/example/agentoo3.git`))
+      await chmod(b.conf, 0o644)
+      await writeFile(b.envFile, 'DATABASE_URL=x\n')
+      await rm(b.logDir, { recursive: true, force: true })
+      await mkdir(b.logDir, { recursive: true })
+      return b
+    }
+
+    test('is left as it is, never printed, and the operator is told it is world-readable', async () => {
+      const b = await editedConf()
+      const before = await confOf(b)
+      const r = await run(b)
+      expect(r.code).toBe(0)
+      expect(await confOf(b)).toBe(before)
+      expect(r.stdout + r.stderr + (await readOr(join(b.logDir, 'install.log')))).not.toContain(SECRET)
+      expect(r.stderr).toMatch(/WARN\s+The REPO_URL in .* carries credentials, and that file is readable by everyone/)
+      expect(r.stderr).toContain('UPDATE_GITHUB_TOKEN')
+    })
+
+    test('is still read as GitHub: the update check is derived from the stripped URL, and no stored value is "different" because of a password', async () => {
+      const b = await editedConf()
+      const r = await run(b)
+      expect(await readFile(b.envFile, 'utf8')).toContain('UPDATE_CHECK_URL=https://raw.githubusercontent.com/example/agentoo3/refs/heads/main/version.json')
+      expect(r.stderr).not.toContain("This checkout's origin is")
+      expect(r.stderr).not.toContain('not on GitHub')
+    })
+
+    test('a rewrite caused by an explicit branch prints nothing of it either', async () => {
+      const b = await editedConf()
+      const r = await run(b, { UPDATE_BRANCH: 'dev' })
+      expect(r.code).toBe(0)
+      expect(r.stdout + r.stderr + (await readOr(join(b.logDir, 'install.log')))).not.toContain(SECRET)
+      expect(await confOf(b)).toContain('\nBRANCH=dev\n')
+    })
+  })
+})
+
+// ===================================================== ssh login names ====
+
+describe('an ssh remote keeps its login user', () => {
+  // GitHub answers only the user `git` over ssh. update.conf with the `git@`
+  // stripped is a connection as whoever runs ssh (root, for the updater).
+  test.each([
+    ['an ssh:// origin', 'ssh://git@github.com/o/r.git', 'ssh://git@github.com/o/r.git'],
+    ['an ssh:// origin with a port', 'ssh://git@github.com:2222/o/r.git', 'ssh://git@github.com:2222/o/r.git'],
+    ['a user that is not git', 'ssh://deploy@git.example.com/o/r.git', 'ssh://deploy@git.example.com/o/r.git'],
+    ['scp-style', 'git@github.com:o/r.git', 'git@github.com:o/r.git'],
+    ['a password, which is a credential', 'ssh://git:hunter2@github.com/o/r.git', 'ssh://github.com/o/r.git'],
+  ])('%s', async (_l, origin, stored) => {
+    const b = await stepBox({ origin })
+    const r = await run(b)
+    expect(r.code).toBe(0)
+    expect(await confOf(b)).toContain(`\nREPO_URL=${stored}\n`)
+    expect(await confOf(b)).not.toContain('hunter2')
+    expect(r.stdout + r.stderr).not.toContain('hunter2')
+  })
+
+  test('the same through UPDATE_REPO_URL, and the core.sshCommand of the checkout is still taken for it', async () => {
+    const b = await stepBox({ origin: 'ssh://git@github.com/o/r.git' })
+    await gitIn(b.checkout, b.root, 'config', 'core.sshCommand', 'ssh -i /home/agentoo/.ssh/deploy_key')
+    const r = await run(b, { UPDATE_REPO_URL: 'ssh://git@github.com/o/r.git' })
+    expect(r.code).toBe(0)
+    expect(await confOf(b)).toContain('\nREPO_URL=ssh://git@github.com/o/r.git\n')
+    expect(await readFile(b.envF, 'utf8')).toBe('GIT_SSH_COMMAND=ssh -i /home/agentoo/.ssh/deploy_key\n')
+  })
+})
+
+// ======================================== a branch this file cannot hold ====
+//
+// update.conf holds bare KEY=VALUE lines that three programs read (this step, the
+// root updater and the API) with a deliberately plain character set; the updater
+// puts the branch into a refspec and a git directory as root. git accepts more
+// than that (fix+1, issue#42, fonctionnalité), and a URL for one would need
+// percent-encoding, so nothing is stored or derived for such a branch. Quoting
+// the value would need all three readers, and the validation in the root
+// updater, to change together, for branches nobody has asked updates to follow.
+// What matters here is that one of them being checked out cannot abort an install.
+
+describe('a branch update.conf cannot hold', () => {
+  test.each(['fix+1', 'issue#42', 'fonctionnalité', 'a=b'])(
+    'the checkout being on %s is a warning: nothing stored or derived, and the rest of the step still runs',
+    async (branch) => {
+      const b = await stepBox({ branch })
+      const envBefore = await readFile(b.envFile, 'utf8')
+      const r = await run(b)
+      expect(r.code).toBe(0)
+      expect(r.stderr).toContain(`WARN  The branch '${branch}' is not one this installer will store`)
+      expect(r.stderr).toContain('UPDATE_REPO_URL=<url> UPDATE_BRANCH=<branch>')
+      expect(await readOr(b.conf, 'none')).toBe('none')
+      expect(await readFile(b.envFile, 'utf8')).toBe(envBefore)
+      // the updater and its units are installed all the same
+      expect(await ourUnits(b)).toEqual(['agentoo-update.path', 'agentoo-update.service'])
+      expect(await exists(b.libexec)).toBe(true)
+    },
+  )
+
+  test('naming it yourself is still an error: you asked for something that cannot be stored', async () => {
+    const b = await stepBox()
+    const r = await run(b, { UPDATE_BRANCH: 'fix+1' })
+    expect(r.code).not.toBe(0)
+    expect(r.stderr).toMatch(/'fix\+1' is not a branch name this installer will store/)
+    expect(await readOr(b.conf, 'none')).toBe('none')
+  })
+
+  test('naming a good one while the checkout is on a bad one stores the good one', async () => {
+    const b = await stepBox({ branch: 'fix+1' })
+    const r = await run(b, { UPDATE_BRANCH: 'main' })
+    expect(r.code).toBe(0)
+    expect(await confOf(b)).toContain('\nBRANCH=main\n')
+  })
+
+  test('an already stored conf is kept when the checkout moves to one: the usual "keeping the stored one"', async () => {
+    const b = await stepBox()
+    await run(b)
+    const stored = await confOf(b)
+    await gitIn(b.checkout, b.root, 'switch', '-q', '-c', 'fix+1')
+    const r = await run(b)
+    expect(r.code).toBe(0)
+    expect(await confOf(b)).toBe(stored)
+    expect(r.stderr).toMatch(/WARN\s+This checkout is on 'fix\+1' but .* follows 'main'; keeping the stored one/)
+  })
+
+  test('an origin that is not a URL this installer stores is a warning too, when it came from the checkout', async () => {
+    const b = await stepBox({ origin: 'https://github.com/o/r.git?ref=x' })
+    const r = await run(b)
+    expect(r.code).toBe(0)
+    expect(r.stderr).toMatch(/WARN\s+'https:\/\/github\.com\/o\/r\.git\?ref=x' is not a repository URL this installer will store/)
+    expect(await readOr(b.conf, 'none')).toBe('none')
+    expect(await ourUnits(b)).toHaveLength(2)
+  })
+})

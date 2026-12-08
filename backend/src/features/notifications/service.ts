@@ -1,9 +1,11 @@
-// The topbar bell: merges two already-existing sources — unchecked session
+// The topbar bell: merges three already-existing sources — unchecked session
 // results (features/sessions/service.ts's uncheckedSql, via
-// listUncheckedSessionHeads) and pending learning suggestions
-// (features/learning/suggestions.ts's listPendingSuggestionHeads) — into one
-// feed, and tracks exactly one new piece of state: how far the operator has
-// read. See backend/README.md's "Notifications" section for why.
+// listUncheckedSessionHeads), pending learning suggestions
+// (features/learning/suggestions.ts's listPendingSuggestionHeads) and the one
+// newer-release notice the update check keeps (features/updates/service.ts's
+// readPendingUpdateNotice) — into one feed, and tracks exactly one new piece of
+// state: how far the operator has read. See backend/README.md's
+// "Notifications" section for why.
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { systemSettings } from '@/db/schema'
@@ -11,7 +13,9 @@ import type { PendingSuggestionHead } from '@/features/learning/suggestions'
 import { listPendingSuggestionHeads } from '@/features/learning/suggestions'
 import type { UncheckedSessionHead } from '@/features/sessions/service'
 import { listUncheckedSessionHeads } from '@/features/sessions/service'
+import { readPendingUpdateNotice } from '@/features/updates/service'
 import { logger } from '@/lib/logger'
+import { VERSION } from '@/lib/version'
 import {
   type MarkNotificationsReadInput,
   NOTIFICATIONS_LIMIT,
@@ -60,40 +64,55 @@ type SuggestionEntry = {
   title: string
 }
 
+type UpdateEntry = {
+  source: 'update'
+  /** The version, not a uuid: the notice has no row of its own. */
+  id: string
+  at: string
+  version: string
+  currentVersion: string
+}
+
 /** One merged-feed row, before `unread` is known — that depends on the
  * watermark, which getNotificationFeed and markNotificationsRead each read
  * (or write) at a different point, so it is applied after this shape exists
  * rather than baked into it. */
-type FeedEntry = SessionEntry | SuggestionEntry
+type FeedEntry = SessionEntry | SuggestionEntry | UpdateEntry
+
+/** Tie-break order on an exact `at` match: lower sorts first. */
+const SOURCE_RANK: Record<FeedEntry['source'], number> = { session: 0, suggestion: 1, update: 2 }
 
 /**
- * Newest first; ties broken session-before-suggestion, then id ascending —
- * exact tie-breaks matter because `at` only has millisecond resolution, and
- * two items landing in the same millisecond must still sort the same way on
- * every call for item identity across GET/POST to be stable.
+ * Newest first; ties broken session, then suggestion, then update (SOURCE_RANK),
+ * then id ascending — exact tie-breaks matter because `at` only has millisecond
+ * resolution, and two items landing in the same millisecond must still sort the
+ * same way on every call for item identity across GET/POST to be stable.
  */
 function compareEntries(a: FeedEntry, b: FeedEntry): number {
   if (a.at !== b.at) return a.at < b.at ? 1 : -1
-  if (a.source !== b.source) return a.source === 'session' ? -1 : 1
+  if (a.source !== b.source) return SOURCE_RANK[a.source] - SOURCE_RANK[b.source]
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
 /**
  * The feed's membership and order, with no notion of read/unread yet — the
- * one place that calls both existing list functions and merges them, so
+ * one place that calls every source and merges them, so
  * getNotificationFeed and markNotificationsRead (which has to recompute the
  * feed fresh at write time, see its own comment) can never disagree about
  * what is in it.
  *
- * Both sources are asked for NOTIFICATIONS_LIMIT + 1: that is enough to know
- * whether the merged, capped result is `truncated` without a separate
- * COUNT(*) against either table.
+ * The two list sources are asked for NOTIFICATIONS_LIMIT + 1: that is enough
+ * to know whether the merged, capped result is `truncated` without a separate
+ * COUNT(*) against either table. The update notice is at most one entry, and
+ * goes into the merge before the slice like the rest, so it counts toward
+ * `truncated` and can itself be cut when fifty newer items exist.
  */
 async function collectFeed(): Promise<{ entries: FeedEntry[]; truncated: boolean }> {
   const take = NOTIFICATIONS_LIMIT + 1
-  const [sessionHeads, suggestionHeads] = await Promise.all([
+  const [sessionHeads, suggestionHeads, updateNotice] = await Promise.all([
     listUncheckedSessionHeads(take),
     listPendingSuggestionHeads(take),
+    readPendingUpdateNotice(),
   ])
 
   const sessionEntries: SessionEntry[] = sessionHeads.map((s) => ({
@@ -117,7 +136,22 @@ async function collectFeed(): Promise<{ entries: FeedEntry[]; truncated: boolean
     title: s.title,
   }))
 
-  const merged = [...sessionEntries, ...suggestionEntries].sort(compareEntries)
+  // Zero or one entry. `at` is when the check first saw this version, so a
+  // newer release re-sorts to the top as a fresh, unread item; and
+  // readPendingUpdateNotice has already dropped it once the install is upgraded.
+  const updateEntries: UpdateEntry[] = updateNotice
+    ? [
+        {
+          source: 'update',
+          id: updateNotice.version,
+          at: new Date(updateNotice.notifiedAt).toISOString(),
+          version: updateNotice.version,
+          currentVersion: VERSION,
+        },
+      ]
+    : []
+
+  const merged = [...sessionEntries, ...suggestionEntries, ...updateEntries].sort(compareEntries)
   return {
     entries: merged.slice(0, NOTIFICATIONS_LIMIT),
     truncated: merged.length > NOTIFICATIONS_LIMIT,
@@ -145,9 +179,10 @@ function toFeedDto(
 ): NotificationFeedDto {
   const items = feed.entries.map((entry) => toItem(entry, readThroughMs))
   // Exact for the whole feed, not just this page: every entry past the cap
-  // sorts strictly older than feed.entries[0] (see compareEntries), and
-  // unread-ness is monotonic in `at`, so if nothing in `items` is unread
-  // nothing truncated away could be either.
+  // sorts no newer than feed.entries[0] (see compareEntries), and unread-ness
+  // is monotonic in `at` — whichever source an entry came from, the update
+  // notice included — so if nothing in `items` is unread nothing truncated away
+  // could be either.
   return { items, hasUnread: items.some((item) => item.unread), truncated: feed.truncated }
 }
 

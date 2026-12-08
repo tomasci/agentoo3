@@ -366,6 +366,39 @@ gen_secret() {
   printf '\n'
 }
 
+# ---------------------------------------------------------------- URLs -----
+
+# strip_url_credentials URL — the URL without what must not be stored or shown.
+#
+# For http(s), everything between the scheme and the LAST `@` before the first
+# `/` goes, user name and all: a token is as often the whole user part as the
+# password half, and a password that holds an unencoded `@` (not valid, but what
+# gets pasted) must not leave its tail behind. For any other scheme only a
+# `user:password@` goes: `ssh://git@github.com/o/r.git` keeps its `git@`, which is
+# a login name rather than a secret and is the only user GitHub answers over ssh,
+# so a URL with it stripped would connect as whoever runs ssh (root, for the
+# updater) and be refused. The scp-style `git@host:path` has no `scheme://` and is
+# left alone. A URL without credentials comes back byte for byte.
+#
+# The same rule is in backend/src/features/update-run/files.ts (stripCredentials,
+# what the API shows) and scripts/update/agentoo-update (strip_credentials, what
+# the updater writes to status.json); backend/tests/update-strip-credentials.test.ts
+# runs one table through all three, so they cannot drift apart.
+strip_url_credentials() {
+  local url="$1"
+  if [[ "$url" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)([^/]*@)(.*)$ ]]; then
+    local scheme="${BASH_REMATCH[1]}" userinfo="${BASH_REMATCH[2]}" rest="${BASH_REMATCH[3]}"
+    if [[ "${scheme,,}" == http://* || "${scheme,,}" == https://* || "$userinfo" == *:*@ ]]; then
+      url="${scheme}${rest}"
+    fi
+  fi
+  printf '%s\n' "$url"
+}
+
+# A URL that is safe to print: no credentials, no query string. A private
+# raw.githubusercontent.com URL carries its access token in the query.
+loggable_url() { strip_url_credentials "${1%%[?#]*}"; }
+
 # ------------------------------------------------------------ env files -----
 
 # env_get FILE KEY -> value on stdout, non-zero when absent.
@@ -993,7 +1026,7 @@ version_string() {
 # install.sh). Read through git as the service account, which owns the checkout
 # (root would trip git's dubious-ownership check), and refused for a checkout
 # with local changes: HEAD is then not what was installed, and recording it
-# would make the update check call a modified tree "up to date".
+# would make Update now call a modified tree "up to date".
 record_installed() {
   local by="$1" dir="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}" sha version tmp
   [[ "${DRY_RUN:-0}" == "1" ]] && return 0
@@ -1022,7 +1055,7 @@ record_installed() {
      && as_root mv -f "$dir/.installed.json.new" "$dir/installed.json"; then
     log_ok "Recorded $version ($sha) as installed"
   else
-    log_warn "Could not write $dir/installed.json (not fatal; the next update check will call this install incomplete)."
+    log_warn "Could not write $dir/installed.json (not fatal; the next update will run the installer again)."
   fi
   rm -f "$tmp"
 }

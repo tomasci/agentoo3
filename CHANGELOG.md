@@ -2,17 +2,25 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
-## 1.5.189 — 2026-12-08
+## 1.5.190 — 2026-12-08
 
 ### New
-- System → Updates checks whether a newer agentoo is out and installs it with Update now, showing live progress. Agent turns that are running finish first, for up to 30 minutes, and new messages wait and run after the update; agentoo updates itself, restarts, and the page reconnects on its own.
+- System → Updates now has an Update now button that installs the new release. Agent turns that are running finish first, for up to 30 minutes, and new messages wait and run after the update; agentoo updates itself, restarts, and the page shows the progress and reconnects on its own.
 
 ### Improved
-- The update notification now comes from your own server and follows the repository and branch you installed from, so forks and installs from another branch hear about their own releases.
+- The update check follows the repository and branch you installed from (on GitHub), so forks and installs from another branch hear about their own releases.
 - Re-running the installer now waits for running agent turns to finish before restarting (set NODE_DRAIN=0 to skip the wait).
 - The /usr/local/bin/agentoo shortcut from the README now works.
 - Groundwork for running agentoo on several machines, with one hub and several nodes: the installer's step list (install.sh --list) now shows which role each step belongs to, and --role previews what a hub or node install will contain (with --list or --dry-run; only the full install is available for now). Nothing changes on an existing install.
 - A skill or prompt file with broken frontmatter is now skipped every time it is read. Before, it was skipped only on the first read; after that a skill reappeared with its raw header as the description, and a prompt (idea-to-prompt, session learning, orchestration method) handed its own header to the model instead of falling back to the built-in text.
+
+## 1.5.189 — 2026-12-08
+
+### New
+- System → Updates shows the version you're running, the latest release and when agentoo last checked, with a Check now button and a button that opens the update instructions.
+
+### Improved
+- The check for a new release now runs on the server every hour, even when no browser tab is open. A new version appears once in the notification bell, and its "How to update" button opens the update instructions from the README.
 
 ## 1.5.188 — 2026-12-08
 

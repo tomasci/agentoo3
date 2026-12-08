@@ -105,6 +105,35 @@ await mockModule('@/shared/api/generated/clients/deleteApiLibrarySuggestionsId',
   },
 }))
 
+// Everything else the shell and the page Apply navigates to ask for. Without
+// these the queries went to http://localhost/ — the live agentoo on a box that
+// runs one. The status bar's system metrics never answer (nothing here is about
+// them); the rest answer with empty or minimal data.
+await mockModule('@/shared/api/generated/clients/getApiSystem', () => ({
+  getApiSystem: () => new Promise(() => {}),
+}))
+await mockModule('@/shared/api/generated/clients/getApiNotifications', () => ({
+  getApiNotifications: async () => ({ data: { items: [], hasUnread: false, truncated: false } }),
+}))
+await mockModule('@/shared/api/generated/clients/getApiLibraryAgentsName', () => ({
+  getApiLibraryAgentsName: async () => ({
+    data: {
+      name: 'reviewer',
+      role: 'subagent',
+      team: false,
+      description: 'Reviews PRs',
+      prompt: MODIFY_AFTER,
+      path: '/lib/agents/reviewer.md',
+    },
+  }),
+}))
+await mockModule('@/shared/api/generated/clients/getApiLibraryAgentsNameVersions', () => ({
+  getApiLibraryAgentsNameVersions: async () => ({ data: [] }),
+}))
+await mockModule('@/shared/api/generated/clients/getApiSystemModels', () => ({
+  getApiSystemModels: async () => ({ data: { models: [], source: 'live' } }),
+}))
+
 const { routeTree } = await import('../src/app/router')
 const { Toaster, toast } = await import('../src/shared/ui/toast')
 

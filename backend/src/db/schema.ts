@@ -886,7 +886,10 @@ export const automationRuns = pgTable(
 // (max_concurrent_sessions), and features/notifications/schema.ts for
 // notifications_read_through, the single read-through watermark the in-app
 // notifications bell persists (there being no users/auth in this app, "per
-// installation" is as granular as its read state gets). "No row" means "use
+// installation" is as granular as its read state gets), and
+// features/updates/schema.ts for update_check, what the worker's hourly
+// "is a newer release out" check last found and which version it has already
+// announced in that bell. "No row" means "use
 // the built-in default" rather than an invalid state, following the same
 // absent-means-default model features/system/prompts.ts already uses for a
 // saved-file-vs-fallback prompt: a reset deletes the row instead of writing

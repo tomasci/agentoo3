@@ -40,7 +40,6 @@ type Json = Record<string, any>
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/
 
 const status = (b: Box): Promise<Json> => readJson(join(b.state, 'status.json'))
-const check = (b: Box): Promise<Json> => readJson(join(b.state, 'check.json'))
 const installed = (b: Box): Promise<Json> => readJson(join(b.state, 'installed.json'))
 const head = (b: Box): Promise<string> => git(b, b.checkout, 'rev-parse', 'HEAD')
 
@@ -67,263 +66,166 @@ async function allText(dir: string, skip: string[] = []): Promise<string> {
   return out
 }
 
-// ================================================================= check ====
+// ======================================= what a run refuses to start from ====
+//
+// The conditions below used to be asserted of a separate `check` subcommand; the
+// update check now lives in the backend (features/updates/) and the updater only
+// runs, so each is asserted of the run that would have to act on it: it stops
+// before anything is drained, moved or installed, and says why in status.json.
 
-describe('check', () => {
-  test('up_to_date: HEAD is the tip and installed.json agrees', async () => {
-    const box = await readyBox()
-    await writeInstalled(box, shaOf(box, 1))
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    const c = await check(box)
-    expect(c).toMatchObject({
-      schema: 1,
-      inProgress: false,
-      state: 'up_to_date',
-      source: { repo: box.remote, branch: 'main' },
-      current: { sha: shaOf(box, 1), version: '1.0.1', branch: 'main' },
-      latest: { sha: shaOf(box, 1), version: '1.0.1', subject: 'release 1.0.1' },
-      behindBy: 0,
-      error: null,
-    })
-    expect(c.latest.committedAt).toMatch(ISO)
-    expect(c.checkedAt).toMatch(ISO)
-  })
+/** What the box must still look like after a run that stopped at the door. */
+async function expectNothingHappened(box: Box, r: Run, before: string): Promise<void> {
+  expect(r.code).toBe(1)
+  expect(await head(box)).toBe(before)
+  expect(r.drain).toEqual([])
+  expect(r.calls.filter((c) => c.name === 'git-merge' || c.name === 'installer')).toEqual([])
+  expect(await readOr(join(box.state, 'installed.json'), 'none')).toBe('none')
+}
 
-  test('available: behindBy counts the commits, latest describes the tip', async () => {
-    const box = await readyBox()
-    await writeInstalled(box, shaOf(box, 1))
-    await release(box, 2)
-    await release(box, 3)
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    const c = await check(box)
-    expect(c.state).toBe('available')
-    expect(c.behindBy).toBe(2)
-    expect(c.current.version).toBe('1.0.1')
-    expect(c.latest).toMatchObject({ sha: shaOf(box, 3), version: '1.0.3', subject: 'release 1.0.3' })
-    // the check fetched into the checkout's own remote ref but did not move HEAD
-    expect(await head(box)).toBe(shaOf(box, 1))
-  })
-
-  test('install_incomplete: HEAD is the tip but nothing says it was installed', async () => {
-    const box = await readyBox()
-    await runUpdater(box, ['check'])
-    expect((await check(box)).state).toBe('install_incomplete')
-  })
-
-  test('install_incomplete: installed.json names a different commit', async () => {
-    const box = await readyBox()
-    await writeInstalled(box, 'a'.repeat(40))
-    await runUpdater(box, ['check'])
-    expect((await check(box)).state).toBe('install_incomplete')
-  })
-
-  test('diverged: the checkout has a commit the branch does not', async () => {
-    const box = await readyBox()
-    await writeFile(join(box.checkout, 'local.txt'), 'mine\n')
-    await git(box, box.checkout, 'add', 'local.txt')
-    await git(box, box.checkout, 'commit', '-q', '-m', 'local work')
-    await release(box, 2)
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.state).toBe('diverged')
-    expect(c.behindBy).toBe(1)
-  })
-
-  test('dirty: a tracked file has local changes', async () => {
-    const box = await readyBox()
-    await release(box, 2)
-    await writeFile(join(box.checkout, 'README.md'), 'edited\n')
-    await runUpdater(box, ['check'])
-    expect((await check(box)).state).toBe('dirty')
-  })
-
-  test('dirty: a file hidden from `git status` with assume-unchanged still counts', async () => {
-    const box = await readyBox()
+describe('run: the checkout it is asked to update', () => {
+  test('a file hidden from `git status` with assume-unchanged still makes the checkout dirty', async () => {
+    const box = await boxWithUpdate()
     await git(box, box.checkout, 'update-index', '--assume-unchanged', 'install.sh')
     await writeFile(join(box.checkout, 'install.sh'), '#!/bin/sh\necho owned\n')
     // the trick works on git itself
     expect(await git(box, box.checkout, 'status', '--porcelain', '--untracked-files=no')).toBe('')
-    await runUpdater(box, ['check'])
-    expect((await check(box)).state).toBe('dirty')
+    const before = await head(box)
+    const r = await runUpdater(box, ['run'])
+    await expectNothingHappened(box, r, before)
+    expect(await status(box)).toMatchObject({ state: 'refused', error: { code: 'dirty_checkout' } })
   })
 
   test('untracked files do not make it dirty', async () => {
-    const box = await readyBox()
-    await writeInstalled(box, shaOf(box, 1))
+    const box = await boxWithUpdate()
     await writeFile(join(box.checkout, 'scratch.txt'), 'x\n')
-    await runUpdater(box, ['check'])
-    expect((await check(box)).state).toBe('up_to_date')
-  })
-
-  test('wrong_branch: the checkout is on another branch', async () => {
-    const box = await readyBox()
-    await git(box, box.checkout, 'switch', '-q', '-c', 'other')
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.state).toBe('wrong_branch')
-    expect(c.current.branch).toBe('other')
+    const r = await runUpdater(box, ['run'])
+    expect(r.code).toBe(0)
+    expect(await status(box)).toMatchObject({ state: 'succeeded' })
+    expect(await readFile(join(box.checkout, 'scratch.txt'), 'utf8')).toBe('x\n')
   })
 
   test('wrong_branch: a detached HEAD', async () => {
-    const box = await readyBox()
+    const box = await boxWithUpdate()
     await git(box, box.checkout, 'checkout', '-q', '--detach')
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.state).toBe('wrong_branch')
-    expect(c.current.branch).toBeNull()
-  })
-
-  test('fetch_failed: the remote does not exist', async () => {
-    const box = await readyBox()
-    await writeConf(box, { REPO_URL: join(box.root, 'no-such-remote.git') })
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    const c = await check(box)
-    expect(c).toMatchObject({ state: 'error', inProgress: false, latest: null, behindBy: null })
-    expect(c.error.code).toBe('fetch_failed')
-    expect(c.error.message).toContain('no-such-remote.git')
-    // what is known about the checkout is still reported
-    expect(c.current).toMatchObject({ sha: shaOf(box, 1), version: '1.0.1', branch: 'main' })
+    const before = await head(box)
+    const r = await runUpdater(box, ['run'])
+    await expectNothingHappened(box, r, before)
+    const s = await status(box)
+    expect(s).toMatchObject({ state: 'refused', error: { code: 'wrong_branch' } })
+    expect(s.error.message).toContain('a detached HEAD')
   })
 
   test('fetch_failed: the branch is not on the remote', async () => {
-    const box = await readyBox()
+    const box = await boxWithUpdate()
     await writeConf(box, { BRANCH: 'nope' })
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.state).toBe('error')
-    expect(c.error.code).toBe('fetch_failed')
+    const before = await head(box)
+    const r = await runUpdater(box, ['run'])
+    await expectNothingHappened(box, r, before)
+    const s = await status(box)
+    expect(s).toMatchObject({ state: 'failed', error: { code: 'fetch_failed' } })
+    expect(s.error.message).toContain('nope')
   })
 
-  test('untrusted_config: group-writable', async () => {
-    const box = await readyBox()
-    await chmod(box.conf, 0o664)
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).not.toBe(0)
-    const c = await check(box)
-    expect(c.state).toBe('error')
-    expect(c.error.code).toBe('untrusted_config')
+  test('never takes the token to a non-GitHub repository, and sends it as environment, not argv', async () => {
+    const box = await boxWithUpdate()
+    await writeFile(box.envFile, 'GITHUB_TOKEN=ghp_FAKEtoken0123456789\n', { mode: 0o600 })
+    await chmod(box.envFile, 0o600)
+    // a local repo: the token must not be attached at all
+    await runUpdater(box, ['run'])
+    const fetch = (await readOr(join(box.fake, 'calls.log'))).split('\n').filter((l) => l.includes('git-fetch'))
+    expect(fetch.length).toBeGreaterThan(0)
+    for (const l of fetch) expect(l).toContain('config_count= key0= value0=')
+  })
+})
+
+describe('run: the repository URL that status.json and the log show', () => {
+  test('a password with an unencoded @ leaves no tail anywhere the UI or an operator reads', async () => {
+    const box = await boxWithUpdate()
+    await writeConf(box, { REPO_URL: 'https://me:p@ssSECRETTAIL@github.com/o/r.git' })
+    const r = await runUpdater(box, ['run'])
+    expect(r.code).toBe(1)
+    const s = await status(box)
+    expect(s.source.repo).toBe('https://github.com/o/r.git')
+    const everything = JSON.stringify(s) + r.stdout + r.stderr + (await readFile(join(box.logs, s.logFile), 'utf8'))
+    expect(everything).not.toContain('SECRETTAIL')
+    expect(everything).not.toContain('p@ss')
+  })
+
+  test('an ssh login name is not a credential: status.json shows ssh://git@host as it is configured', async () => {
+    const box = await boxWithUpdate()
+    await writeConf(box, { REPO_URL: 'ssh://git@github.com/o/r.git' })
+    await runUpdater(box, ['run'])
+    const s = await status(box)
+    expect(s.source.repo).toBe('ssh://git@github.com/o/r.git')
+    // The free text git printed goes through redact, which cannot tell a login name
+    // from a token and masks any user part (`ssh://***@host`): over-masking, not leaking.
+    expect(s.error.message).not.toContain('git@github.com/o/r.git')
+  })
+
+  test('an ssh password is, and goes', async () => {
+    const box = await boxWithUpdate()
+    await writeConf(box, { REPO_URL: 'ssh://git:SSHPW123@github.com/o/r.git' })
+    const r = await runUpdater(box, ['run'])
+    const s = await status(box)
+    expect(s.source.repo).toBe('ssh://github.com/o/r.git')
+    expect(JSON.stringify(s) + r.stdout + r.stderr).not.toContain('SSHPW123')
+  })
+})
+
+describe('run: configuration it will not act on', () => {
+  async function expectUntrusted(box: Box, r: Run, message?: string) {
+    expect(r.code).toBe(1)
+    const s = await status(box)
+    expect(s).toMatchObject({ state: 'refused', phase: 'done', error: { code: 'untrusted_config' } })
+    if (message) expect(s.error.message).toContain(message)
     // nothing was fetched or run on the strength of it
-    expect(r.calls.filter((x) => x.name === 'git-fetch')).toEqual([])
+    expect(r.calls.filter((x) => x.name.startsWith('git-'))).toEqual([])
+    expect(r.drain).toEqual([])
+    expect(r.calls.filter((c) => c.name === 'installer')).toEqual([])
+  }
+
+  test('group-writable', async () => {
+    const box = await boxWithUpdate()
+    await chmod(box.conf, 0o664)
+    await expectUntrusted(box, await runUpdater(box, ['run']))
   })
 
-  test('untrusted_config: world-writable directory', async () => {
-    const box = await readyBox()
+  test('world-writable directory', async () => {
+    const box = await boxWithUpdate()
     await chmod(box.confDir, 0o777)
-    await runUpdater(box, ['check'])
-    expect((await check(box)).error.code).toBe('untrusted_config')
+    await expectUntrusted(box, await runUpdater(box, ['run']))
   })
 
-  test('untrusted_config: owned by someone other than the trusted uid', async () => {
-    const box = await readyBox()
-    await runUpdater(box, ['check'], { AGENTOO_UPDATE_TRUSTED_UID: String(TRUSTED_UID) })
-    expect((await check(box)).state).not.toBe('error') // control: the same file is trusted by its owner
+  test('owned by someone other than the trusted uid', async () => {
+    const box = await boxWithUpdate()
     // the updater insists it runs as the trusted uid, so make the file the odd one out instead
     const other = String(TRUSTED_UID + 1)
-    const r = await runUpdater(box, ['check'], { AGENTOO_UPDATE_TRUSTED_UID: other })
+    const r = await runUpdater(box, ['run'], { AGENTOO_UPDATE_TRUSTED_UID: other })
     expect(r.code).not.toBe(0)
     expect(r.stderr).toContain('must run as uid')
   })
 
-  test('untrusted_config: a symlinked conf', async () => {
-    const box = await readyBox()
+  test('a symlinked conf', async () => {
+    const box = await boxWithUpdate()
     const real = join(box.confDir, 'real.conf')
     await Bun.write(real, await readFile(box.conf, 'utf8'))
     await chmod(real, 0o644)
     await rm(box.conf)
     await Bun.$`ln -s ${real} ${box.conf}`.quiet()
-    await runUpdater(box, ['check'])
-    expect((await check(box)).error.code).toBe('untrusted_config')
+    await expectUntrusted(box, await runUpdater(box, ['run']))
   })
 
-  test('untrusted_config: an invalid value is data, never a command', async () => {
-    const box = await readyBox()
+  test('an invalid value is data, never a command', async () => {
+    const box = await boxWithUpdate()
     await writeConf(box, { BRANCH: 'main; touch pwned' })
-    await runUpdater(box, ['check'])
-    expect((await check(box)).error.code).toBe('untrusted_config')
+    await expectUntrusted(box, await runUpdater(box, ['run']), 'BRANCH')
     expect(await readOr(join(box.root, 'pwned'), 'absent')).toBe('absent')
   })
 
-  test('untrusted_config: APP_USER must not be root', async () => {
-    const box = await readyBox()
+  test('APP_USER must not be root', async () => {
+    const box = await boxWithUpdate()
     await writeConf(box, { APP_USER: 'root' })
-    await runUpdater(box, ['check'])
-    expect((await check(box)).error.code).toBe('untrusted_config')
-  })
-
-  test('no_config: there is no update.conf', async () => {
-    const box = await readyBox()
-    await rm(box.conf)
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).not.toBe(0)
-    const c = await check(box)
-    expect(c.state).toBe('error')
-    expect(c.error.code).toBe('no_config')
-    expect(c.source).toEqual({ repo: '', branch: '' })
-  })
-
-  test('check.json while a check runs keeps the previous result and says inProgress', async () => {
-    const box = await readyBox()
-    await writeInstalled(box, shaOf(box, 1))
-    await runUpdater(box, ['check'])
-    const before = await check(box)
-    await writeFile(join(box.fake, 'git-fetch-sleep'), '3')
-    const pending = runUpdater(box, ['check'])
-    let during: Json | undefined
-    for (let i = 0; i < 40 && !during; i++) {
-      await Bun.sleep(100)
-      const c = await readJson<Json>(join(box.state, 'check.json')).catch(() => undefined)
-      if (c?.inProgress) during = c
-    }
-    expect(during).toBeDefined()
-    expect(during).toEqual({ ...before, inProgress: true })
-    await pending
-    const after = await check(box)
-    expect(after.inProgress).toBe(false)
-    expect(after.state).toBe('up_to_date')
-  })
-
-  test('the very first check has a placeholder while it runs', async () => {
-    const box = await readyBox()
-    await writeFile(join(box.fake, 'git-fetch-sleep'), '3')
-    const pending = runUpdater(box, ['check'])
-    let during: Json | undefined
-    for (let i = 0; i < 40 && !during; i++) {
-      await Bun.sleep(100)
-      const c = await readJson<Json>(join(box.state, 'check.json')).catch(() => undefined)
-      if (c?.inProgress) during = c
-    }
-    expect(during?.error?.code).toBe('no_previous_check')
-    expect(during?.schema).toBe(1)
-    await pending
-    expect((await check(box)).inProgress).toBe(false)
-  })
-
-  test('a check is skipped while an install or update holds the lock', async () => {
-    const box = await readyBox()
-    const holder = Bun.spawn([REAL_FLOCK, box.lock, 'sleep', '20'], { stdout: 'ignore', stderr: 'ignore' })
-    try {
-      await Bun.sleep(300)
-      const r = await runUpdater(box, ['check'])
-      expect(r.code).toBe(0)
-      expect(r.stdout).toContain('skipping this check')
-      expect(await readOr(join(box.state, 'check.json'), 'none')).toBe('none')
-    } finally {
-      holder.kill()
-    }
-  })
-
-  test('never takes the token to a non-GitHub repository, and sends it as environment, not argv', async () => {
-    const box = await readyBox()
-    await writeFile(box.envFile, 'GITHUB_TOKEN=ghp_FAKEtoken0123456789\n', { mode: 0o600 })
-    await chmod(box.envFile, 0o600)
-    // a local repo: the token must not be attached at all
-    await runUpdater(box, ['check'])
-    const fetch = (await readOr(join(box.fake, 'calls.log'))).split('\n').filter((l) => l.includes('git-fetch'))
-    expect(fetch.length).toBeGreaterThan(0)
-    for (const l of fetch) expect(l).toContain('config_count= key0= value0=')
+    await expectUntrusted(box, await runUpdater(box, ['run']), 'APP_USER')
   })
 })
 
@@ -334,7 +236,7 @@ describe('private repository token', () => {
   const GH = 'https://github.com/example/private.git'
 
   async function boxWithToken(): Promise<Box> {
-    const box = await readyBox()
+    const box = await boxWithUpdate()
     await writeConf(box, { REPO_URL: GH })
     await writeFile(box.envFile, `GITHUB_TOKEN=${TOKEN}\n`, { mode: 0o600 })
     await chmod(box.envFile, 0o600)
@@ -347,23 +249,22 @@ describe('private repository token', () => {
 
   test('auth_failed is told apart from fetch_failed, and names the fix', async () => {
     const box = await boxWithToken()
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.state).toBe('error')
-    expect(c.error.code).toBe('auth_failed')
-    expect(c.error.message).toContain('UPDATE_GITHUB_TOKEN')
+    await runUpdater(box, ['run'])
+    const s = await status(box)
+    expect(s).toMatchObject({ state: 'failed', error: { code: 'auth_failed' } })
+    expect(s.error.message).toContain('UPDATE_GITHUB_TOKEN')
   })
 
   test('a failure that is not about credentials is fetch_failed', async () => {
     const box = await boxWithToken()
     await writeFile(join(box.fake, 'git-fetch-fail'), 'fatal: unable to access: Could not resolve host: github.com\n')
-    await runUpdater(box, ['check'])
-    expect((await check(box)).error.code).toBe('fetch_failed')
+    await runUpdater(box, ['run'])
+    expect((await status(box)).error.code).toBe('fetch_failed')
   })
 
   test('the token reaches git as a GIT_CONFIG_* header, and nowhere a reader could find it', async () => {
     const box = await boxWithToken()
-    const r = await runUpdater(box, ['check'])
+    const r = await runUpdater(box, ['run'])
     const line = r.calls.find((c) => c.name === 'git-fetch')
     expect(line).toBeDefined()
     const args = line?.args ?? ''
@@ -388,10 +289,10 @@ describe('private repository token', () => {
   test('a token file others can read is refused', async () => {
     const box = await boxWithToken()
     await chmod(box.envFile, 0o644)
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(c.error.code).toBe('untrusted_config')
-    expect(c.error.message).toContain('update.env')
+    await runUpdater(box, ['run'])
+    const s = await status(box)
+    expect(s).toMatchObject({ state: 'refused', error: { code: 'untrusted_config' } })
+    expect(s.error.message).toContain('update.env')
   })
 
   test('a failure message is redacted even if git echoed credentials back', async () => {
@@ -400,16 +301,15 @@ describe('private repository token', () => {
       join(box.fake, 'git-fetch-fail'),
       `fatal: unable to access 'https://user:${TOKEN}@github.com/example/private.git/': Could not resolve host\n`,
     )
-    await runUpdater(box, ['check'])
-    const c = await check(box)
-    expect(JSON.stringify(c)).not.toContain(TOKEN)
+    await runUpdater(box, ['run'])
+    expect(JSON.stringify(await status(box))).not.toContain(TOKEN)
   })
 })
 
 // =================================================================== run ====
 
 describe('run: a fast-forward update', () => {
-  test('succeeds, in order, and leaves the records the UI and the next check need', async () => {
+  test('succeeds, in order, and leaves the records the UI and the next run need', async () => {
     const box = await boxWithUpdate()
     await writeInstalled(box, shaOf(box, 1))
     const marker = join(box.root, 'hook-ran')
@@ -434,7 +334,6 @@ describe('run: a fast-forward update', () => {
       'installer:installing',
       'curl:verifying',
       'drain-end:resuming',
-      'git-fetch:done', // the refresh of check.json
     ])
 
     const s = await status(box)
@@ -458,7 +357,8 @@ describe('run: a fast-forward update', () => {
     expect(await head(box)).toBe(shaOf(box, 2))
     expect(await installed(box)).toMatchObject({ schema: 1, sha: shaOf(box, 2), version: '1.0.2', by: 'update' })
     expect((await installed(box)).installedAt).toMatch(ISO)
-    expect(await check(box)).toMatchObject({ state: 'up_to_date', inProgress: false, behindBy: 0 })
+    // The updater only runs updates: whether there is one is the backend's own check.
+    expect(await readOr(join(box.state, 'check.json'), 'none')).toBe('none')
 
     // Hooks in the checkout never ran, as root or otherwise.
     expect(await readOr(marker, 'absent')).toBe('absent')
@@ -679,7 +579,6 @@ describe('run: refusals leave everything as it was', () => {
     })
     expect(r.drain).toEqual([])
     expect(r.calls.filter((c) => c.name === 'installer')).toEqual([])
-    expect((await check(box)).state).toBe('up_to_date')
   })
 
   test('checkout current but never recorded as installed: the installer runs again, no merge', async () => {
@@ -878,38 +777,13 @@ describe('run: stale runs', () => {
   })
   const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace(/\.\d+Z$/, 'Z')
 
-  test('a running status with a heartbeat over 5 minutes old and a free lock is marked interrupted, and its drain released', async () => {
-    const box = await readyBox()
-    await writeFile(join(box.state, 'status.json'), JSON.stringify(staleStatus(minutesAgo(10))))
-    const r = await runUpdater(box, ['check'])
-    expect(r.code).toBe(0)
-    const s = await status(box)
-    expect(s).toMatchObject({ runId: STALE, state: 'interrupted', drain: null })
-    expect(s.error.code).toBe('interrupted')
-    expect(s.finishedAt).toMatch(ISO)
-    expect(r.drain).toEqual([`end --owner update-${STALE}`])
-  })
-
-  test('a heartbeat under 5 minutes old is left alone', async () => {
-    const box = await readyBox()
+  test('a heartbeat under 5 minutes old is not reaped: its drain is not released on its behalf', async () => {
+    const box = await boxWithUpdate()
     await writeFile(join(box.state, 'status.json'), JSON.stringify(staleStatus(minutesAgo(1))))
-    const r = await runUpdater(box, ['check'])
+    const r = await runUpdater(box, ['run'])
     expect(r.code).toBe(0)
-    expect((await status(box)).state).toBe('running')
-    expect(r.drain).toEqual([])
-  })
-
-  test('a held lock means somebody is alive: not touched', async () => {
-    const box = await readyBox()
-    await writeFile(join(box.state, 'status.json'), JSON.stringify(staleStatus(minutesAgo(10))))
-    const holder = Bun.spawn([REAL_FLOCK, box.lock, 'sleep', '20'], { stdout: 'ignore', stderr: 'ignore' })
-    try {
-      await Bun.sleep(300)
-      await runUpdater(box, ['check'])
-      expect((await status(box)).state).toBe('running')
-    } finally {
-      holder.kill()
-    }
+    expect(r.drain.some((d) => d.includes(STALE))).toBe(false)
+    expect(r.stdout).not.toContain(`A previous run (${STALE})`)
   })
 
   test('a new run marks the old one interrupted first (and releases its drain), then runs', async () => {
@@ -987,12 +861,12 @@ describe('the trigger and the environment steer nothing', () => {
     expect(await allText(box.root, ['calls.log'])).not.toContain('ghp_HOSTILE')
   })
 
-  test('takes the subcommand and nothing else', async () => {
+  test('takes the subcommand and nothing else: `check` is gone with the check it used to be', async () => {
     const box = await boxWithUpdate()
-    for (const args of [[], ['run', 'main'], ['run', '--branch', 'x'], ['check', 'extra'], ['update'], ['--help']]) {
+    for (const args of [[], ['run', 'main'], ['run', '--branch', 'x'], ['check'], ['check', 'extra'], ['update'], ['--help']]) {
       const r = await runUpdater(box, args)
       expect(r.code).toBe(2)
-      expect(r.stderr).toContain('usage: agentoo-update check|run')
+      expect(r.stderr).toContain('usage: agentoo-update run')
     }
     // none of them got as far as touching state
     expect(await readOr(join(box.state, 'status.json'), 'none')).toBe('none')
@@ -1013,47 +887,46 @@ function r_noGit(calls: string): boolean {
   return !/\tgit-/.test(calls)
 }
 
-// The API reads these files with its own schemas (backend/src/features/updates/schema.ts).
+// The API reads these files with its own schemas (backend/src/features/update-run/schema.ts).
 // Parsing what the updater really wrote with them is what keeps the two sides honest: a
 // field renamed, a null where a string is promised, a timestamp in another format, fails here.
-describe.skipIf(!existsSync(join(REPO, 'backend', 'src', 'features', 'updates', 'schema.ts')))(
+describe.skipIf(!existsSync(join(REPO, 'backend', 'src', 'features', 'update-run', 'schema.ts')))(
   "the files it writes are what the API's schemas expect",
   () => {
     async function schemas() {
-      return import('@/features/updates/schema')
+      return import('@/features/update-run/schema')
     }
 
     test('after a successful update', async () => {
-      const { updateStatusSchema, updateCheckSchema, installedSchema } = await schemas()
+      const { updateRunStatusSchema, installedSchema } = await schemas()
       const box = await boxWithUpdate()
       await runUpdater(box, ['run'])
-      expect(updateStatusSchema.parse(await status(box)).state).toBe('succeeded')
-      expect(updateCheckSchema.parse(await check(box)).state).toBe('up_to_date')
+      expect(updateRunStatusSchema.parse(await status(box)).state).toBe('succeeded')
       expect(installedSchema.parse(await installed(box)).by).toBe('update')
     })
 
-    test('after a check that found an update, and one that could not fetch', async () => {
-      const { updateCheckSchema } = await schemas()
+    test('after a run that could not fetch', async () => {
+      const { updateRunStatusSchema } = await schemas()
       const box = await boxWithUpdate()
-      await runUpdater(box, ['check'])
-      expect(updateCheckSchema.parse(await check(box))).toMatchObject({ state: 'available', behindBy: 1 })
       await writeConf(box, { REPO_URL: join(box.root, 'gone.git') })
-      await runUpdater(box, ['check'])
-      expect(updateCheckSchema.parse(await check(box)).error?.code).toBe('fetch_failed')
+      await runUpdater(box, ['run'])
+      expect(updateRunStatusSchema.parse(await status(box)).error?.code).toBe('fetch_failed')
     })
 
-    test('while the very first check is still running', async () => {
-      const { updateCheckSchema } = await schemas()
-      const box = await readyBox()
-      await writeFile(join(box.fake, 'git-fetch-sleep'), '3')
-      const pending = runUpdater(box, ['check'])
+    test('while it waits for the install lock', async () => {
+      const { updateRunStatusSchema } = await schemas()
+      const box = await boxWithUpdate()
+      const holder = Bun.spawn([REAL_FLOCK, box.lock, 'sleep', '5'], { stdout: 'ignore', stderr: 'ignore' })
+      await Bun.sleep(300)
+      const pending = runUpdater(box, ['run'], { AGENTOO_UPDATE_LOCK_TIMEOUT: '60' })
       let during: unknown
-      for (let i = 0; i < 40 && !during; i++) {
+      for (let i = 0; i < 60 && !during; i++) {
         await Bun.sleep(100)
-        const c = await readJson<Json>(join(box.state, 'check.json')).catch(() => undefined)
-        if (c?.inProgress) during = c
+        const c = await readJson<Json>(join(box.state, 'status.json')).catch(() => undefined)
+        if (c?.phase === 'waiting_for_lock') during = c
       }
-      expect(updateCheckSchema.parse(during).inProgress).toBe(true)
+      expect(updateRunStatusSchema.parse(during).state).toBe('running')
+      holder.kill()
       await pending
     })
 
@@ -1061,39 +934,22 @@ describe.skipIf(!existsSync(join(REPO, 'backend', 'src', 'features', 'updates', 
       ['rolled back', 'fail_before'],
       ['failed after the migration', 'fail_after'],
     ])('a run that %s', async (_label, mode) => {
-      const { updateStatusSchema } = await schemas()
+      const { updateRunStatusSchema } = await schemas()
       const box = await boxWithUpdate()
       await setMode(box, mode)
       await runUpdater(box, ['run'])
-      const parsed = updateStatusSchema.parse(await status(box))
+      const parsed = updateRunStatusSchema.parse(await status(box))
       expect(parsed.error?.code).toBe('install_failed')
     })
 
     test('a refusal that happens before the checkout is even known (placeholders for from)', async () => {
-      const { updateStatusSchema } = await schemas()
+      const { updateRunStatusSchema } = await schemas()
       const box = await boxWithUpdate()
       await chmod(box.conf, 0o666)
       await runUpdater(box, ['run'])
-      const parsed = updateStatusSchema.parse(await status(box))
+      const parsed = updateRunStatusSchema.parse(await status(box))
       expect(parsed).toMatchObject({ state: 'refused', from: { version: '0.0.0' } })
       expect(parsed.error?.code).toBe('untrusted_config')
-    })
-
-    test('an interrupted run marked by a later check', async () => {
-      const { updateStatusSchema } = await schemas()
-      const box = await readyBox()
-      await writeFile(
-        join(box.state, 'status.json'),
-        JSON.stringify({
-          schema: 1, runId: '20261201T000000Z-abcdef', state: 'running', phase: 'installing', step: null,
-          detail: null, drain: null, pastMigration: false, from: { sha: 'a'.repeat(40), version: '1.0.0' },
-          to: null, source: { repo: 'x', branch: 'main' }, startedAt: '2026-12-01T00:00:00Z',
-          heartbeatAt: '2026-12-01T00:00:00Z', finishedAt: null, error: null, rollback: null,
-          logFile: '20261201T000000Z-abcdef.log',
-        }),
-      )
-      await runUpdater(box, ['check'])
-      expect(updateStatusSchema.parse(await status(box)).state).toBe('interrupted')
     })
   },
 )

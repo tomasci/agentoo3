@@ -11,6 +11,9 @@ const absolutePathOr = (fallback: string, name: string) =>
     .transform((v) => (v === '' ? fallback : v))
     .refine((v) => isAbsolute(v), `${name} must be an absolute path`)
 
+const DEFAULT_UPDATE_CHECK_URL =
+  'https://raw.githubusercontent.com/tomasci/agentoo3/refs/heads/main/version.json'
+
 // Parsed once at boot: a missing DATABASE_URL should stop the process here with
 // a clear message, not surface as `undefined` on the first query.
 const schema = z.object({
@@ -166,6 +169,24 @@ const schema = z.object({
     })
     .transform((v) => (v === '' ? undefined : v)),
 
+  // The version.json the worker's hourly update check reads (features/updates/,
+  // and backend/README.md's "Updates" section). Blank (the default, and what a
+  // blank line in .env parses to) means the project's own file on GitHub, so
+  // nothing needs setting in production and scripts/gen-api-client.sh needs no
+  // placeholder. Exists so a developer can point it at a mocked version.json to
+  // watch the bell notification appear; whatever it names is only ever fetched
+  // with a plain GET, nothing is sent to it. The installer's update step
+  // (scripts/75-setup-updater.sh) also writes it, for an install whose
+  // update.conf names a GitHub repository, so a fork or a --branch install reads
+  // its own version.json rather than the project's.
+  UPDATE_CHECK_URL: z
+    .string()
+    .default('')
+    .refine((v) => v === '' || /^https?:\/\/[^\s/]+/i.test(v), {
+      message: 'UPDATE_CHECK_URL must be an http(s) URL',
+    })
+    .transform((v) => (v === '' ? DEFAULT_UPDATE_CHECK_URL : v)),
+
   // Docker feature: running a project's Dockerfile/compose IS arbitrary code
   // execution on the host (see backend/README.md's own paragraph on this),
   // so a kill switch exists independent of anything per-project. Default true
@@ -318,7 +339,7 @@ const schema = z.object({
   // brushed against.
   SESSION_COMPACTION_MAX_BUDGET_USD: z.coerce.number().positive().default(25),
 
-  // In-app updates (features/updates/): "Update now" is a root systemd oneshot
+  // In-app update runs (features/update-run/): "Update now" is a root systemd oneshot
   // that this API only asks, by creating an empty file in <state>/trigger/ —
   // it has no sudo (NoNewPrivileges=true) and never starts a process itself.
   // The three paths are where the two meet, and the installer writes them; the
@@ -326,8 +347,8 @@ const schema = z.object({
   // gives: a relative path would name a different place depending on where the
   // process was started. Blank means the default, as a blank line in .env parses.
   //
-  // status.json, check.json, installed.json (root writes, anyone reads) and
-  // trigger/ (the app user owns it).
+  // status.json, installed.json (root writes, anyone reads) and trigger/ (the
+  // app user owns it).
   UPDATE_STATE_DIR: absolutePathOr('/var/lib/agentoo/update', 'UPDATE_STATE_DIR'),
   // <runId>.log, one per run.
   UPDATE_LOG_DIR: absolutePathOr('/var/log/agentoo/update', 'UPDATE_LOG_DIR'),

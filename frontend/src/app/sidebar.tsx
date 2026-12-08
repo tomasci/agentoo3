@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router'
 import {
   BookOpen,
   CalendarClock,
-  CloudDownload,
+  CircleArrowUp,
   Container,
   FileKey,
   Gauge,
@@ -189,16 +189,6 @@ function SystemNav({ glass }: { glass: boolean }) {
             <SidebarMenuItem>
               <SidebarMenuButton
                 render={
-                  <Link to="/updates" activeProps={{ 'aria-current': 'page', 'data-active': '' }} />
-                }
-              >
-                <CloudDownload />
-                <span>{t('nav.updates')}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                render={
                   <Link
                     to="/settings"
                     activeProps={{ 'aria-current': 'page', 'data-active': '' }}
@@ -207,6 +197,16 @@ function SystemNav({ glass }: { glass: boolean }) {
               >
                 <Settings />
                 <span>{t('nav.configuration')}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={
+                  <Link to="/updates" activeProps={{ 'aria-current': 'page', 'data-active': '' }} />
+                }
+              >
+                <CircleArrowUp />
+                <span>{t('nav.updates')}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>

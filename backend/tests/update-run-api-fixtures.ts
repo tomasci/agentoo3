@@ -1,6 +1,6 @@
-// The files the root updater writes, as test fixtures for the API's side of the
-// handshake. Shared by the updates tests so a change to the contract
-// (features/updates/schema.ts) is made in one place here too. Not
+// The files the root updater writes, as test fixtures for the update run's API
+// side of the handshake. Shared by the update-run tests so a change to the
+// contract (features/update-run/schema.ts) is made in one place here too. Not
 // update-fixtures.ts, which is a sandbox that runs the real updater script and
 // checks what *it* writes against these same schemas.
 
@@ -33,26 +33,6 @@ export function statusJson(overrides: Record<string, unknown> = {}) {
     error: null,
     rollback: null,
     logFile: `${RUN_ID}.log`,
-    ...overrides,
-  }
-}
-
-export function checkJson(overrides: Record<string, unknown> = {}) {
-  return {
-    schema: 1,
-    checkedAt: isoAgo(5 * 60_000),
-    inProgress: false,
-    state: 'available',
-    source: { repo: 'https://github.com/tomasci/agentoo3.git', branch: 'main' },
-    current: { sha: SHA_A, version: '1.5.187', branch: 'main' },
-    latest: {
-      sha: SHA_B,
-      version: '1.5.190',
-      committedAt: isoAgo(3_600_000),
-      subject: 'feat: something',
-    },
-    behindBy: 3,
-    error: null,
     ...overrides,
   }
 }

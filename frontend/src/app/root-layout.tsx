@@ -9,7 +9,7 @@ import {
   useBackdropActive,
   useHighlightTint,
 } from '@/features/appearance'
-import { UpdateCheck } from '@/features/updates'
+import { UpdateReadmeDrawer } from '@/features/updates'
 import { WhatsNewScreen } from '@/features/whats-new'
 import { cn } from '@/shared/lib/utils'
 import {
@@ -185,9 +185,11 @@ function Shell() {
           all, and the "Update installed" screen must never show there. */}
       <WhatsNewScreen />
 
-      {/* Same reasoning: the bare launcher route must not run the hourly
-          check for a newer release (features/updates). */}
-      <UpdateCheck />
+      {/* Same reasoning: the README drawer (features/updates) that the
+          bell's update row and the System → Updates page open has no
+          business on the bare launcher route. Mounted once, here, so both
+          openers share one drawer. */}
+      <UpdateReadmeDrawer />
     </SidebarProvider>
   )
 }

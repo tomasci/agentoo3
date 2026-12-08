@@ -1,11 +1,11 @@
-// The 1.5.189 release note carries two pieces of work besides one-click
+// The 1.5.190 release note carries two pieces of work besides one-click
 // updates: the installer's hub/node groundwork (the roles column in
 // `install.sh --list` and `--role hub|node|both`) and the fix that a skill or
 // prompt with broken frontmatter stays skipped on every read. Both root
-// changelogs have a `## 1.5.189 — 2026-12-08` block exactly once, with the
-// 1.5.188 release directly below it, and those two entries are the last two of
+// changelogs have a `## 1.5.190 — 2026-12-08` block exactly once, with the
+// 1.5.189 release directly below it, and those two entries are the last two of
 // its Improved section, in that order, in both languages. The updates entries
-// before them are pinned by tests/changelog-updates-page.test.ts. Where 1.5.189
+// before them are pinned by tests/changelog-updates-page.test.ts. Where 1.5.190
 // sits relative to newer releases is not asserted, so the next release note
 // does not break this. Modelled on tests/changelog-updates-page.test.ts.
 
@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const read = (file: string) => readFileSync(join(import.meta.dir, '../..', file), 'utf8')
-const HEADING = '## 1.5.189 — 2026-12-08'
+const HEADING = '## 1.5.190 — 2026-12-08'
 
 const releaseHeadings = (md: string) => md.split('\n').filter((l) => l.startsWith('## '))
 const release = (md: string) => {
@@ -58,11 +58,11 @@ const FILES = [
 ] as const
 
 for (const { file, improved, groundwork, frontmatter } of FILES) {
-  test(`${file} has ${HEADING} exactly once, with 1.5.188 directly below it`, () => {
+  test(`${file} has ${HEADING} exactly once, with 1.5.189 directly below it`, () => {
     const headings = releaseHeadings(read(file))
     expect(headings.filter((h) => h === HEADING)).toHaveLength(1)
     const at = headings.indexOf(HEADING)
-    expect(headings[at + 1]).toBe('## 1.5.188 — 2026-12-08')
+    expect(headings[at + 1]).toBe('## 1.5.189 — 2026-12-08')
   })
 
   test(`${file}'s ${HEADING} ends its ${improved} section with the groundwork entry, then the frontmatter fix`, () => {
@@ -80,12 +80,12 @@ test(`${HEADING} has the same number of Improved entries in CHANGELOG.md and CHA
   expect(ru?.length).toBe(en?.length)
 })
 
-test('the changelog still parses as a whole, with 1.5.189 directly above 1.5.188', () => {
+test('the changelog still parses as a whole, with 1.5.190 directly above 1.5.189', () => {
   // The same merge vite.config.ts and tests/setup.ts run: it throws on a
   // malformed heading, a bullet outside a section, or the two languages
   // disagreeing about versions, dates, kinds or entry counts.
   const releases = (globalThis as { __CHANGELOG__?: { version: string }[] }).__CHANGELOG__ ?? []
   const versions = releases.map((r) => r.version)
-  expect(versions).toContain('1.5.189')
-  expect(versions.indexOf('1.5.188')).toBe(versions.indexOf('1.5.189') + 1)
+  expect(versions).toContain('1.5.190')
+  expect(versions.indexOf('1.5.189')).toBe(versions.indexOf('1.5.190') + 1)
 })

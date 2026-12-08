@@ -1,13 +1,13 @@
 import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/shared/components'
-import { effectiveCheck } from '../lib/check'
-import { shortSha } from '../lib/revision'
-import type { UpdateState } from '../model/types'
+import type { UpdateRunState } from '../model/types'
 
 interface UpdateConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  state: UpdateState
+  state: UpdateRunState
+  /** The release the server's last check found (GET /updates). */
+  latestVersion: string
   busy: boolean
   /** Why the last attempt to start the update failed, if it did. */
   error: string | null
@@ -21,20 +21,19 @@ interface UpdateConfirmDialogProps {
  *
  * `destructive={false}`: nothing here is lost, and a red button would say it
  * is. The count comes from `state.drain.running`, which the page re-reads as
- * the dialog opens so it is not the number from minutes ago.
+ * the dialog opens so it is not the number from minutes ago. The target is the
+ * check's `latestVersion`: the release the page called available.
  */
 export function UpdateConfirmDialog({
   open,
   onOpenChange,
   state,
+  latestVersion,
   busy,
   error,
   onConfirm,
 }: UpdateConfirmDialogProps) {
   const { t } = useTranslation()
-  const latest = effectiveCheck(state)?.latest
-  const from = state.current.version
-  const to = latest ? (latest.version ?? shortSha(latest.sha)) : null
   const running = state.drain.running
 
   return (
@@ -50,9 +49,7 @@ export function UpdateConfirmDialog({
       description={
         <>
           <span className="block">
-            {to && to !== from
-              ? t('updates.confirm.versions', { from, to })
-              : t('updates.confirm.reinstall', { version: from })}
+            {t('updates.confirm.versions', { from: state.current.version, to: latestVersion })}
           </span>
           <span className="mt-2 block">
             {running > 0

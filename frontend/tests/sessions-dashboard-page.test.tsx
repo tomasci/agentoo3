@@ -35,7 +35,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { GetApiSessionsOverviewStatus200 as Overview } from '../src/shared/api/generated/types/GetApiSessionsOverview'
 import type { OverviewSession } from '../src/shared/api/generated/types/OverviewSession'
 import { mockModule } from './mock-module'
-import { makeState } from './update-state-fixtures'
 
 const OVERVIEW_CLIENT = '@/shared/api/generated/clients/getApiSessionsOverview'
 const SESSION_CLIENT = '@/shared/api/generated/clients/getApiSessionsId'
@@ -123,13 +122,6 @@ const realEventSource = (globalThis as { EventSource?: unknown }).EventSource
 afterAll(() => {
   ;(globalThis as { EventSource?: unknown }).EventSource = realEventSource
 })
-
-// The shell mounts the update-available check (features/updates), which reads
-// the server's update state five seconds after mount; this file runs longer
-// than that and must not reach a real server for it.
-await mockModule('@/shared/api/generated/clients/getApiSystemUpdate', () => ({
-  getApiSystemUpdate: async () => ({ data: makeState() }),
-}))
 
 const { routeTree } = await import('../src/app/router')
 const { formatDateTime } = await import('../src/features/sessions/lib/format')
@@ -318,10 +310,11 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
   const menu = [...(sidebar()?.querySelectorAll('[data-slot="sidebar-content"] a') ?? [])]
   expect(menu.map((a) => a.getAttribute('href'))[0]).toBe('/sessions')
   expect(text(menu[0])).toBe('Sessions')
-  // The brand link plus eight menu items — the existing ones kept, after
-  // Sessions, with Docker between Sessions and Library and Ports and Usage
-  // between Storage and Configuration. Prompts moved into the Library page
-  // itself (library-page.tsx), so it is no longer a sidebar item of its own.
+  // The brand link plus the menu items — the existing ones kept, after
+  // Sessions, with Docker between Sessions and Library, Ports and Usage
+  // between Storage and Configuration, and Updates last. Prompts moved into
+  // the Library page itself (library-page.tsx), so it is no longer a sidebar
+  // item of its own.
   expect(links.map((a) => a.getAttribute('href'))).toEqual([
     '/sessions',
     '/sessions',
@@ -332,8 +325,9 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
     '/ports',
     '/usage',
     '/telegram',
-    '/updates',
     '/settings',
+    // System → Updates (features/updates), added last, after Configuration.
+    '/updates',
   ])
 })
 

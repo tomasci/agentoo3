@@ -2,15 +2,16 @@
 #
 #   agentoo-update — the root half of one-click updates.
 #
-#   agentoo-update check     fetch, compare with this checkout, write check.json
 #   agentoo-update run       fast-forward to the tip of the configured branch,
 #                            drain the node, run install.sh, verify, resume
 #
 # Installed by scripts/75-setup-updater.sh to /usr/local/libexec/agentoo/ and
 # started by systemd: a .path unit when the web UI drops an empty file into the
-# trigger directory, a .timer for the hourly check. The API that drops that file
-# is a non-root service with NoNewPrivileges=true, so this is the only place an
-# update can happen, and it is deliberately dumb about who asked:
+# trigger directory. The API that drops that file is a non-root service with
+# NoNewPrivileges=true, so this is the only place an update can happen, and it
+# is deliberately dumb about who asked. It does not decide whether an update is
+# available either: that is the API's own check (features/updates/), which only
+# says so. This only installs.
 #
 #   * It takes no argument but the subcommand and never opens the trigger file.
 #     "Update" always means the tip of BRANCH in update.conf, nothing else.
@@ -26,10 +27,9 @@
 #     a user can write, into a mirror only root can write ($UPDATE_STATE_DIR/
 #     mirror.git), and the tip of the branch in the mirror is the pin
 #     (pin_release): nothing the service account can edit decides which commit is
-#     installed, and everything reported about it (version, date, subject, whether
-#     the checkout is behind) is read from the mirror, never from the checkout's
-#     object store, which the service account can forge (replace refs, planted
-#     objects, alternates).
+#     installed, and everything reported about it (version, date, subject) is read
+#     from the mirror, never from the checkout's object store, which the service
+#     account can forge (replace refs, planted objects, alternates).
 #   * The service account's git, which owns the checkout, only copies that
 #     commit's objects in from the mirror and moves the branch to it. It runs with
 #     hooks disabled and replace refs off, ignores system, global and XDG
@@ -53,8 +53,8 @@
 #     where the UI reads it.
 #
 # status.json is the live record of a run (schema in backend/README.md, "Updates"),
-# check.json the result of the last check, installed.json the commit last
-# installed in full. All are written atomically. The install lock lives in a
+# installed.json the commit last installed in full. Both are written atomically.
+# The install lock lives in a
 # root-only directory (INSTALL_LOCK_FILE, /run/agentoo/install.lock): a lock in
 # the world-writable /run/lock can be held, or squatted on, by any user.
 #
@@ -80,11 +80,13 @@ say() {
 # Before there is any state to report to.
 fatal() { printf 'agentoo-update: %s\n' "$*" >&2; exit 1; }
 
-# Never let a token reach a log or a status file. The same patterns for text that
+# Never let a token reach a log or a status file. The user part of a URL is masked
+# up to the LAST @ before the first / (or a space), so a password with an
+# unencoded @ in it leaves no tail. The same patterns for text that
 # is read whole (redact) and for a stream that must show up in the log as it is
 # written, because the UI tails it during a run (redact_stream).
 redact_patterns() {
-  printf '%s' 's#(://)[^@/[:space:]]+@#\1***@#g;
+  printf '%s' 's#(://)[^/[:space:]]+@#\1***@#g;
     s#(Authorization: *(Basic|Bearer) )[A-Za-z0-9+/=._-]+#\1***#g;
     s#(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+#\1_***#g'
 }
@@ -131,7 +133,6 @@ init_env() {
   INSTALL_LOCK_FILE="${INSTALL_LOCK_FILE:-/run/${APP_NAME}/install.lock}"
   SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
   STATUS_FILE="$UPDATE_STATE_DIR/status.json"
-  CHECK_FILE="$UPDATE_STATE_DIR/check.json"
   INSTALLED_FILE="$UPDATE_STATE_DIR/installed.json"
   # An empty directory root owns, used as HOME by every git this runs: root's
   # (pin_release) and the service account's (app_git). Nobody but root can put a
@@ -158,10 +159,6 @@ init_env() {
     is_uint "$v" || fatal "AGENTOO_UPDATE_* timings must be whole numbers of seconds."
   done
   KEEP_LOGS=10
-  # How long a check can legitimately take: the fetch into the mirror has
-  # FETCH_TIMEOUT (twice that is generous), plus the local git work. An
-  # in-progress marker older than this was left by a check that no longer exists.
-  CHECK_STALE_SEC=$(( 2 * FETCH_TIMEOUT + 300 ))
   # What the service account's own commands see. The one place a test can put a
   # fake git or bun.
   APP_PATH="${AGENTOO_UPDATE_APP_PATH:-/usr/local/bin:/usr/bin:/bin}"
@@ -185,12 +182,12 @@ init_env() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1)
   FROM_SHA="" FROM_VERSION="" TARGET_SHA="" TARGET_VERSION=""
   CUR_SHA="" CUR_VERSION="" CUR_BRANCH="" DIRTY=0
-  LATEST_SHA="" LATEST_VERSION="" LATEST_AT="" LATEST_SUBJECT="" BEHIND=""
+  LATEST_SHA="" LATEST_VERSION="" LATEST_AT="" LATEST_SUBJECT=""
   INSTALLED_SHA=""
   FETCH_CODE="" FETCH_MSG=""
   FINAL_STATE="" FINAL_CODE="" FINAL_MSG="" FINAL_DETAIL=""
   ROLLBACK_JSON="null"
-  CHECKOUT_MOVED=0 DRAIN_BEGUN=0 CHECK_IN_PROGRESS=0 OWN_STATUS=0
+  CHECKOUT_MOVED=0 DRAIN_BEGUN=0 OWN_STATUS=0
   HEARTBEAT_PID="" GOT_SIGNAL="" CRASH_LINE="" CRASH_CMD=""
 }
 
@@ -273,8 +270,23 @@ set_phase() {
     --arg p "$phase" --arg d "$detail" || true
 }
 
-# https://user:secret@host/x -> https://host/x
-strip_credentials() { sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]+@#\1#' <<<"$1"; }
+# https://user:secret@host/x -> https://host/x. For http(s) everything up to the
+# LAST `@` before the first `/` goes (a password with an unencoded `@` leaves no
+# tail); for any other scheme only a `user:password@`, so ssh://git@host/x keeps
+# the login name GitHub needs. The same rule as scripts/lib/common.sh's
+# strip_url_credentials and the API's stripCredentials; this script cannot source
+# the installer's library, so it carries its own copy, and
+# backend/tests/update-strip-credentials.test.ts checks the three agree.
+strip_credentials() {
+  local url="$1"
+  if [[ "$url" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)([^/]*@)(.*)$ ]]; then
+    local scheme="${BASH_REMATCH[1]}" userinfo="${BASH_REMATCH[2]}" rest="${BASH_REMATCH[3]}"
+    if [[ "${scheme,,}" == http://* || "${scheme,,}" == https://* || "$userinfo" == *:*@ ]]; then
+      url="${scheme}${rest}"
+    fi
+  fi
+  printf '%s\n' "$url"
+}
 
 # ------------------------------------------------------------ configuration ---
 
@@ -312,7 +324,7 @@ conf_value() { sed -n "s/^$1=//p" "$UPDATE_CONF_FILE" | tail -n 1; }
 
 # Reads and validates update.conf (and update.env). On trouble sets CONF_ERR_CODE
 # and CONF_ERR_MSG and returns non-zero, so the caller can record it in
-# status.json or check.json before it stops.
+# status.json before it stops.
 load_conf() {
   CONF_ERR_CODE="" CONF_ERR_MSG=""
   local u="$UPDATE_CONF_FILE"
@@ -476,19 +488,18 @@ is_ancestor_of_pin() {
   in_mirror "$1" && mirror_git merge-base --is-ancestor "$1" "$PIN_SHA" 2>/dev/null
 }
 
-# What a check reports of the pinned commit (PIN_SHA), read from the mirror as
+# What the run knows of the pinned commit (PIN_SHA), read from the mirror as
 # root: its version.json, date and subject are what the commit holds, and the
 # service account cannot change them (its own object store could say anything
-# under the same id). Needs CUR_SHA, for how far behind the checkout is.
+# under the same id).
 #
-# Every field the API requires is read before anything is kept: LATEST_SHA stays
-# empty (the check reports `latest: null`) unless the commit, its date and its
-# subject all came out, so a null committedAt is never written. On failure sets
-# FETCH_CODE (always fetch_failed) and FETCH_MSG.
+# A commit whose date or subject cannot be read is not installed: LATEST_SHA
+# stays empty unless the commit, its date and its subject all came out. On
+# failure sets FETCH_CODE (always fetch_failed) and FETCH_MSG.
 collect_latest() {
   FETCH_CODE="" FETCH_MSG=""
-  LATEST_SHA="" LATEST_VERSION="" LATEST_AT="" LATEST_SUBJECT="" BEHIND=""
-  local sha="$PIN_SHA" repo ct at subject subject_ok behind=""
+  LATEST_SHA="" LATEST_VERSION="" LATEST_AT="" LATEST_SUBJECT=""
+  local sha="$PIN_SHA" repo ct at subject subject_ok
   repo="$(strip_credentials "$CONF_REPO_URL")"
   if ! in_mirror "$sha"; then
     FETCH_CODE=fetch_failed
@@ -509,22 +520,9 @@ collect_latest() {
     return 1
   fi
   subject="$(tr -d '[:cntrl:]' <<<"$subject")"
-  # How many commits of the pin the checkout lacks, counted in the mirror, from the
-  # newest commit of the checkout's history that the mirror also has (HEAD itself
-  # unless the checkout has commits of its own). Informational: a lie in the
-  # checkout's history can only make the number wrong.
-  local base=""
-  base="$(app_git rev-list --max-count=500 HEAD 2>/dev/null \
-    | mirror_git cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null \
-    | awk '$2 == "commit" { print $1; exit }' || true)"
-  if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
-    behind="$(mirror_git rev-list --count "$sha" "^$base" 2>/dev/null)" || behind=""
-  fi
-  is_uint "$behind" || behind=""
   LATEST_VERSION="$(mirror_version "$sha")"
   LATEST_AT="$at"
   LATEST_SUBJECT="${subject:0:300}"
-  BEHIND="$behind"
   LATEST_SHA="$sha"
   return 0
 }
@@ -640,7 +638,7 @@ prepare_mirror() {
 }
 
 # The commit the configured repository advertises for BRANCH, into PIN_SHA. This
-# is the target of both `check` and `run`. Root fetches the branch into the mirror
+# is the target of `run`. Root fetches the branch into the mirror
 # and the pin is the mirror's own refs/heads/BRANCH: a commit whose objects were
 # hashed by git as they arrived (and fsck-checked), in a repository the service
 # account cannot touch. Nothing in the checkout takes part: its .git/config, the
@@ -853,7 +851,7 @@ content_mismatch_message() {
   local n=${#MISMATCH[@]} shown="" i
   for (( i = 0; i < n && i < 5; i++ )); do shown+="${shown:+; }${MISMATCH[i]}"; done
   (( n <= 5 )) || shown+="; and $(( n - 5 )) more"
-  printf '%s' "The checkout at $CHECKOUT does not match commit ${TARGET_SHA:0:12}, the one root fetched into its own mirror ($n problem(s): $shown). The installer was not run and the running services were not touched. The checkout was left where it is, at ${TARGET_SHA:0:12}: its content cannot be trusted, so it was not rolled back through it. Restore it from a trusted copy (for example clone it again) and run Update again; until then a check reports install_incomplete."
+  printf '%s' "The checkout at $CHECKOUT does not match commit ${TARGET_SHA:0:12}, the one root fetched into its own mirror ($n problem(s): $shown). The installer was not run and the running services were not touched. The checkout was left where it is, at ${TARGET_SHA:0:12}: its content cannot be trusted, so it was not rolled back through it. Restore it from a trusted copy (for example clone it again) and run Update again; this release is not recorded as installed until it passes."
 }
 
 # ------------------------------------------------------------------ locking ---
@@ -958,83 +956,6 @@ drain_end() {
   return 0
 }
 
-# ------------------------------------------------------------ check.json ---
-
-# write_check STATE [ERROR_CODE ERROR_MESSAGE]
-write_check() {
-  local json
-  json="$(jq -n \
-    --arg now "$(now_iso)" --arg state "$1" --arg ecode "${2:-}" --arg emsg "${3:-}" \
-    --arg repo "$(strip_credentials "$CONF_REPO_URL")" --arg branch "$CONF_BRANCH" \
-    --arg csha "$CUR_SHA" --arg cver "$CUR_VERSION" --arg cbranch "$CUR_BRANCH" \
-    --arg lsha "$LATEST_SHA" --arg lver "$LATEST_VERSION" --arg lat "$LATEST_AT" \
-    --arg lsub "$LATEST_SUBJECT" --arg behind "$BEHIND" '
-    def nn: if . == "" then null else . end;
-    {schema: 1, checkedAt: $now, inProgress: false, state: $state,
-     source: {repo: $repo, branch: $branch},
-     current: {sha: ($csha | nn), version: ($cver | nn), branch: ($cbranch | nn)},
-     latest: (if $lsha == "" or $lat == "" then null
-              else {sha: $lsha, version: ($lver | nn), committedAt: $lat, subject: $lsub} end),
-     behindBy: (if $behind == "" then null else ($behind | tonumber) end),
-     error: (if $ecode == "" then null else {code: $ecode, message: $emsg} end)}')"
-  write_json "$CHECK_FILE" "$json"
-  CHECK_IN_PROGRESS=0
-}
-
-# Flags the previous result as being refreshed, keeping its fields. On the very
-# first check there is no previous result, so there is a placeholder whose
-# `error` says so.
-check_mark_in_progress() {
-  local json
-  if [[ -f "$CHECK_FILE" ]] && jq -e 'type == "object"' "$CHECK_FILE" >/dev/null 2>&1; then
-    json="$(jq '.inProgress = true' "$CHECK_FILE")"
-  else
-    json="$(jq -n --arg now "$(now_iso)" --arg repo "$(strip_credentials "$CONF_REPO_URL")" --arg branch "$CONF_BRANCH" '
-      {schema: 1, checkedAt: $now, inProgress: true, state: "error",
-       source: {repo: $repo, branch: $branch},
-       current: {sha: null, version: null, branch: null}, latest: null, behindBy: null,
-       error: {code: "no_previous_check", message: "No check has completed yet."}}')"
-  fi
-  write_json "$CHECK_FILE" "$json" || true
-  CHECK_IN_PROGRESS=1
-}
-
-# Pin (fetch into the mirror, read the tip from it), compare, write check.json.
-# Nothing is copied into the checkout. Needs the conf loaded and the install lock.
-run_check_logic() {
-  CUR_SHA="" CUR_VERSION="" CUR_BRANCH="" LATEST_SHA="" LATEST_VERSION="" LATEST_AT=""
-  LATEST_SUBJECT="" BEHIND="" PIN_SHA=""
-  check_mark_in_progress
-  collect_current
-  if [[ ! "$CUR_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-    write_check error no_config "$CHECKOUT is not a git checkout the service account can read."
-    return 0
-  fi
-  if ! pin_release || ! collect_latest; then
-    write_check error "$FETCH_CODE" "$FETCH_MSG"
-    return 0
-  fi
-  # The version of what is checked out, where the mirror knows the commit: the
-  # checkout's own copy of it is the service account's to forge.
-  if in_mirror "$CUR_SHA"; then CUR_VERSION="$(mirror_version "$CUR_SHA")"; fi
-  read_installed_sha
-
-  local state
-  if [[ -z "$CUR_BRANCH" || "$CUR_BRANCH" != "$CONF_BRANCH" ]]; then
-    state=wrong_branch
-  elif (( DIRTY )); then
-    state=dirty
-  elif [[ "$CUR_SHA" == "$LATEST_SHA" ]]; then
-    if [[ "$INSTALLED_SHA" == "$LATEST_SHA" ]]; then state=up_to_date; else state=install_incomplete; fi
-  elif is_ancestor_of_pin "$CUR_SHA"; then
-    state=available
-  else
-    state=diverged
-  fi
-  write_check "$state"
-  say "check: $state (behind by ${BEHIND:-?})"
-}
-
 # ------------------------------------------------------------- stale status ---
 
 # Seconds since the heartbeat of a status.json that says `running`; fails when it
@@ -1065,77 +986,6 @@ reap_stale_status() {
     drain_end "update-$run_id"
   fi
   return 0
-}
-
-# ------------------------------------------------------------------ check ---
-
-# The previous check.json, no longer in progress, saying the check that was
-# writing it died. Nothing else about it changes: it is still the last real answer.
-check_mark_died() {
-  local json
-  json="$(jq '.inProgress = false | .state = "error"
-              | .error = {code: "check_failed", message: "The check stopped unexpectedly; see the journal."}' "$CHECK_FILE" 2>/dev/null)" || return 1
-  [[ -n "$json" ]] || return 1
-  write_json "$CHECK_FILE" "$json"
-}
-
-# Called when this process marked check.json in progress and is going away
-# without having written a result (any way out, a signal included).
-check_abandon() {
-  (( CHECK_IN_PROGRESS )) || return 0
-  CHECK_IN_PROGRESS=0
-  [[ -f "$CHECK_FILE" ]] || return 0
-  check_mark_died || true
-}
-
-on_check_exit() {
-  local rc=$?
-  trap - EXIT
-  set +e
-  check_abandon
-  exit "$rc"
-}
-
-# check.json that says a check is running, with no check running: its writer was
-# killed outright (SIGKILL, the OOM killer, a power cut), which no trap survives.
-# Whoever next gets the lock overwrites it, but a long install can hold the lock
-# for hours, and the page would say "checking" the whole time. A check that is
-# alive refreshed the file when it started and finishes within two fetch timeouts,
-# so a marker older than CHECK_STALE_SEC cannot be one.
-check_unstick() {
-  [[ -f "$CHECK_FILE" ]] || return 0
-  jq -e '.inProgress == true' "$CHECK_FILE" >/dev/null 2>&1 || return 0
-  local mtime age
-  mtime="$(stat -c %Y -- "$CHECK_FILE" 2>/dev/null || echo 0)"
-  age=$(( $(date -u +%s) - mtime ))
-  (( age > CHECK_STALE_SEC )) || return 0
-  say "check.json has said a check is running for ${age}s and none is; marking it failed."
-  check_mark_died
-}
-
-cmd_check() {
-  mkdir -p -- "$UPDATE_STATE_DIR" "$GIT_HOME"
-  trap on_check_exit EXIT
-  if ! open_lock; then
-    say "check: $LOCK_ERR_CODE: $LOCK_ERR_MSG"
-    write_check error "$LOCK_ERR_CODE" "$LOCK_ERR_MSG"
-    return 1
-  fi
-  # Not while an install or update runs: the tree is changing under us, and the
-  # answer would be a false "dirty" or a fetch racing the update's own.
-  if ! flock -n 9; then
-    say "An install or update is running; skipping this check."
-    check_unstick || true
-    return 0
-  fi
-  if ! load_conf; then
-    say "check: $CONF_ERR_CODE: $CONF_ERR_MSG"
-    CONF_REPO_URL="" CONF_BRANCH=""
-    write_check error "$CONF_ERR_CODE" "$CONF_ERR_MSG"
-    return 1
-  fi
-  reap_stale_status
-  run_check_logic
 }
 
 # ------------------------------------------------------------------- run ---
@@ -1277,14 +1127,6 @@ on_run_exit() {
 
   prune_logs
 
-  # A fresh result for the UI: the update just changed what a check would say.
-  if [[ "$FINAL_STATE" == "succeeded" || "$FINAL_STATE" == "up_to_date" ]]; then
-    # The run's own traps are gone by now; a stop request during this check must
-    # not leave check.json saying it is still running.
-    trap 'check_abandon; exit 1' TERM INT HUP
-    run_check_logic
-    check_abandon
-  fi
   exit "$rc"
 }
 
@@ -1333,11 +1175,10 @@ claim_status() {
   OWN_STATUS=1
 }
 
-# The lock is busy: a manual install.sh, or the check job (systemd never starts
-# two updaters). Say so in status.json, so the UI shows "waiting" rather than the
-# last run's result or nothing for as long as it lasts. The heartbeat starts now,
-# so a check that gets the lock meanwhile does not find a `running` status with an
-# old heartbeat and mark this run interrupted.
+# The lock is busy: a manual install.sh (systemd never starts two updaters). Say
+# so in status.json, so the UI shows "waiting" rather than the last run's result
+# or nothing for as long as it lasts. The heartbeat starts now, so the API does
+# not read a `running` status with an old heartbeat as a run that died.
 #
 # Two cases are left alone. A `running` status with a fresh heartbeat is another
 # updater that is alive (a second one started by hand): that status is its own.
@@ -1509,22 +1350,15 @@ cmd_run() {
 }
 
 usage() {
-  printf 'usage: agentoo-update check|run\n' >&2
+  printf 'usage: agentoo-update run\n' >&2
   exit 2
 }
 
 main() {
   # Exactly one argument, the subcommand. Nothing else can steer a run.
-  [[ $# -eq 1 ]] || usage
-  case "$1" in
-    check|run) ;;
-    *) usage ;;
-  esac
+  [[ $# -eq 1 && "$1" == run ]] || usage
   init_env
-  case "$1" in
-    check) cmd_check ;;
-    run)   cmd_run ;;
-  esac
+  cmd_run
 }
 
 main "$@"

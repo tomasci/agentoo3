@@ -80,6 +80,30 @@ await mockModule(POST_CLIENT, () => ({
   },
 }))
 
+// The rest of what the mounted routes ask for. Without these the requests went
+// to http://localhost/ — the live agentoo on a box that runs one: the editor
+// launcher's status (which never answers here; the test is about the screen not
+// appearing), and the library page's lists and prompt.
+await mockModule('@/shared/api/generated/clients/getApiProjectsIdSessionsSessionidEditor', () => ({
+  getApiProjectsIdSessionsSessionidEditor: () => new Promise(() => {}),
+}))
+await mockModule('@/shared/api/generated/clients/getApiLibraryAgents', () => ({
+  getApiLibraryAgents: async () => ({ data: [] }),
+}))
+await mockModule('@/shared/api/generated/clients/getApiLibrarySkills', () => ({
+  getApiLibrarySkills: async () => ({ data: [] }),
+}))
+await mockModule('@/shared/api/generated/clients/getApiSystemPromptsName', () => ({
+  getApiSystemPromptsName: async (opts: { path: { name: string } }) => ({
+    data: {
+      name: opts.path.name,
+      body: 'Built-in default instruction.',
+      path: `/opt/agentoo/library/prompts/${opts.path.name}.md`,
+      source: 'default',
+    },
+  }),
+}))
+
 const { routeTree } = await import('../src/app/router')
 const { i18n } = await import('../src/shared/i18n')
 const { sortReleasesByVersionDescending } = await import(

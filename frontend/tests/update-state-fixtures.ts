@@ -1,53 +1,24 @@
-// Fixtures for the Updates feature's tests: a whole `GET /api/system/update`
-// body, built from plain defaults and overridden field by field. Typed against
-// the generated client (`UpdateState`), so a field the backend adds is a type
-// error here rather than a test that quietly fixtures a shape that no longer
-// exists. Times are relative to `Date.now()` — which tests/virtual-clock.ts
-// moves — so "a minute ago" means the same thing under either clock.
+// Fixtures for the Updates feature's tests: a whole `GET /api/updates/run` body
+// (the update run), and a whole `GET /api/updates` body (the server's check),
+// each built from plain defaults and overridden field by field. Typed against
+// the generated client (`UpdateRunState`, `UpdateStatus`), so a field the
+// backend adds is a type error here rather than a test that quietly fixtures a
+// shape that no longer exists. Times are relative to `Date.now()` — which
+// tests/virtual-clock.ts moves — so "a minute ago" means the same thing under
+// either clock.
 
-import type { UpdateState } from '../src/shared/api/generated/types/UpdateState'
+import type { UpdateRunState } from '../src/shared/api/generated/types/UpdateRunState'
+import type { UpdateStatus } from '../src/shared/api/generated/types/UpdateStatus'
 
-export type Check = NonNullable<UpdateState['check']>
-export type Run = NonNullable<UpdateState['run']>
+export type Run = NonNullable<UpdateRunState['run']>
 
 export const SHA_CURRENT = 'c'.repeat(40)
 export const SHA_LATEST = 'd'.repeat(40)
-export const SHA_NEWER = 'e'.repeat(40)
 export const ZEROS = '0'.repeat(40)
 export const RUN_ID = '20261207T101500Z-a1b2c3'
 export const REPO = 'https://github.com/tomasci/agentoo3.git'
 
 export const iso = (msFromNow = 0) => new Date(Date.now() + msFromNow).toISOString()
-
-export function makeCheck(overrides: Partial<Check> = {}): Check {
-  return {
-    schema: 1,
-    checkedAt: iso(-5 * 60_000),
-    inProgress: false,
-    state: 'up_to_date',
-    source: { repo: REPO, branch: 'main' },
-    current: { sha: SHA_CURRENT, version: '1.5.187', branch: 'main' },
-    latest: null,
-    behindBy: null,
-    error: null,
-    ...overrides,
-  }
-}
-
-/** An `available` check: 1.5.190 is out and three commits ahead. */
-export function availableCheck(overrides: Partial<Check> = {}): Check {
-  return makeCheck({
-    state: 'available',
-    latest: {
-      sha: SHA_LATEST,
-      version: '1.5.190',
-      committedAt: '2026-12-07T12:00:00.000Z',
-      subject: 'feat(updates): one-click updates',
-    },
-    behindBy: 3,
-    ...overrides,
-  })
-}
 
 export function makeRun(overrides: Partial<Run> = {}): Run {
   return {
@@ -73,19 +44,29 @@ export function makeRun(overrides: Partial<Run> = {}): Run {
   }
 }
 
-export function makeState(overrides: Partial<UpdateState> = {}): UpdateState {
+export function makeState(overrides: Partial<UpdateRunState> = {}): UpdateRunState {
   return {
     supported: true,
     unsupportedReason: null,
     source: { repo: REPO, branch: 'main' },
     current: { version: '1.5.187', sha: SHA_CURRENT },
-    check: makeCheck(),
-    checkRequested: false,
-    checkRequestedAt: null,
     run: null,
     runRequested: false,
     runRequestedAt: null,
     drain: { active: false, owner: null, reason: null, startedAt: null, running: 0, waiting: 0 },
+    ...overrides,
+  }
+}
+
+/** `GET /api/updates`: a release newer than the running one is out. */
+export function makeStatus(overrides: Partial<UpdateStatus> = {}): UpdateStatus {
+  return {
+    currentVersion: '1.5.187',
+    latestVersion: '1.5.190',
+    updateAvailable: true,
+    lastCheckedAt: iso(-5 * 60_000),
+    lastCheckOk: true,
+    lastError: null,
     ...overrides,
   }
 }

@@ -104,17 +104,45 @@ itself on its next run.
 
 ## Updating
 
-The web UI has **Check for updates** and **Update now**. Both do the same thing a
-terminal run would, as root, and neither can be made to do anything else.
+agentoo tells you when a newer release is out, and can install it.
+
+**The check.** The worker looks, about 30 seconds after it starts and every hour
+after that, at a published `version.json` (which one: "Which release is announced",
+below), and puts one notification in the bell for each new version. **System → Updates** shows what
+it found and has **Check now**, which asks at once. It only reports: it changes
+nothing on the box.
+
+**Update now** (the same page) installs the release. It does the same thing a
+terminal run would, as root, and cannot be made to do anything else.
 
 ```
-sudo systemctl start agentoo-update-check.service   # the same as "Check for updates"
 sudo systemctl start agentoo-update.service         # the same as "Update now"; waits until it finishes
 ```
 
-An hourly check also runs on its own, about ten minutes after boot and every
-hour after that (each with up to ten minutes of random delay), and writes what it
-found where the UI reads it.
+### Which release is announced
+
+The check reads the repository and branch the box updates from, so a fork or a
+`--branch` install is told about the release it would actually get. The installer's
+update step works that out: when `.env` has no `UPDATE_CHECK_URL` line and
+`update.conf`'s `REPO_URL` is on GitHub (`https://github.com/you/agentoo3.git`,
+`git@github.com:you/agentoo3.git` or `ssh://git@github.com/you/agentoo3.git`), it adds
+
+```
+UPDATE_CHECK_URL=https://raw.githubusercontent.com/you/agentoo3/refs/heads/<branch>/version.json
+```
+
+(a branch with a slash in it, such as `feature/x`, works as written). It only ever
+adds the line: one that is already in `.env`, yours or from an earlier run, is left
+alone, and the step warns when it no longer matches what updates follow (delete
+the line and run `sudo /opt/agentoo/install.sh --only update` to have it derived
+again). For a repository that is not on GitHub nothing is set, the check keeps
+reading the project's own file, and the installer's summary says so; set
+`UPDATE_CHECK_URL` in `.env` to a URL that serves your `version.json` to follow it.
+
+The services read `.env` when they start, and the update step runs after the
+backend one, so a new value is picked up the next time the API and the worker start
+(the next update, a reboot, or `sudo systemctl restart agentoo-api agentoo-worker`),
+not by the ones already running.
 
 ### What "Update now" does
 
@@ -127,7 +155,7 @@ found where the UI reads it.
    (`/var/lib/agentoo/update/mirror.git`), with nothing the service account can
    write in the way (see "What the button can be trusted with"). The tip of the
    branch in the mirror is the commit to install, whatever the checkout's git
-   configuration says, and the version, date and subject shown for it are read
+   configuration says, and the version, date and subject it reports are read
    from the mirror. The service account then copies that commit's objects from
    the mirror into the checkout. If the checkout has local changes to tracked
    files, is on another branch, or has commits that are not on the branch, it
@@ -144,9 +172,8 @@ found where the UI reads it.
    run as **refused** (`content_mismatch`) before anything runs: the installer
    is not started, the running services are not touched, the node resumes, and
    the checkout is left as it is (its content cannot be trusted, so it is not
-   rolled back through it). Update checks again the next time, and a check
-   reports `install_incomplete` until it passes. An install that never finished
-   gets the same look before it runs again.
+   rolled back through it). Update now looks again the next time. An install that
+   never finished gets the same look before it runs again.
 6. **Runs `install.sh --yes --skip upgrade`**, non-interactively: dependencies,
    migrations, the three services restarted (the worker only once it is idle),
    the frontend rebuilt.
@@ -216,9 +243,8 @@ the UI shows the run as **waiting for the lock**: `status.json` says state
 (`AGENTOO_UPDATE_LOCK_TIMEOUT`, in seconds; set it with
 `sudo systemctl edit agentoo-update.service` like `NODE_DRAIN`). After that the
 run ends as **refused** with the code `locked`, saying how long it waited, and
-nothing has been changed: run it again when the other one has finished. A check
-never waits; it is skipped while the lock is held. A manual `install.sh`
-waits for 30 minutes too (`INSTALL_LOCK_TIMEOUT=<seconds>` changes that) and
+nothing has been changed: run it again when the other one has finished. A manual
+`install.sh` waits for 30 minutes too (`INSTALL_LOCK_TIMEOUT=<seconds>` changes that) and
 needs `sudo` (or to be run as root) to take the lock at all; without root it
 warns that it is not serialising.
 
@@ -276,14 +302,24 @@ installer leaves it alone, and says so if the checkout now disagrees with it.
 UPDATE_REPO_URL=https://github.com/you/agentoo3.git UPDATE_BRANCH=main sudo /opt/agentoo/install.sh --only update
 ```
 
+`update.conf` is readable by everyone, so a credential is never stored in it or
+printed: for an https URL everything before the last `@` is dropped (a password
+with an `@` in it included); over ssh only a `user:password@` is, so
+`ssh://git@github.com/you/agentoo3.git` keeps its `git@`, the one user GitHub
+answers. A branch name is stored only if it is made of letters, digits and
+`. _ / -`; git allows more (`fix+1`, `issue#42`), and a checkout that happens to be
+on such a branch makes the step warn and leave `update.conf` unwritten instead of
+stopping the install. Name a branch to follow with `UPDATE_BRANCH` (naming one
+that cannot be stored is an error).
+
 Updates follow a **branch**, not a tag. `UPDATE_ENABLE=0` (remembered, like the
-other switches) stops the box acting on requests and stops the hourly check, by
-disabling `agentoo-update.path`, `agentoo-update-check.path` and
-`agentoo-update-check.timer`, and it removes the trigger directory
+other switches) stops the box acting on requests, by disabling
+`agentoo-update.path`, and it removes the trigger directory
 (`/var/lib/agentoo/update/trigger/`, with any request still waiting in it).
 Nothing else under `/var/lib/agentoo/update` is touched: `status.json`,
-`check.json`, `installed.json` and the logs stay. The units and the updater are
-still installed. With the trigger directory gone, the API reports that in-app
+`installed.json` and the logs stay. The unit and the updater are still installed.
+The update check in the bell is a different thing and keeps running: it is part of
+the backend, not of the updater. With the trigger directory gone, the API reports that in-app
 updates are turned off on this install (or that the updater is not installed)
 and how to turn them on, instead of leaving buttons that nothing would pick up:
 
@@ -292,16 +328,21 @@ UPDATE_ENABLE=1 sudo /opt/agentoo/install.sh --only update
 ```
 
 That recreates the trigger directory (owned by the service account, mode 0755)
-and enables the units again.
+and enables the unit again.
+
+A box that ran a pre-release build of one-click updates also ran its own check as
+`agentoo-update-check.service`, `.path` and `.timer`. The update step disables and
+removes those on its next run (the backend's check replaced them); a box that never
+had them is not touched.
 
 ### How the UI asks
 
 The API is a service with `NoNewPrivileges=true`: it cannot `sudo`, and it never
 starts a process. Its only way to ask is to create an empty file,
-`update` or `check`, in `/var/lib/agentoo/update/trigger/`, the one directory it
+`update`, in `/var/lib/agentoo/update/trigger/`, the one directory it
 may write. A root `.path` unit notices the file and starts a root oneshot that
 removes it and runs `/usr/local/libexec/agentoo/agentoo-update`. That script
-takes no argument but `check` or `run`, never opens the trigger, reads
+takes no argument but `run`, never opens the trigger, reads
 `update.conf` as data (and only if root owns it and nobody else can write it),
 and discards any environment that could point it at another repository. Git runs
 as the service account with hooks disabled. An install and an update never run
@@ -318,7 +359,7 @@ environment with no system or global git configuration, and the tip there is the
 commit. A `url.<other>.insteadOf` in the checkout's `.git/config`, in the service
 account's `~/.gitconfig` or under its `XDG_CONFIG_HOME` cannot make "the tip of
 the branch" some other repository, and what is reported about the commit
-(version, date, subject, how far behind the checkout is) comes from the mirror,
+(version, date, subject) comes from the mirror,
 not from the checkout's object store, where the service account can make one
 commit read as another (replace refs) or plant any content under any object id.
 The service account's own git copies the commit in from the mirror, ignores those
@@ -356,7 +397,6 @@ refuses.
 sudo ls -t /var/log/agentoo/update | head        # one <runId>.log per run, the newest 10 kept
 sudo journalctl -u agentoo-update -n 100         # and the journal
 sudo jq . /var/lib/agentoo/update/status.json    # the latest run: state, phase, error, rollback
-sudo jq . /var/lib/agentoo/update/check.json     # the last check
 sudo jq . /var/lib/agentoo/update/installed.json # the commit last installed in full
 ```
 
@@ -1251,7 +1291,9 @@ NODE_DRAIN=0 /opt/agentoo/install.sh
 # which part of the system this box runs; only "both" installs in this release (see "Roles")
 INSTALL_ROLE=node /opt/agentoo/install.sh --dry-run
 
-# one-click updates (see "Updating"): where from, a token or an ssh key for a private repo, off
+# one-click updates (see "Updating"): where from, a token or an ssh key for a private repo, off.
+# The same step makes the update check in the bell follow that repository: it adds
+# UPDATE_CHECK_URL to .env for a GitHub repository, and never changes one that is there
 UPDATE_BRANCH=main UPDATE_REPO_URL=https://github.com/you/agentoo3.git /opt/agentoo/install.sh --only update
 UPDATE_GITHUB_TOKEN=github_pat_... /opt/agentoo/install.sh --only update
 UPDATE_GIT_SSH_COMMAND='ssh -i /home/agentoo/.ssh/deploy_key' /opt/agentoo/install.sh --only update

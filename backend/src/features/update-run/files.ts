@@ -1,16 +1,15 @@
-// Everything the in-app updater reads from, or drops into, the file system.
+// Everything the in-app update run reads from, or drops into, the file system.
 //
 // The update itself is done by a root-owned script that this API never runs
 // and never spawns; the two meet in a handful of files (see
 // service.ts's header for the whole picture). This module is the whole of the
 // API's file access, which keeps one promise easy to check: the only thing the
-// API ever writes is an empty file inside `<state>/trigger/`.
+// API ever writes is one empty file, `<state>/trigger/update`.
 //
 //   update.conf              root-owned shell KEY=VALUE lines
 //   <state>/status.json      the latest run                  (root writes)
-//   <state>/check.json       the latest "is there a newer"   (root writes)
 //   <state>/installed.json   what is installed               (root writes)
-//   <state>/trigger/*        the app user's mailbox          (we create, root deletes)
+//   <state>/trigger/update   the app user's mailbox          (we create, root deletes)
 //   <log>/<runId>.log        one run's log                   (root writes)
 //
 // Everything root writes is parsed with a schema and read as `null` when it is
@@ -27,11 +26,9 @@ import { logger } from '@/lib/logger'
 import {
   installedSchema,
   RUN_ID_PATTERN,
-  type UpdateCheck,
   type UpdateInstalled,
-  type UpdateStatus,
-  updateCheckSchema,
-  updateStatusSchema,
+  type UpdateRunStatus,
+  updateRunStatusSchema,
 } from './schema'
 
 // --- paths ---------------------------------------------------------------------
@@ -50,13 +47,10 @@ export const updatePaths = (): UpdatePaths => ({
   confFile: env.UPDATE_CONF_FILE,
 })
 
-export type TriggerName = 'update' | 'check'
-
 export const statusPath = (p: UpdatePaths) => join(p.stateDir, 'status.json')
-export const checkPath = (p: UpdatePaths) => join(p.stateDir, 'check.json')
 export const installedPath = (p: UpdatePaths) => join(p.stateDir, 'installed.json')
 export const triggerDir = (p: UpdatePaths) => join(p.stateDir, 'trigger')
-export const triggerPath = (p: UpdatePaths, name: TriggerName) => join(triggerDir(p), name)
+export const triggerPath = (p: UpdatePaths) => join(triggerDir(p), 'update')
 
 export const isRunId = (value: string): boolean => RUN_ID_PATTERN.test(value)
 
@@ -148,18 +142,15 @@ async function readOrNull<S extends z.ZodType>(
   return result.kind === 'ok' ? result.value : null
 }
 
-export const readStatus = (p: UpdatePaths): Promise<UpdateStatus | null> =>
-  readOrNull(statusPath(p), updateStatusSchema)
-
-export const readCheck = (p: UpdatePaths): Promise<UpdateCheck | null> =>
-  readOrNull(checkPath(p), updateCheckSchema)
+export const readStatus = (p: UpdatePaths): Promise<UpdateRunStatus | null> =>
+  readOrNull(statusPath(p), updateRunStatusSchema)
 
 export const readInstalled = (p: UpdatePaths): Promise<UpdateInstalled | null> =>
   readOrNull(installedPath(p), installedSchema)
 
 /** status.json with the reason it is absent, for the drain watch. */
-export async function readStatusDetailed(p: UpdatePaths): Promise<FileRead<UpdateStatus>> {
-  const result = await readJsonFile(statusPath(p), updateStatusSchema)
+export async function readStatusDetailed(p: UpdatePaths): Promise<FileRead<UpdateRunStatus>> {
+  const result = await readJsonFile(statusPath(p), updateRunStatusSchema)
   reportRead(statusPath(p), result)
   return result
 }
@@ -170,7 +161,7 @@ export const HEARTBEAT_STALE_MS = 5 * 60_000
 /** True when the run claims to be running and has not been heard from for
  * HEARTBEAT_STALE_MS. A heartbeat that does not parse counts as silence: the
  * updater is not demonstrably alive. */
-export function isRunStale(status: Pick<UpdateStatus, 'state' | 'heartbeatAt'>, now: number) {
+export function isRunStale(status: Pick<UpdateRunStatus, 'state' | 'heartbeatAt'>, now: number) {
   if (status.state !== 'running') return false
   const beat = Date.parse(status.heartbeatAt)
   return Number.isNaN(beat) || now - beat > HEARTBEAT_STALE_MS
@@ -264,15 +255,22 @@ export async function readUpdateConf(p: UpdatePaths): Promise<ConfRead> {
  * A repository URL that is safe to show.
  *
  * `https://user:pass@host/…` and `https://<token>@host/…` lose everything
- * before the `@`: a token is as often the whole user part as the password
- * half, so for http(s) the user part goes whether or not there is a colon. For
- * other schemes only a `user:pass@` is removed — `ssh://git@host/…` has no
- * secret in it and is how the address is conventionally written. The
- * scp-style `git@host:path` has no `scheme://` and passes through unchanged.
- * A URL without credentials is returned byte for byte.
+ * before the LAST `@` ahead of the first `/`: a token is as often the whole
+ * user part as the password half, so for http(s) the user part goes whether or
+ * not there is a colon, and a password that holds an unencoded `@` (or a `?` or
+ * `#`, which an authority-only match would stop at) does not leave its tail
+ * behind. For other schemes only a `user:pass@` is removed — `ssh://git@host/…`
+ * has no secret in it and is how the address is conventionally written, and the
+ * only user GitHub answers over ssh. The scp-style `git@host:path` has no
+ * `scheme://` and passes through unchanged. A URL without credentials is
+ * returned byte for byte.
+ *
+ * The installer (scripts/lib/common.sh's strip_url_credentials) and the updater
+ * (strip_credentials in scripts/update/agentoo-update) apply the same rule;
+ * tests/update-strip-credentials.test.ts runs one table through all three.
  */
 export function stripCredentials(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)@/i, (whole, scheme: string, user) => {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/]*)@/i, (whole, scheme: string, user) => {
     const web = /^https?:\/\//i.test(scheme)
     return web || (user as string).includes(':') ? scheme : whole
   })
@@ -313,11 +311,11 @@ export function redactSecrets(text: string): string {
 
 // --- triggers ------------------------------------------------------------------
 
-/** Whether a trigger file exists. Anything that stops us looking (permissions,
+/** Whether the trigger file exists. Anything that stops us looking (permissions,
  * a missing directory) reads as "no": the create that follows will say why. */
-export async function triggerExists(p: UpdatePaths, name: TriggerName): Promise<boolean> {
+export async function triggerExists(p: UpdatePaths): Promise<boolean> {
   try {
-    await lstat(triggerPath(p, name))
+    await lstat(triggerPath(p))
     return true
   } catch {
     return false
@@ -325,7 +323,7 @@ export async function triggerExists(p: UpdatePaths, name: TriggerName): Promise<
 }
 
 /**
- * When `trigger/<name>` was created, as an ISO string; null when there is no
+ * When `trigger/update` was created, as an ISO string; null when there is no
  * such file, or its time cannot be read.
  *
  * The file is created empty and never rewritten, so its mtime is the moment the
@@ -334,12 +332,9 @@ export async function triggerExists(p: UpdatePaths, name: TriggerName): Promise<
  * request has been sitting here is the only sign that nothing is listening for
  * it, since the updater deletes the file the moment it starts.
  */
-export async function triggerRequestedAt(
-  p: UpdatePaths,
-  name: TriggerName,
-): Promise<string | null> {
+export async function triggerRequestedAt(p: UpdatePaths): Promise<string | null> {
   try {
-    return (await lstat(triggerPath(p, name))).mtime.toISOString()
+    return (await lstat(triggerPath(p))).mtime.toISOString()
   } catch {
     // ENOENT, or an mtime a Date cannot hold (toISOString throws).
     return null
@@ -347,7 +342,7 @@ export async function triggerRequestedAt(
 }
 
 /**
- * Creates `trigger/<name>`, empty, with O_CREAT|O_EXCL.
+ * Creates `trigger/update`, empty, with O_CREAT|O_EXCL.
  *
  * The file's existence is the whole message; the root updater's path unit
  * fires on it and the updater deletes it as it starts. O_EXCL is what makes
@@ -355,13 +350,10 @@ export async function triggerRequestedAt(
  * the file and the other is told it already exists — and it also refuses to
  * follow a symlink planted at that name. No data is ever written.
  */
-export async function createTrigger(
-  p: UpdatePaths,
-  name: TriggerName,
-): Promise<'created' | 'exists'> {
+export async function createTrigger(p: UpdatePaths): Promise<'created' | 'exists'> {
   try {
     const handle = await open(
-      triggerPath(p, name),
+      triggerPath(p),
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     )

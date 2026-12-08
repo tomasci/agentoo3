@@ -1,290 +1,94 @@
-// The wire shapes of the in-app updater, and the shapes of the three files the
-// root updater writes (status.json, check.json, installed.json) that this API
-// only ever reads. One definition serves both jobs: a file is parsed with the
-// same schema the response is declared with, so what a client is promised and
-// what is actually checked at the boundary cannot drift apart.
+// The "update available" check's wire and storage shapes. The worker fetches the
+// project's published version.json hourly (service.ts), keeps what it learned in
+// one system_settings row, and the bell (features/notifications/) and
+// `/updates` routes both read that row back — there is no table of their own.
 //
-// `z` comes from `@hono/zod-openapi` for the reason system/schema.ts gives:
-// this module is also reached from node/drain-watch.ts, which has no router in
-// its import graph, and `.openapi()` has to exist wherever it is first loaded.
-//
-// Strictness is chosen field by field. Everything the API makes a decision on
-// (state, runId, timestamps) is parsed strictly, so a value this build cannot
-// reason about reads as "no file" rather than as a guess. `phase` and
-// `error.code` are the opposite: any string, because a newer updater adds
-// phases and error codes long before every API in the field is upgraded, and
-// refusing to read its status over a label the UI only displays would hide a
-// running update from the very page that started it.
-
+// `z` comes from `@hono/zod-openapi`, not bare 'zod', for the reason
+// whats-new/schema.ts's header gives: `.openapi()` is patched onto z's prototype
+// as a side effect of importing OpenAPIHono, and this module cannot control
+// whether that has already happened by the time it runs.
 import { z } from '@hono/zod-openapi'
 
-/** `20261207T101500Z-a1b2c3`. The one place the shape is written down: the
- * runId becomes a file name (`<runId>.log`), so this is also what stands
- * between a query parameter and a path traversal. */
-export const RUN_ID_PATTERN = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/
+export const UPDATE_CHECK_KEY = 'update_check'
 
-export const runIdSchema = z.string().regex(RUN_ID_PATTERN, 'Not a valid run id')
+/** The longest `lastError` that is stored or returned. */
+export const UPDATE_ERROR_MAX_LENGTH = 200
 
-const sha = z.string().regex(/^[0-9a-f]{40}$/, 'Not a 40-character commit sha')
-// Offsets allowed: the updater is a shell script and `date -Iseconds` writes
-// `+00:00`, which is still ISO 8601 and still parses with Date.
-const timestamp = z.iso.datetime({ offset: true })
-
-const sourceSchema = z.object({
-  repo: z.string(),
-  branch: z.string(),
+/**
+ * The shape of the file on GitHub (`{"major":1,"minor":5,"build":187}`, the
+ * repo-root version.json). Parsed rather than cast: it is fetched over the
+ * network, from a URL the operator may have pointed anywhere.
+ */
+export const remoteVersionSchema = z.object({
+  major: z.number().int().nonnegative(),
+  minor: z.number().int().nonnegative(),
+  build: z.number().int().nonnegative(),
 })
+export type RemoteVersion = z.infer<typeof remoteVersionSchema>
 
-const revisionSchema = z.object({
-  sha,
-  version: z.string(),
-})
-
-// --- status.json ---------------------------------------------------------------
-
-export const UPDATE_RUN_STATES = [
-  'running',
-  'succeeded',
-  'failed',
-  'rolled_back',
-  'up_to_date',
-  'refused',
-  'interrupted',
-] as const
-
-// The shapes are kept as plain objects of fields, and turned into schemas where
-// they are used, rather than registered once with `.openapi('Name')` and
-// referenced. A named schema that is then made `.nullable()` is rendered as a
-// bare `$ref` and the null is silently dropped from the document — which would
-// declare `run` and `check` as never null, when null is the normal state of a
-// fresh install. Inline objects keep `nullable: true`.
-const statusFields = {
-  schema: z.literal(1),
-  runId: runIdSchema,
-  state: z.enum(UPDATE_RUN_STATES),
-  phase: z.string().openapi({
-    description:
-      'Where the run is. Known values: starting, fetching, draining, checkout, installing, ' +
-      'waiting_for_turns, migrating, restarting, verifying, resuming, done. A newer updater ' +
-      'may report others; treat an unknown one as plain text.',
-  }),
-  step: z.string().nullable(),
-  detail: z.string().nullable(),
-  drain: z
-    .object({
-      running: z.number().int(),
-      waiting: z.number().int(),
-      deadline: timestamp,
-    })
-    .nullable()
-    .openapi({
-      description:
-        'While waiting for running turns to finish: how many are still running, how many ' +
-        'are queued behind the pause, and when the updater stops waiting.',
-    }),
-  pastMigration: z.boolean().openapi({
-    description:
-      'True once database migrations have run. A failure after this point cannot be rolled ' +
-      'back by restoring the previous checkout alone.',
-  }),
-  from: revisionSchema,
-  to: revisionSchema.nullable(),
-  source: sourceSchema,
-  startedAt: timestamp,
-  heartbeatAt: timestamp,
-  finishedAt: timestamp.nullable(),
-  error: z
-    .object({
-      code: z.string().openapi({
-        description:
-          'Known values: not_fast_forward, dirty_checkout, wrong_branch, fetch_failed, ' +
-          'auth_failed, untrusted_config, no_config, install_failed, verify_failed, ' +
-          'interrupted. A newer updater may report others.',
-      }),
-      message: z.string(),
-    })
-    .nullable(),
-  rollback: z.object({ attempted: z.boolean(), ok: z.boolean() }).nullable(),
-  logFile: z.string(),
-}
-
-/** status.json, as parsed from disk. */
-export const updateStatusSchema = z.object(statusFields)
-export type UpdateStatus = z.infer<typeof updateStatusSchema>
-
-// --- check.json ----------------------------------------------------------------
-
-export const UPDATE_CHECK_STATES = [
-  'up_to_date',
-  'available',
-  'install_incomplete',
-  'diverged',
-  'dirty',
-  'wrong_branch',
-  'error',
-] as const
-
-const checkFields = {
-  schema: z.literal(1),
-  checkedAt: timestamp,
-  inProgress: z.boolean(),
-  state: z.enum(UPDATE_CHECK_STATES),
-  source: sourceSchema,
-  current: z.object({
-    sha: sha.nullable(),
-    version: z.string().nullable(),
-    branch: z.string().nullable(),
-  }),
-  latest: z
-    .object({
-      sha,
-      version: z.string().nullable(),
-      committedAt: timestamp,
-      subject: z.string(),
-    })
-    .nullable(),
-  behindBy: z.number().int().nullable(),
-  error: z.object({ code: z.string(), message: z.string() }).nullable(),
-}
-
-/** check.json, as parsed from disk. */
-export const updateCheckSchema = z.object(checkFields)
-export type UpdateCheck = z.infer<typeof updateCheckSchema>
-
-// --- installed.json ------------------------------------------------------------
-
-export const installedSchema = z.object({
-  schema: z.literal(1),
-  sha,
-  version: z.string(),
-  installedAt: timestamp,
-  by: z.string(),
-})
-export type UpdateInstalled = z.infer<typeof installedSchema>
-
-// --- GET /system/update --------------------------------------------------------
-
-export const updateStateSchema = z
+/**
+ * Written by every check, read by the status route and the bell. A malformed
+ * row (a hand edit, or one from a version of this app that stored something
+ * else) is treated as absent by readUpdateCheckState rather than 500ing the
+ * request that asked.
+ *
+ * `notifiedVersion` and `notifiedAt` are what makes a notification fire once per
+ * version: they record the newest version the bell has already announced, so a
+ * later check that sees the same version leaves them alone. They are set
+ * together or not at all.
+ */
+export const storedUpdateCheckSchema = z
   .object({
-    supported: z.boolean().openapi({
-      description:
-        'True when this install was set up for in-app updates: update.conf is readable and ' +
-        'the trigger directory exists and is writable by the API. Everything else on this ' +
-        'object is still reported when false.',
+    lastCheckedAt: z.iso.datetime(),
+    lastCheckOk: z.boolean(),
+    lastError: z.string().max(UPDATE_ERROR_MAX_LENGTH).nullable(),
+    latestVersion: z.string().nullable(),
+    notifiedVersion: z.string().nullable(),
+    notifiedAt: z.iso.datetime().nullable(),
+  })
+  .refine((value) => (value.notifiedVersion === null) === (value.notifiedAt === null), {
+    message: 'notifiedVersion and notifiedAt must both be set or both be null',
+  })
+export type StoredUpdateCheck = z.infer<typeof storedUpdateCheckSchema>
+
+export const updateStatusSchema = z
+  .object({
+    currentVersion: z.string().openapi({
+      description: 'The version of the backend that is running now (`major.minor.build`).',
     }),
-    unsupportedReason: z.string().nullable().openapi({
-      description: 'Why `supported` is false. Null when it is true.',
-    }),
-    source: sourceSchema.nullable().openapi({
-      description:
-        'The repository and branch updates are taken from, as configured in update.conf, with ' +
-        'any credentials removed from the URL. Null when update.conf is unreadable or names none.',
-    }),
-    current: z.object({
-      version: z.string().openapi({ description: "This API process's own version." }),
-      sha: z.string().nullable().openapi({
-        description:
-          'The commit last recorded as installed. Null when the installer has not recorded one.',
-      }),
-    }),
-    check: z.object(checkFields).nullable().openapi({
-      description: 'The last "is there a newer version" result. Null when none has run yet.',
-    }),
-    checkRequested: z.boolean().openapi({
-      description: 'A check has been asked for and the updater has not picked it up yet.',
-    }),
-    checkRequestedAt: z
+    latestVersion: z
       .string()
       .nullable()
       .openapi({
         description:
-          "When the waiting check was asked for (the trigger file's modification time, ISO 8601). " +
-          'Null when `checkRequested` is false. The updater removes the file as it starts, so one ' +
-          'that is still here after about a minute means nothing is picking requests up.',
+          'The version the last successful check read from the published version.json. ' +
+          'Null until a check has succeeded; a later failed check does not clear it.',
       }),
-    run: z
-      .object({
-        ...statusFields,
-        stale: z.boolean().openapi({
-          description:
-            "True when the run says 'running' but has not written a heartbeat in five minutes: " +
-            'the updater died without finishing. A stale run does not block a new one.',
-        }),
-      })
-      .nullable()
-      .openapi({ description: 'The latest run. Null when none has happened.' }),
-    runRequested: z.boolean().openapi({
-      description: 'An update has been asked for and the updater has not picked it up yet.',
+    updateAvailable: z.boolean().openapi({
+      description:
+        'True when latestVersion parses and is newer than currentVersion. Computed on every ' +
+        'read, so it goes false by itself once the install is upgraded.',
     }),
-    runRequestedAt: z
+    lastCheckedAt: z.iso
+      .datetime()
+      .nullable()
+      .openapi({
+        description:
+          'UTC, millisecond precision. When the last check finished, whether it succeeded or ' +
+          'not. Null when no check has ever run.',
+      }),
+    lastCheckOk: z.boolean().nullable().openapi({
+      description: 'Whether the last check succeeded. Null when no check has ever run.',
+    }),
+    lastError: z
       .string()
+      .max(UPDATE_ERROR_MAX_LENGTH)
       .nullable()
       .openapi({
         description:
-          "When the waiting update was asked for (the trigger file's modification time, ISO 8601). " +
-          'Null when `runRequested` is false. The updater removes the file as it starts, so one ' +
-          'that is still here after about a minute means nothing is picking requests up.',
-      }),
-    drain: z
-      .object({
-        active: z.boolean(),
-        owner: z.string().nullable(),
-        reason: z.string().nullable(),
-        startedAt: z.string().nullable(),
-        running: z.number().int().openapi({ description: 'Session turns running right now.' }),
-        waiting: z.number().int().openapi({
-          description: 'Session turns queued behind the pause, not started yet.',
-        }),
-      })
-      .openapi({
-        description:
-          'Whether this node is draining: starting no new turns while running ones finish.',
+          'Why the last check failed, in a few words — never the URL or any part of the ' +
+          'response. Null unless lastCheckOk is false.',
       }),
   })
-  .openapi('UpdateState')
-export type UpdateStateDto = z.infer<typeof updateStateSchema>
-
-// --- GET /system/update/log ----------------------------------------------------
-
-/** Most lines one request may ask for. */
-export const MAX_LOG_LINES = 1000
-export const DEFAULT_LOG_LINES = 200
-
-export const updateLogQuerySchema = z.object({
-  runId: runIdSchema.optional().openapi({
-    param: { name: 'runId', in: 'query' },
-    description: "A run's id. Defaults to the latest run's.",
-    example: '20261207T101500Z-a1b2c3',
-  }),
-  lines: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .default(DEFAULT_LOG_LINES)
-    .openapi({
-      param: { name: 'lines', in: 'query' },
-      description: `How many lines from the end of the log. Values above ${MAX_LOG_LINES} are capped to ${MAX_LOG_LINES}.`,
-    }),
-})
-
-export const updateLogSchema = z
-  .object({
-    runId: z.string(),
-    lines: z.array(z.string()),
-    truncated: z.boolean().openapi({
-      description: 'True when the log has more lines before the first one returned.',
-    }),
-  })
-  .openapi('UpdateLog')
-export type UpdateLogDto = z.infer<typeof updateLogSchema>
-
-// --- errors --------------------------------------------------------------------
-
-// The shared envelope (projects/schema.ts's errorSchema) with `code` narrowed
-// to the one value each of these answers with, so a client can switch on it
-// instead of matching message text.
-const codedError = <C extends string>(code: C) =>
-  z.object({ error: z.string(), code: z.literal(code) })
-
-export const updateUnsupportedSchema = codedError('update_unsupported')
-export const updateRunningSchema = codedError('update_running')
+  .openapi('UpdateStatus')
+export type UpdateStatusDto = z.infer<typeof updateStatusSchema>

@@ -264,12 +264,13 @@ shipped, for no result anyone actually needs to look at.
 ### Notifications
 
 The topbar bell reuses the unchecked-results query above, plus pending
-`library_suggestions` rows (see "Session learning" further down), rather than
-tracking either a second time: `GET /notifications` derives its feed live, on
-every request, from exactly the same `uncheckedSql` and `status = 'pending'`
-filter the System tab and the Library review queue already use, so there is no
-second notion of membership to keep in sync with the two screens that already
-define it.
+`library_suggestions` rows (see "Session learning" further down) and the
+newer-release notice described under "Updates" below, rather than tracking any
+of them a second time: `GET /notifications` derives its feed live, on every
+request, from exactly the same `uncheckedSql` and `status = 'pending'` filter
+the System tab and the Library review queue already use (and from the update
+check's own stored state), so there is no second notion of membership to keep in
+sync with the screens that already define it.
 
 The only state this feature actually owns is one read-through watermark —
 `notifications_read_through` in `system_settings`, `{ readThrough:
@@ -294,14 +295,87 @@ matter how many times it was marked read. Comparing two values that have both
 already been rounded to the same millisecond resolution is what makes "mark
 read" actually stick.
 
-The feed is capped at 50 items (newest first, a session before a suggestion on
-an exact timestamp tie), with `truncated` set when more exist — this is a
+The feed is capped at 50 items (newest first; on an exact timestamp tie a
+session comes before a suggestion, which comes before the update notice), with
+`truncated` set when more exist — this is a
 topbar bell, not a paginated inbox, and nobody needs the 51st unread item
 before dealing with the first fifty. Marking read never reaches into either
 source table: it does not set a session's `seenAt` (only `POST
 /sessions/{id}/seen` does that, and only opening that specific session should)
 and it does not change a suggestion's `status` (only applying or rejecting it
 does). Seeing that something happened is not the same as having checked it.
+
+### Updates
+
+The worker checks whether a newer release is out. It fetches
+`https://raw.githubusercontent.com/tomasci/agentoo3/refs/heads/main/version.json`
+(`{"major":1,"minor":5,"build":187}`, the file at the repo root) and compares it
+with the running version, which `src/lib/version.ts` reads from this package's
+`package.json` as `major.minor.build`, numerically one part at a time. Blank
+`UPDATE_CHECK_URL` means that file (any `http(s)` URL is accepted; it is fetched
+with a plain GET and nothing is sent to it).
+
+**The installer sets it for a fork or a branch.** The check is only useful if it
+reads the release this install would actually get, which is what **Update now**
+installs ("Update now", below). So when the installer's update step runs
+(`scripts/75-setup-updater.sh`) and `.env` has **no** `UPDATE_CHECK_URL` line, and
+`update.conf`'s `REPO_URL` is a GitHub repository (`https://github.com/<owner>/<repo>(.git)`,
+`ssh://[git@]github.com/<owner>/<repo>(.git)` or `git@github.com:<owner>/<repo>(.git)`),
+it writes, through `env_set`,
+`UPDATE_CHECK_URL=https://raw.githubusercontent.com/<owner>/<repo>/refs/heads/<branch>/version.json`
+with the branch from `update.conf`. `refs/heads/` keeps a branch with a slash in
+it (`feature/x`) an unambiguous path. A line that is already there, blank or not, is
+never changed (the step only warns when it differs from what updates follow, and
+how to have it derived again: delete the line and re-run `sudo
+/opt/agentoo/install.sh --only update`); a repository that is not on GitHub is
+left alone, so the check keeps reading the project's own file, which the step and
+the installer's summary both say. `.env` is read when the API and the worker
+start, and the update step runs after the backend step, so a newly written value is
+picked up the next time they start (the next update, a reboot or a restart), not by
+the processes already running. A `.env` line to point the check at a mocked
+`version.json` when verifying the notification locally is still just that: set
+`UPDATE_CHECK_URL` yourself.
+
+There is an `update-check` queue with an hourly job scheduler
+(`update-check-hourly`, a constant in `queue/index.ts`), plus one job the worker
+enqueues 30 seconds after it starts. Both run the same `runUpdateCheck`, with the
+reason deciding whether it may skip itself: a `boot` check does nothing when the
+last *successful* check is under 5 minutes old (BullMQ fires a first-time or
+overdue `every` scheduler immediately, so without this a restart would fetch
+twice), and a failed last check never causes a skip. `scheduled` and `manual`
+always fetch. A fetch times out after 10 seconds, and a check that fails
+(unreachable, an HTTP error, a body that is not a version) is recorded, not
+thrown; nothing retries it but the next tick.
+
+The outcome lives in one `system_settings` row, `update_check`: when the last
+check ran, whether it worked, a short error (never the URL or any of the
+response), the latest version it has ever read, and `notifiedVersion` /
+`notifiedAt`, the newest version already put in the bell. The fetch runs outside
+any lock; the read-compute-write that follows holds a transaction-scoped
+`pg_advisory_xact_lock`, so the worker's hourly check and an operator's manual one
+cannot overwrite each other. It is not `withAdvisoryLock`, which would hold one
+pool connection for the lock while the work borrows another —
+`READ_THROUGH_LOCK_KEY` in `features/notifications/service.ts` explains why that
+can exhaust the pool.
+
+**Notify once.** A check announces a version only when it is newer than what is
+running *and* newer than `notifiedVersion`, so every later hourly check that sees
+the same version leaves the notice alone (and an operator who has read it is not
+pestered again), while a still-newer release announces itself afresh. A failed
+check keeps both the latest version and what was announced.
+
+The bell shows the notice as an item with `source: 'update'` (`id` is the version
+itself, not a uuid), present only while `notifiedVersion` is newer than the
+running version. Upgrading therefore makes it disappear by itself — nothing has
+to clear it, and no row is deleted. There is at most one.
+
+`GET /updates` returns the stored status without touching the network, with
+`updateAvailable` recomputed against the running version on every read.
+`POST /updates/check` runs a check inline and returns the status — 200 even when
+the check failed (`lastCheckOk: false`); only a database failure is a 500. One
+caveat for anyone checking right after publishing a release: raw.githubusercontent.com
+caches for about five minutes, so a check in that window can still see the old
+version.
 
 ### Running a turn
 
@@ -1725,23 +1799,35 @@ cannot tell): read the owner from `status`, then `end --owner <that>`, or
 - The CLI receives `DATABASE_URL` and `REDIS_URL` on its standard input (`.env` is
   read by root and handed over), never as a command-line argument.
 
-## Updates
+## Update now
 
-The in-app **Check for updates** and **Update now** (`src/features/updates/`). The
-API cannot do either itself: it runs as the service account with
-`NoNewPrivileges=true`, so it has no `sudo` and starts no process. It asks, by
-creating an **empty** file, and a root systemd unit does the work
+The action half of the Updates story. Whether a newer release is out is the check
+(the "Updates" section above: `src/features/updates/`, `GET /api/updates`, the
+bell notification). **Update now** (`src/features/update-run/`) installs it, and is
+the only part that does. The API cannot do that itself: it runs as the service
+account with `NoNewPrivileges=true`, so it has no `sudo` and starts no process. It
+asks, by creating an **empty** file, and a root systemd unit does the work
 (`scripts/update/agentoo-update`, installed by `scripts/75-setup-updater.sh`;
-README.md, "Updating", has the operator's view).
+README.md, "Updating", has the operator's view). The run does not look at the
+check at all: it always installs the tip of the branch in `update.conf`, so a
+stale or failed check never blocks an update.
 
 ### Routes
 
 | Route | What it does |
 |---|---|
-| `GET /api/system/update` | Whether this install can update itself, the last check, the latest run, whether a request is waiting, and whether the node is draining. |
-| `POST /api/system/update/check` | Asks for a check: `202`, then read `check` from the `GET`. No body. |
-| `POST /api/system/update/run` | Asks for an update: `202`, then follow `run`. No body. `409 update_running` while a run is in progress or a request is waiting. |
-| `GET /api/system/update/log?runId=&lines=` | The tail of a run's log, with credentials masked. |
+| `GET /api/updates/run` | Whether this install can update itself, the latest run, whether a request is waiting, and whether the node is draining. |
+| `POST /api/updates/run` | Asks for an update: `202`, then follow `run` on the `GET`. No body. `409 update_running` while a run is in progress or a request is waiting. |
+| `GET /api/updates/run/log?runId=&lines=` | The tail of a run's log, with credentials masked. |
+
+They sit beside the check's `GET /api/updates` and `POST /api/updates/check` under
+the same `updates` tag, in a feature of their own with its own schemas
+(`UpdateRunState`, `UpdateRunLog`). The check's `updateAvailable` is not repeated
+in them, and they say nothing about it.
+
+`GET /api/updates/run` returns `{supported, unsupportedReason, source, current:
+{version, sha}, run, runRequested, runRequestedAt, drain: {active, owner, reason,
+startedAt, running, waiting}}`. `run` is `status.json` plus `stale`, or `null`.
 
 `503` with `code: "update_unsupported"` means this install has no readable
 `update.conf` or no trigger directory it can write. A request body is never read:
@@ -1750,12 +1836,11 @@ trigger directory is missing, `unsupportedReason` says it is either turned off
 (`UPDATE_ENABLE=0` removes it) or never installed, and gives the command that turns
 it on: `UPDATE_ENABLE=1 sudo /opt/agentoo/install.sh --only update`.
 
-`GET /api/system/update` reports a waiting request twice: `runRequested` and
-`checkRequested` are booleans, and `runRequestedAt` and `checkRequestedAt` are the
-same trigger file's modification time as an ISO string (`null` when there is no
-file). The updater deletes the file as it starts, so the UI treats a trigger older
-than about a minute as meaning the updater is not picking requests up, rather than
-as "queued".
+`GET /api/updates/run` reports a waiting request twice: `runRequested` is a
+boolean, and `runRequestedAt` is the same trigger file's modification time as an
+ISO string (`null` when there is no file). The updater deletes the file as it
+starts, so the UI treats a trigger older than about a minute as meaning the updater
+is not picking requests up, rather than as "queued".
 
 ### The files
 
@@ -1770,8 +1855,8 @@ them.
 | `/var/lib/agentoo/update/` | root, 0755 | | |
 | `…/git-home/` | root, 0755, empty | the updater | `HOME` of every git the updater runs, root's and the service account's: nothing in it for git to read |
 | `…/mirror.git/` | root, directories 0755, files 0644 | the updater (root's `git fetch`), made on first use | a bare repository of the configured branch's whole history: the one place the updater believes what a commit contains. The service account can read it (it copies from it) and write none of it. Its own configuration: `core.hooksPath=/dev/null`, `transfer.fsckObjects=true`, no alternates. The updater refuses (`untrusted_config`) one that is a symlink, has `objects/info/alternates`, or holds anything not owned by root or writable by someone else. Delete it and the next run rebuilds it |
-| `…/status.json`, `check.json`, `installed.json` | root, 0644 | the updater and the installer | written atomically (temp file and rename) |
-| `…/trigger/` | the service account, 0755 | the API creates `update` or `check`, empty | the only directory the API writes |
+| `…/status.json`, `installed.json` | root, 0644 | the updater and the installer | written atomically (temp file and rename) |
+| `…/trigger/` | the service account, 0755 | the API creates `update`, empty | the only directory the API writes, and `update` the only file it ever puts there |
 | `/var/log/agentoo/update/<runId>.log` | root:service account, 0640 | the updater | the newest 10 are kept |
 | `/run/agentoo/install.lock` | file root 0600, in a directory root:root 0755 | `install.sh` and the updater (`flock`), whichever runs first creates both | one install or update at a time. Not in `/run/lock`: that is writable by everyone, so any user could hold the lock or create the file first |
 
@@ -1828,8 +1913,8 @@ which finds nothing to do.
   `sudo /opt/agentoo/install.sh`, and the queues resume.
 - **`heartbeatAt`** is refreshed every 30 seconds and by every status write. A
   `running` status whose heartbeat is over 5 minutes old, with nothing holding the
-  lock, belongs to a dead run: the next `check` or `run` marks it `interrupted`
-  and releases its drain, and `GET /system/update` reports it as `stale` meanwhile.
+  lock, belongs to a dead run: the next `run` marks it `interrupted` and releases
+  its drain, and `GET /api/updates/run` reports it as `stale` meanwhile.
 - **`rollback`** is `{"attempted":true,"ok":…}` when a rollback was tried, else
   `null`.
 - **`from` and `to` for a refusal that happens before the checkout is known**
@@ -1837,33 +1922,6 @@ which finds nothing to do.
   `source` is two empty strings, `to` is `null`. They are placeholders of the right
   type, not facts.
 - The `error.message` is for people and never contains a credential.
-
-### check.json (schema 1)
-
-`state` is one of `up_to_date`, `available`, `install_incomplete`, `diverged`,
-`dirty`, `wrong_branch` or `error`, decided in that order of precedence for the
-checkout's problems: `wrong_branch`, `dirty`, then by comparison with the tip of
-the configured branch: `up_to_date` (HEAD is the tip and `installed.json` says it
-was installed in full), `install_incomplete` (HEAD is the tip but `installed.json`
-differs or is missing), `available` (HEAD is an ancestor of the tip, and
-`behindBy` counts the commits), `diverged` (it is not). `dirty` includes a tracked
-file hidden with `git update-index --assume-unchanged`, because that file would
-run as root. `error` carries `error: {code, message}` with `fetch_failed`,
-`auth_failed`, `untrusted_config`, `lock_failed`, `no_config`, or `check_failed`
-(the check died), and still reports what it knows about the checkout in
-`current`. `latest` is `null` whenever the tip could not be read in full: its
-`committedAt` is never `null`, because a commit whose date or subject cannot be
-read is `fetch_failed`, not a half-filled `latest`.
-
-While a check runs, `inProgress` is `true` and every other field is the previous
-result. The very first check has no previous result, so it shows a placeholder:
-`state: "error"` with `error.code: "no_previous_check"`. A check is skipped while
-an install or update holds the lock, and `check.json` is left alone, with one
-exception: if it says `inProgress` and was written longer ago than a check can
-take (twice the fetch timeout and five minutes), its writer was killed outright,
-so it is rewritten as `state: "error"`, `error.code: "check_failed"` with
-everything else kept. A check that is stopped any other way clears `inProgress`
-itself on the way out.
 
 ### installed.json
 
@@ -1888,8 +1946,8 @@ root, in `/`, under `env -i` (only `PATH`, `LC_ALL=C`, a `HOME` root owns,
 `git --git-dir=<mirror> fetch --no-tags -- <REPO_URL> +refs/heads/<BRANCH>:refs/heads/<BRANCH>`
 with `transfer.fsckObjects=true` (everything that arrives is hashed by index-pack
 and fsck-checked), into a mirror it first checks is root's alone (see the files
-table), and the mirror's `refs/heads/<BRANCH>` is the target of `check` and `run`
-alike, so `latest`, `to` and what gets merged are one commit; reads `version.json`,
+table), and the mirror's `refs/heads/<BRANCH>` is the target, so `to` and what gets
+merged are one commit; reads `version.json`,
 the commit date and subject (and the checked-out commit's version, and whether it
 is an ancestor of the pin) from the mirror as root, never from the checkout, whose
 object store the service account can forge; for `run`, copies the commit into the
@@ -1900,8 +1958,8 @@ objects go to the checkout's store, so `url.*.insteadOf` in `.git/config`,
 among the objects, else `fetch_failed` (“the objects fetched into the checkout do
 not contain the tip <sha>”); refuses `wrong_branch`, `dirty_checkout` or
 `not_fast_forward`; drains; fast-forwards to the pinned sha; **verifies the
-checkout against the mirror** (also when nothing was merged, for an
-`install_incomplete`): as root, from `git ls-tree -r -z --full-tree <pin>` in the
+checkout against the mirror** (also when nothing was merged, for an install
+that was never recorded as complete): as root, from `git ls-tree -r -z --full-tree <pin>` in the
 mirror, every blob (100644/100755) must be a regular file whose path resolves to
 itself under `$CHECKOUT` (no symlink in any directory above it), whose bytes
 `git hash-object --no-filters`, run as root outside any repository in a clean
@@ -1915,8 +1973,8 @@ is because its content cannot be trusted to roll back through. Only then runs
 `AGENTOO_UPDATE_PROTOCOL=1`; verifies that `/api/health` reports the new `version`
 and that the api, worker and telegram units are active; writes `installed.json`.
 Whatever happens, an exit trap rolls back when it may, releases the drain, writes
-the final state, prunes logs and, on success, refreshes `check.json`. It exits 0
-for `succeeded` and `up_to_date` and 1 otherwise.
+the final state and prunes logs. It exits 0 for `succeeded` and `up_to_date` and 1
+otherwise.
 
 Every git the service account runs ignores system, global and XDG configuration
 (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a neutral `HOME` and
@@ -1924,7 +1982,7 @@ Every git the service account runs ignores system, global and XDG configuration
 `core.worktree` in `.git/config` cannot send the dirty check to a decoy tree. ssh
 does not read `$HOME`, so an ssh remote still finds the account's `~/.ssh`.
 
-It never reads the trigger file and takes no argument but `check` or `run`; it
+It never reads the trigger file and takes no argument but `run`; it
 discards `REPO_URL`, `BRANCH`, `CHECKOUT`, `GITHUB_TOKEN`, `UPDATE_REPO_URL`,
 `UPDATE_BRANCH`, `UPDATE_GITHUB_TOKEN`, `UPDATE_GIT_SSH_COMMAND` and `GIT_*` from
 its environment; it will not act on an `update.conf` (or `update.env`) that is

@@ -16,7 +16,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { assertDisposableTestDb } from './disposable-db-guard'
 import { assertDisposableTestRedis } from './disposable-redis-guard'
-import { isoAgo, OTHER_RUN_ID, RUN_ID, statusJson } from './updates-api-fixtures'
+import { isoAgo, OTHER_RUN_ID, RUN_ID, statusJson } from './update-run-api-fixtures'
 
 await assertDisposableTestDb()
 await assertDisposableTestRedis()

@@ -1,4 +1,4 @@
-import type { UpdateRun, UpdateState } from '../model/types'
+import type { UpdateRun, UpdateRunState } from '../model/types'
 
 /** What the page has to say about the update, from the state alone. */
 export type RunView =
@@ -21,7 +21,7 @@ export type RunView =
  * showing that as the outcome would be telling the reader about the wrong
  * update.
  */
-export function runView(state: UpdateState, awaitingRun: boolean): RunView {
+export function runView(state: UpdateRunState, awaitingRun: boolean): RunView {
   const run = state.run
   if (run?.state === 'running' && !run.stale) return { kind: 'running', run }
   if (state.runRequested || awaitingRun) return { kind: 'requested' }
@@ -30,22 +30,24 @@ export function runView(state: UpdateState, awaitingRun: boolean): RunView {
   return { kind: 'finished', run }
 }
 
-/** Whether an update is in flight, which is when checking and updating are both off. */
+/** Whether an update is in flight, which is when Update now is off and the API
+ *  being unreachable is expected rather than a fault. */
 export function isUpdating(view: RunView): boolean {
   return view.kind === 'running' || view.kind === 'requested'
 }
 
 /**
- * Whether the page should keep asking the server for the state. Everything
- * the brief says to poll for, plus a failed read (so a page that could not
- * load recovers on its own) and a check someone else started.
+ * Whether the page should keep asking the server for the run state: while an
+ * update is requested or going, while the reader has just asked for one, and
+ * after a failed read (so a page that could not load recovers on its own).
+ * Nothing else changes this state, so nothing else is worth polling for.
  */
 export function shouldPoll(
-  state: UpdateState | undefined,
-  context: { failed: boolean; watchingCheck: boolean; awaitingRun: boolean },
+  state: UpdateRunState | undefined,
+  context: { failed: boolean; awaitingRun: boolean },
 ): boolean {
-  if (context.failed || context.watchingCheck || context.awaitingRun) return true
+  if (context.failed || context.awaitingRun) return true
   if (!state) return false
-  if (state.runRequested || state.checkRequested || state.check?.inProgress) return true
+  if (state.runRequested) return true
   return state.run?.state === 'running' && !state.run.stale
 }

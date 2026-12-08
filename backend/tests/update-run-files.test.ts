@@ -1,5 +1,5 @@
-// features/updates/files.ts: the whole of the API's file access for in-app
-// updates, tested against real files in scratch directories. Pure functions
+// features/update-run/files.ts: the whole of the API's file access for the
+// in-app update run, tested against real files in scratch directories. Pure functions
 // (conf parsing, credential stripping, redaction) are table-driven; the rest
 // writes what the root updater would and checks what comes back.
 
@@ -27,7 +27,6 @@ import {
   LOG_TAIL_WINDOW_BYTES,
   logPath,
   parseUpdateConf,
-  readCheck,
   readInstalled,
   readJsonFile,
   readStatus,
@@ -39,19 +38,18 @@ import {
   triggerPath,
   triggerRequestedAt,
   type UpdatePaths,
-} from '../src/features/updates/files'
-import { updateStatusSchema } from '../src/features/updates/schema'
+} from '../src/features/update-run/files'
+import { updateRunStatusSchema } from '../src/features/update-run/schema'
 import {
-  checkJson,
   installedJson,
   isoAgo,
   RUN_ID,
   statusJson,
   supportedInstall,
   writeState,
-} from './updates-api-fixtures'
+} from './update-run-api-fixtures'
 
-const root = await mkdtemp(join(tmpdir(), 'agentoo-updates-files-'))
+const root = await mkdtemp(join(tmpdir(), 'agentoo-update-run-files-'))
 afterAll(() => rm(root, { recursive: true, force: true }))
 
 let counter = 0
@@ -68,20 +66,18 @@ async function layout(): Promise<UpdatePaths> {
 }
 
 describe('tolerant readers', () => {
-  test('a well-formed status, check and installed file read back', async () => {
+  test('a well-formed status and installed file read back', async () => {
     const p = await layout()
     await writeState(p, 'status.json', statusJson())
-    await writeState(p, 'check.json', checkJson())
     await writeState(p, 'installed.json', installedJson())
     expect((await readStatus(p))?.runId).toBe(RUN_ID)
-    expect((await readCheck(p))?.behindBy).toBe(3)
     expect((await readInstalled(p))?.version).toBe('1.5.187')
   })
 
   test('a missing file is null, and "missing" to a caller that asks why', async () => {
     const p = await layout()
     expect(await readStatus(p)).toBeNull()
-    expect((await readJsonFile(join(p.stateDir, 'status.json'), updateStatusSchema)).kind).toBe(
+    expect((await readJsonFile(join(p.stateDir, 'status.json'), updateRunStatusSchema)).kind).toBe(
       'missing',
     )
   })
@@ -91,7 +87,7 @@ describe('tolerant readers', () => {
     for (const body of ['{not json', '{"schema":1,"runId":"2026', '', 'null', '[]', '"x"']) {
       await writeState(p, 'status.json', body)
       expect(await readStatus(p)).toBeNull()
-      const result = await readJsonFile(join(p.stateDir, 'status.json'), updateStatusSchema)
+      const result = await readJsonFile(join(p.stateDir, 'status.json'), updateRunStatusSchema)
       expect(result.kind).toBe('malformed')
     }
   })
@@ -101,7 +97,7 @@ describe('tolerant readers', () => {
     const { heartbeatAt: _dropped, ...partial } = statusJson()
     await writeState(p, 'status.json', partial)
     expect(await readStatus(p)).toBeNull()
-    const result = await readJsonFile(join(p.stateDir, 'status.json'), updateStatusSchema)
+    const result = await readJsonFile(join(p.stateDir, 'status.json'), updateRunStatusSchema)
     expect(result).toMatchObject({ kind: 'malformed' })
     expect((result as { reason: string }).reason).toContain('heartbeatAt')
   })
@@ -148,8 +144,9 @@ describe('tolerant readers', () => {
     const p = await layout()
     await mkdir(join(p.stateDir, 'status.json'))
     expect(await readStatus(p)).toBeNull()
-    await writeFile(join(p.stateDir, 'check.json'), 'x'.repeat(300 * 1024))
-    expect(await readCheck(p)).toBeNull()
+    await rm(join(p.stateDir, 'status.json'), { recursive: true })
+    await writeFile(join(p.stateDir, 'status.json'), 'x'.repeat(300 * 1024))
+    expect(await readStatus(p)).toBeNull()
   })
 })
 
@@ -438,55 +435,65 @@ describe('tailLog', () => {
 })
 
 describe('triggers', () => {
+  test('the trigger is trigger/update, and nothing else', async () => {
+    const p = await layout()
+    expect(triggerPath(p)).toBe(join(p.stateDir, 'trigger', 'update'))
+  })
+
   test('a trigger is created once, empty, and the second attempt is told it exists', async () => {
     const p = await layout()
-    expect(await triggerExists(p, 'update')).toBe(false)
-    expect(await createTrigger(p, 'update')).toBe('created')
-    const first = await stat(triggerPath(p, 'update'))
+    expect(await triggerExists(p)).toBe(false)
+    expect(await createTrigger(p)).toBe('created')
+    const first = await stat(triggerPath(p))
     expect(first.size).toBe(0)
-    expect(await triggerExists(p, 'update')).toBe(true)
+    expect(await triggerExists(p)).toBe(true)
 
-    expect(await createTrigger(p, 'update')).toBe('exists')
-    const second = await stat(triggerPath(p, 'update'))
+    expect(await createTrigger(p)).toBe('exists')
+    const second = await stat(triggerPath(p))
     expect(second.ino).toBe(first.ino)
     expect(second.size).toBe(0)
-    // The other trigger is its own file.
-    expect(await triggerExists(p, 'check')).toBe(false)
     expect(await readdir(join(p.stateDir, 'trigger'))).toEqual(['update'])
+  })
+
+  test('a leftover trigger/check from a pre-release build is not this feature\'s trigger', async () => {
+    const p = await layout()
+    await writeFile(join(p.stateDir, 'trigger', 'check'), '')
+    expect(await triggerExists(p)).toBe(false)
+    expect(await triggerRequestedAt(p)).toBeNull()
+    expect(await createTrigger(p)).toBe('created')
   })
 
   test('concurrent creates: exactly one wins', async () => {
     const p = await layout()
-    const results = await Promise.all(Array.from({ length: 20 }, () => createTrigger(p, 'check')))
+    const results = await Promise.all(Array.from({ length: 20 }, () => createTrigger(p)))
     expect(results.filter((r) => r === 'created')).toHaveLength(1)
     expect(results.filter((r) => r === 'exists')).toHaveLength(19)
   })
 
-  test('triggerRequestedAt: null without a file, the file\'s mtime with one, per trigger', async () => {
+  test('triggerRequestedAt: null without a file, the file\'s mtime with one', async () => {
     const p = await layout()
-    expect(await triggerRequestedAt(p, 'update')).toBeNull()
+    expect(await triggerRequestedAt(p)).toBeNull()
 
     const at = new Date(Math.floor((Date.now() - 120_000) / 1000) * 1000)
-    await createTrigger(p, 'update')
-    await utimes(triggerPath(p, 'update'), at, at)
-    expect(await triggerRequestedAt(p, 'update')).toBe(at.toISOString())
-    expect(await triggerRequestedAt(p, 'check')).toBeNull()
+    await createTrigger(p)
+    await utimes(triggerPath(p), at, at)
+    expect(await triggerRequestedAt(p)).toBe(at.toISOString())
 
-    await rm(triggerPath(p, 'update'))
-    expect(await triggerRequestedAt(p, 'update')).toBeNull()
+    await rm(triggerPath(p))
+    expect(await triggerRequestedAt(p)).toBeNull()
   })
 
   test('triggerRequestedAt is null when the trigger directory is gone', async () => {
     const p = await layout()
     await rm(join(p.stateDir, 'trigger'), { recursive: true })
-    expect(await triggerRequestedAt(p, 'update')).toBeNull()
+    expect(await triggerRequestedAt(p)).toBeNull()
   })
 
   test('a symlink planted at the trigger name is not followed', async () => {
     const p = await layout()
     const target = join(p.logDir, 'victim')
-    await symlink(target, triggerPath(p, 'update'))
-    expect(await createTrigger(p, 'update')).toBe('exists')
+    await symlink(target, triggerPath(p))
+    expect(await createTrigger(p)).toBe('exists')
     expect(await Bun.file(target).exists()).toBe(false)
   })
 

@@ -188,7 +188,6 @@
     "ports": "Ports",
     "usage": "Usage",
     "telegram": "Telegram",
-    "updates": "Updates",
     "project": "Project",
     "sessions": "Sessions",
     "docker": "Docker",
@@ -196,6 +195,7 @@
     "projectLibrary": "Agents & skills",
     "system": "System",
     "configuration": "Configuration",
+    "updates": "Updates",
     "ideas": "Ideas",
     "automations": "Automations",
     "projectSettings": "Settings",
@@ -1664,17 +1664,12 @@
     }
   },
   "updates": {
-    "heading": "Updates",
-    "lead": "See whether a newer agentoo is out, and install it from here.",
-    "availableTitle": "Update available",
-    "availableDescription": "agentoo {{version}} is out — you're on {{current}}. Time to update.",
-    "toastAction": "View update",
-    "open": "Open the instructions",
+    "open": "How to update",
     "drawerTitle": "Updating agentoo",
     "drawerDescription": "From the project README",
     "readmeLabel": "Project README",
     "close": "Close",
-    "loadFailed": "Couldn't load the update status. Trying again…",
+    "runLoadFailed": "Couldn't load the update status. Trying again…",
     "connectionLost": "Can't reach agentoo right now. This is the last status it gave; trying again…",
     "staleTrigger": "The updater isn't picking requests up — is agentoo-update.path enabled?",
     "updateNow": "Update now",
@@ -1682,46 +1677,9 @@
       "title": "Updating from here isn't available",
       "terminal": "You can still update from a terminal on the server:"
     },
-    "facts": {
-      "heading": "This install",
-      "version": "Version",
-      "commit": "Commit",
-      "repo": "Updates come from",
-      "branch": "Branch",
-      "noSource": "Not set up"
-    },
-    "check": {
-      "heading": "Latest version",
-      "button": "Check for updates",
-      "checking": "Checking for updates…",
-      "never": "No check has completed yet.",
-      "lastChecked": "Last checked {{when}}",
-      "timedOut": "Check did not finish",
-      "timedOutHint": "The updater did not report a result in two minutes. Try again in a moment.",
-      "requestFailed": "Couldn't ask for a check.",
-      "upToDate": "You're up to date (v{{version}})",
-      "available_one": "v{{version}} is available — {{count}} commit behind",
-      "available_other": "v{{version}} is available — {{count}} commits behind",
-      "availableNoCount": "v{{version}} is available",
-      "availableUnknown": "A newer version is available",
-      "committedAt": "Committed {{when}}",
-      "installIncomplete": "The last update did not finish installing",
-      "installIncompleteHint": "Update now runs the installer again to finish it.",
-      "diverged": "This install has commits that aren't on {{branch}}",
-      "divergedHint": "agentoo can't update on top of them. Look at what differs, then bring the checkout back in line with {{branch}}.",
-      "dirty": "This install has local changes to its files",
-      "dirtyHint": "agentoo won't update over them. See what changed, then commit, stash or discard it.",
-      "wrongBranch": "This install is on {{current}}, but updates come from {{branch}}",
-      "wrongBranchDetached": "This install is not on {{branch}}, where updates come from",
-      "wrongBranchHint": "Switch it back to {{branch}}.",
-      "terminalFix": "On the server, run:",
-      "terminalFallback": "Or run the installer from a terminal:",
-      "unknownError": "The check failed."
-    },
     "confirm": {
       "title": "Update agentoo?",
       "versions": "agentoo will update from v{{from}} to v{{to}}.",
-      "reinstall": "agentoo will run its installer again for v{{version}}.",
       "turns_one": "{{count}} agent turn is running right now. It finishes first, for up to 30 minutes; new messages wait and run after the update.",
       "turns_other": "{{count}} agent turns are running right now. They finish first, for up to 30 minutes; new messages wait and run after the update.",
       "noTurns": "No agent turns are running right now. Messages sent during the update wait and run after it.",
@@ -1778,9 +1736,26 @@
       "truncated": "Earlier lines are not shown.",
       "path": "Full log on the server:"
     },
-    "byHand": {
-      "heading": "Update by hand",
-      "lead": "Updating from a terminal works on every install, with or without the button above. The project README has the steps."
+    "page": {
+      "heading": "Updates",
+      "lead": "agentoo checks for a new release every hour; you can also check right now.",
+      "summaryHeading": "Version check",
+      "current": "Running version",
+      "latest": "Latest release",
+      "latestUnknown": "Not known yet",
+      "status": "Status",
+      "available": "Update available",
+      "upToDate": "Up to date",
+      "unknown": "Unknown",
+      "lastChecked": "Last checked",
+      "never": "Never",
+      "lastResult": "Last result",
+      "resultOk": "Succeeded",
+      "resultFailed": "Failed: {{error}}",
+      "checkNow": "Check now",
+      "checking": "Checking…",
+      "checkFailed": "Could not run the check",
+      "loadFailed": "Could not load update status"
     }
   },
   "notifications": {
@@ -1795,7 +1770,12 @@
     "unread": "Unread",
     "truncated": "Showing the most recent only",
     "allSessions": "All sessions",
-    "allSuggestions": "All suggestions"
+    "allSuggestions": "All suggestions",
+    "update": {
+      "title": "Update {{version}} available",
+      "description": "You're on {{current}}",
+      "howTo": "How to update"
+    }
   },
   "telegram": {
     "heading": "Telegram",

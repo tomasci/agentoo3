@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { plugin } from 'bun'
+import { afterEach } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import {
   mergeChangelogMarkdown,
@@ -25,9 +26,77 @@ process.env.NODE_ENV = 'development'
 // listening on localhost (or hanging waiting for one) from every test that
 // happens to render one, not just that feature's own. Left in place as a
 // guard for whichever feature adds the next one.
+// No test may reach the network. `http://localhost/` is this document's origin,
+// so a generated client a test forgot to mock sends its GET to whatever answers
+// on port 80 of the machine running the suite — which, on a box that also runs
+// agentoo, is the live instance behind nginx. Every request is therefore
+// refused here, before a socket is opened: XMLHttpRequest (axios's adapter
+// under happy-dom) through happy-dom's own fetch interceptor, and `fetch`
+// (Bun's native one, which happy-dom leaves in place) by replacing it. A
+// refused request fails the way an unreachable server does — a network error —
+// and is reported once per method and URL on stderr (not through `console`,
+// which several tests capture and assert empty).
+//
+// Not a test failure by default: some suites still render the whole shell
+// without mocking every query it makes (the status bar's /api/system, the
+// bell's /api/notifications, ...), and they pass on what they do mock. Set
+// AGENTOO_TEST_STRICT_NETWORK=1 to make any refused request fail the test that
+// made it — the way to find and fix the remaining ones.
+const STRICT_NETWORK = process.env.AGENTOO_TEST_STRICT_NETWORK === '1'
+const refusedRequests = new Map<string, number>()
+let refusedThisTest: string[] = []
+function refuseRequest(method: string, url: string): TypeError {
+  const key = `${method.toUpperCase()} ${url}`
+  const seen = refusedRequests.get(key) ?? 0
+  refusedRequests.set(key, seen + 1)
+  refusedThisTest.push(key)
+  if (seen === 0) {
+    process.stderr.write(
+      `[tests/setup.ts] refused an unmocked network request: ${key} (mock its generated client)\n`,
+    )
+  }
+  return new TypeError(`tests/setup.ts refused an unmocked network request: ${key}`)
+}
+
 GlobalRegistrator.register({
   url: 'http://localhost/',
-  settings: { navigation: { disableChildFrameNavigation: true } },
+  settings: {
+    navigation: { disableChildFrameNavigation: true },
+    fetch: {
+      interceptor: {
+        beforeAsyncRequest: async ({ request }) => {
+          throw refuseRequest(request.method, request.url)
+        },
+        beforeSyncRequest: ({ request }) => {
+          throw refuseRequest(request.method, request.url)
+        },
+      },
+    },
+  },
+})
+
+{
+  const refusingFetch = async (input: unknown, init?: { method?: string }) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : String((input as { url?: unknown })?.url ?? input)
+    const method = init?.method ?? (input as { method?: string })?.method ?? 'GET'
+    throw refuseRequest(method, new URL(url, 'http://localhost/').href)
+  }
+  globalThis.fetch = Object.assign(refusingFetch, {
+    preconnect: () => {},
+  }) as unknown as typeof fetch
+}
+
+afterEach(() => {
+  const made = refusedThisTest
+  refusedThisTest = []
+  if (STRICT_NETWORK && made.length > 0) {
+    throw new Error(`this test made unmocked network requests:\n  ${[...new Set(made)].join('\n  ')}`)
+  }
 })
 
 // TanStack Router ships a per-runtime `isServer`, and its export map answers

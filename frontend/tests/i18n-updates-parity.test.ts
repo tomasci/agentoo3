@@ -1,14 +1,21 @@
-// The Updates feature's own `updates` namespace (and `nav.updates`): every key
+// The `updates` namespace (and `nav.updates`): the one System → Updates page,
+// which is the server's check (`updates.page.*`, `updates.open`, the README
+// drawer) plus Update now and the run it starts (everything else). Every key
 // the feature's source asks for exists as a non-empty, really-translated string
 // in both locales; the two locales hold the same keys, with the plural forms
-// each language needs; interpolation placeholders line up; and no key sits
-// unused. Modelled on tests/i18n-usage-parity.test.ts.
+// each language needs; interpolation placeholders line up; no key sits unused;
+// and nothing is left over from the removed browser-side check and toast
+// (`availableTitle`/`availableDescription`/`toastAction`) or from the
+// updater-driven check this page used to have (`updates.check.*`). Modelled on
+// tests/i18n-usage-parity.test.ts and tests/i18n-whats-new-parity.test.ts.
 //
 // The list of keys is not written out here: it is read off the feature's own
 // source, where every key is a string literal (a template-built key would be
 // invisible to this test — which is why one is itself a failure below). A
 // missing `ru` key does not fail loudly at runtime, i18next falls back to
-// English, which is why this exists.
+// English, which is why this exists. The check page's and the drawer's keys are
+// also pinned by name, so deleting one of them from both locales *and* the code
+// is a failure rather than a quiet shrink.
 //
 // Plural keys are checked by their base name, with the CLDR suffix stripped:
 // English has `_one`/`_other` and Russian `_one`/`_few`/`_many`/`_other`, so a
@@ -78,28 +85,64 @@ const referencedKeys = (source: string) => [
   ...new Set([...source.matchAll(/'(updates\.[A-Za-z0-9_.]+)'/g)].map((m) => m[1] as string)),
 ]
 
-const PAGE_KEYS_ANCHOR = [
-  'updates.heading',
-  'updates.toastAction',
-  'updates.check.button',
+/** The README drawer's keys. */
+const DRAWER_KEYS = [
+  'updates.open',
+  'updates.drawerTitle',
+  'updates.drawerDescription',
+  'updates.readmeLabel',
+  'updates.close',
+]
+
+/** The server-side check's page. */
+const PAGE_KEYS = [
+  'updates.page.heading',
+  'updates.page.lead',
+  'updates.page.summaryHeading',
+  'updates.page.current',
+  'updates.page.latest',
+  'updates.page.latestUnknown',
+  'updates.page.status',
+  'updates.page.available',
+  'updates.page.upToDate',
+  'updates.page.unknown',
+  'updates.page.lastChecked',
+  'updates.page.never',
+  'updates.page.lastResult',
+  'updates.page.resultOk',
+  'updates.page.resultFailed',
+  'updates.page.checkNow',
+  'updates.page.checking',
+  'updates.page.checkFailed',
+  'updates.page.loadFailed',
+]
+
+/** Update now and the run it starts: a handful the brief names, as anchors. */
+const RUN_KEYS_ANCHOR = [
+  'updates.updateNow',
   'updates.confirm.turns',
   'updates.progress.waiting',
   'updates.result.pastMigration',
+  'updates.unsupported.title',
 ]
 
-test('the feature asks for a real set of keys, including the ones the brief names', async () => {
+const PINNED = [...DRAWER_KEYS, ...PAGE_KEYS, ...RUN_KEYS_ANCHOR]
+
+const LOCALES = [
+  ['en', en],
+  ['ru', ru],
+] as const
+
+test('the feature asks for a real set of keys, including the page, the drawer and the run', async () => {
   const keys = referencedKeys(await featureSource())
-  expect(keys.length).toBeGreaterThan(60)
-  for (const anchor of PAGE_KEYS_ANCHOR) expect(keys).toContain(anchor)
+  expect(keys.length).toBeGreaterThan(50)
+  for (const pinned of PINNED) expect(keys).toContain(pinned)
 })
 
 test('every key the feature references is a non-empty string in en.json and ru.json', async () => {
   const missing: string[] = []
   for (const key of referencedKeys(await featureSource())) {
-    for (const [locale, bundle] of [
-      ['en', en],
-      ['ru', ru],
-    ] as const) {
+    for (const [locale, bundle] of LOCALES) {
       const found = variants(bundle, key)
       if (found.length === 0 || found.some((v) => v.trim() === '')) missing.push(`${locale}:${key}`)
     }
@@ -125,9 +168,26 @@ test('the whole updates namespace has exactly the same keys in both locales, and
   expect(baseLeaves(lookup(ru, 'updates')).sort()).toEqual(baseLeaves(lookup(en, 'updates')).sort())
 })
 
-test('nav.updates exists in both locales', () => {
+test('nothing is left of the removed browser-side toast or the updater-driven check', () => {
+  for (const [, bundle] of LOCALES) {
+    for (const gone of [
+      'updates.availableTitle',
+      'updates.availableDescription',
+      'updates.toastAction',
+      'updates.check',
+      'updates.facts',
+      'updates.byHand',
+    ]) {
+      expect(lookup(bundle, gone)).toBeUndefined()
+    }
+  }
+})
+
+test('nav.updates exists in both locales, and the System sidebar reads it', async () => {
   expect(lookup(en, 'nav.updates')).toBe('Updates')
   expect(lookup(ru, 'nav.updates')).toBe('Обновления')
+  const sidebar = await Bun.file(new URL('../src/app/sidebar.tsx', import.meta.url).pathname).text()
+  expect(sidebar).toContain("'nav.updates'")
 })
 
 test('every plural key has the forms its language needs, each carrying {{count}}', () => {
@@ -136,10 +196,8 @@ test('every plural key has the forms its language needs, each carrying {{count}}
       .filter((leaf) => PLURAL_SUFFIX.test(leaf))
       .map((leaf) => `updates.${leaf.replace(PLURAL_SUFFIX, '')}`),
   )
-  // The brief's three counts: commits behind, running turns, running turns waited for.
-  expect([...bases].sort()).toEqual(
-    ['updates.check.available', 'updates.confirm.turns', 'updates.progress.waiting'].sort(),
-  )
+  // The run's two counts: running turns in the confirmation, and waited for.
+  expect([...bases].sort()).toEqual(['updates.confirm.turns', 'updates.progress.waiting'].sort())
   for (const base of bases) {
     for (const suffix of ['_one', '_other']) {
       expect(typeof lookup(en, base + suffix)).toBe('string')
@@ -162,31 +220,37 @@ test('every updates string carries the same interpolation placeholders in both l
   const mismatched = baseLeaves(lookup(en, 'updates'))
     .map((k) => `updates.${k}`)
     .filter(
-      (key) =>
-        placeholders(variants(en, key)).join() !== placeholders(variants(ru, key)).join(),
+      (key) => placeholders(variants(en, key)).join() !== placeholders(variants(ru, key)).join(),
     )
   expect(mismatched).toEqual([])
 })
 
-test('the toast description interpolates {{current}} and {{version}} in both locales', () => {
-  expect(placeholders(variants(en, 'updates.availableDescription'))).toEqual(['current', 'version'])
-  expect(placeholders(variants(ru, 'updates.availableDescription'))).toEqual(['current', 'version'])
+test('on the check page only resultFailed interpolates, and it interpolates {{error}} in both locales', () => {
+  for (const [, bundle] of LOCALES) {
+    const withPlaceholders = [...PAGE_KEYS, ...DRAWER_KEYS].filter(
+      (key) => placeholders(variants(bundle, key)).length > 0,
+    )
+    expect(withPlaceholders).toEqual(['updates.page.resultFailed'])
+    expect(placeholders(variants(bundle, 'updates.page.resultFailed'))).toEqual(['error'])
+  }
 })
 
-test('the toast action and title read as the brief says in English', () => {
-  expect(lookup(en, 'updates.toastAction')).toBe('View update')
-  expect(lookup(en, 'updates.availableTitle')).toBe('Update available')
+test('the wording the check page quotes reads as written, in English', () => {
+  expect(lookup(en, 'updates.open')).toBe('How to update')
+  expect(lookup(en, 'updates.page.latestUnknown')).toBe('Not known yet')
+  expect(lookup(en, 'updates.page.available')).toBe('Update available')
+  expect(lookup(en, 'updates.page.upToDate')).toBe('Up to date')
+  expect(lookup(en, 'updates.page.unknown')).toBe('Unknown')
+  expect(lookup(en, 'updates.page.never')).toBe('Never')
+  expect(lookup(en, 'updates.page.resultOk')).toBe('Succeeded')
+  expect(lookup(en, 'updates.page.resultFailed')).toBe('Failed: {{error}}')
+  expect(lookup(en, 'updates.page.checkNow')).toBe('Check now')
+  expect(lookup(en, 'updates.page.checking')).toBe('Checking…')
+  expect(lookup(en, 'updates.page.checkFailed')).toBe('Could not run the check')
 })
 
-test('the wording the brief quotes is there, verbatim', () => {
-  expect(lookup(en, 'updates.check.upToDate')).toBe("You're up to date (v{{version}})")
-  expect(lookup(en, 'updates.check.available_other')).toBe(
-    'v{{version}} is available — {{count}} commits behind',
-  )
-  expect(lookup(en, 'updates.check.installIncomplete')).toBe(
-    'The last update did not finish installing',
-  )
-  expect(lookup(en, 'updates.check.timedOut')).toBe('Check did not finish')
+test('the wording the run quotes reads as written, in English', () => {
+  expect(lookup(en, 'updates.updateNow')).toBe('Update now')
   expect(lookup(en, 'updates.staleTrigger')).toBe(
     "The updater isn't picking requests up — is agentoo-update.path enabled?",
   )

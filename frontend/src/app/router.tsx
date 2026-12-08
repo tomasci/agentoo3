@@ -350,10 +350,9 @@ const telegramRoute = createRoute({
   component: TelegramPage,
 })
 
-// The System tab's Updates page: whether a newer release is out, Update now,
-// and the live progress of one. The "update available" toast
-// (features/updates) links here. System-tab for the same reason as every page
-// above: it is about the installation, not any one project.
+// The System tab's Updates page: the running version against the latest
+// release the server found, and a Check now button. Like the pages above, no
+// tab handling of its own — `activeTabIdForPath` resolves it to the system tab.
 const updatesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/updates',

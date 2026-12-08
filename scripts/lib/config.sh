@@ -527,7 +527,7 @@ NODE_DRAIN="${NODE_DRAIN:-1}"
 # Seconds to wait for running turns before restarting anyway.
 NODE_DRAIN_TIMEOUT="$(num_or NODE_DRAIN_TIMEOUT "${NODE_DRAIN_TIMEOUT:-}" 1800)"
 
-# Whether the .path and .timer units are enabled. Sticky, like the other
+# Whether the .path unit is enabled. Sticky, like the other
 # switches that must survive a plain re-run: UPDATE_ENABLE=0 is a deliberate
 # "this box is not updated from the UI", and the next unattended install must
 # not quietly turn it back on.
@@ -561,8 +561,8 @@ UPDATE_GIT_SSH_COMMAND="${UPDATE_GIT_SSH_COMMAND:-}"
 UPDATE_CONF_FILE="${UPDATE_CONF_FILE:-/etc/${APP_NAME}/update.conf}"
 UPDATE_ENV_FILE="${UPDATE_ENV_FILE:-/etc/${APP_NAME}/update.env}"
 UPDATE_STATE_DIR="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}"
-# The one directory APP_USER can write: the API creates an empty `update` or
-# `check` file here and nothing else.
+# The one directory APP_USER can write: the API creates one empty file here,
+# `update`, and nothing else.
 UPDATE_TRIGGER_DIR="${UPDATE_TRIGGER_DIR:-$UPDATE_STATE_DIR/trigger}"
 UPDATE_LOG_DIR="${UPDATE_LOG_DIR:-/var/log/${APP_NAME}/update}"
 UPDATE_LIBEXEC="${UPDATE_LIBEXEC:-/usr/local/libexec/${APP_NAME}/${APP_NAME}-update}"

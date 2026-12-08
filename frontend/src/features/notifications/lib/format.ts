@@ -3,7 +3,8 @@ import type { NotificationItem } from '../hooks/use-notifications'
 /**
  * A stable React key for one feed entry. `id` alone isn't enough — a
  * session and a suggestion come from two different tables and can share a
- * uuid by coincidence — so the key carries `source` too.
+ * uuid by coincidence, and an update's id is its version, not a uuid at
+ * all — so the key carries `source` too.
  */
 export function notificationKey(item: NotificationItem): string {
   return `${item.source}:${item.id}`

@@ -169,6 +169,15 @@ describe('a --repo URL with credentials is redacted wherever bootstrap prints it
     expect(r.stderr).toContain('https://***@github.com/team/agentoo3.git')
   })
 
+  test('a password with an unencoded @ in it is redacted up to the last one: no tail is left', async () => {
+    const url = `https://user:p@ss${SECRET}@git.example/team/agentoo3.git`
+    const r = await bootstrap(['--repo', url], { FAKE_GIT_SAYS: `fatal: unable to access '${url}': could not resolve host` })
+    expect(r.code).toBe(0)
+    expect(r.stdout + r.stderr).not.toContain(SECRET)
+    expect(r.stdout + r.stderr).not.toContain('p@ss')
+    expect(r.stderr).toContain('https://***@git.example/team/agentoo3.git (main)')
+  })
+
   test('REPO_URL from the environment is redacted the same way', async () => {
     const r = await bootstrap([], { REPO_URL: REPO_WITH_PW })
     expect(r.code).toBe(0)

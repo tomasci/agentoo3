@@ -360,81 +360,89 @@ bar — because it opens in its own browser tab, not inside the workspace.
 
 A bell sits at the right-hand end of the tab bar (`features/notifications`,
 mounted once in `TabBar`, after both its `nav`s), the same reasoning as the
-status bar at the other end of the shell: unchecked session results and
-learning suggestions awaiting review are not any one project's business, so
-the control that surfaces them belongs to the shell, not a route — it shows
-on every page, every tab, system or project. It carries a small dot while
-anything in its feed is unread and nothing else — no count, anywhere, on
+status bar at the other end of the shell: unchecked session results, learning
+suggestions awaiting review and a newer release are not any one project's
+business, so the control that surfaces them belongs to the shell, not a
+route — it shows on every page, every tab, system or project. It carries a
+small dot while anything in its feed is unread and nothing else — no count, anywhere, on
 purpose, the same restraint the status bar already applies to SSH keys.
 Read state lives on the server (`GET`/`POST /api/notifications`): opening the
 panel marks what it just showed as read there, not in `localStorage` or a
 Jotai atom, so it agrees with whatever else is reading the same feed rather
 than keeping its own second opinion.
 
-`features/updates` is System → Updates (`/updates`) and the toast that points at
-it. The server does all the deciding — which repository and branch this install
-follows, whether a newer commit exists, whether it can update itself — and the
-browser only reads and asks (`GET /api/system/update`, `POST …/check`, `POST
-…/run`, `GET …/log`; the contract is `backend/README.md`, "Updates"). Nothing in
-`src` requests `raw.githubusercontent.com`, and `tests/update-check.test.ts`
-fails if anything starts to.
+`features/updates` is System → Updates (`/updates`) and the bell's update item,
+and it is two separate answers from the server that the page puts side by side.
+*Is a newer release out* is the check: it runs on the server (a worker, once at
+boot and then hourly — see backend/README.md "Updates"), so it happens whether
+or not anyone has a tab open, and a failed check is recorded there rather than
+retried from here (`GET /api/updates`, `POST /api/updates/check`). *Can this
+install update itself, and what did the last update do* is the run
+(`GET`/`POST /api/updates/run`, `GET /api/updates/run/log`). The browser does
+none of the deciding: nothing in `src` compares versions for this, or requests
+`raw.githubusercontent.com` (`shared/lib/version.ts` is only what
+`features/health`'s version-skew banner uses).
 
-*The toast.* Once, five seconds after `Shell` mounts, and then every hour,
-`UpdateCheck` reads the state (only reads: the updater runs its own hourly
-check). When `check.state` is `available` it raises one toast through the same
-`toast` as everything else — `timeout: 0`, so a once-per-release notice is not
-lost — whose action navigates to `/updates` and closes it. The commit already
-announced is kept in `localStorage['agentoo:update-notified-sha']`, read fresh
-on every check, so the same release never notifies twice — not on the next
-hour, not after a reload, not in a second open tab — while a later commit still
-does (the key is the commit, not the version: two commits can share a version
-number). Nothing is announced while an update is running or requested, because
-check.json is not refreshed until it ends. A failed read is a log line and a
-retry next hour, never an error on screen. `UpdateCheck` is mounted once in
-`Shell`, next to `WhatsNewScreen`, so the bare editor launcher never runs the
-check.
+*The check and the bell.* The bell (`features/notifications`) gets an `update`
+item in its feed — the version, once per version, unread until the panel has
+shown it, like any other row. Unlike the session and suggestion rows it is not a
+link: it carries a "How to update" button that closes the panel and opens a
+bottom `Drawer` rendering the repo-root `README.md` through `Markdown`, where the
+update instructions live. `UpdateReadmeDrawer` is mounted once in `Shell`, next
+to `WhatsNewScreen`, so the bare editor launcher never carries it; every opener
+reaches it through `useOpenUpdateDrawer()` rather than the atom behind it, which
+stays internal to the feature. The README text is not fetched or copied:
+`vite.config.ts` reads `../README.md` at config-load time and `define`s it as
+`__README__`, the same way `__CHANGELOG__` works (`tests/setup.ts` seeds it for
+`bun test`).
 
-*The page.* `UpdatesPage` is `useUpdates()` wired to `UpdatePanel`, which is the
-page's state laid out with no fetching of its own (so every state the server
-can report is renderable from a plain object in a test). It shows what is
-installed and where updates come from; the answer to "is there a newer version"
-for every `check.state`, with the terminal command for the three that need one
-(`dirty`, `diverged`, `wrong_branch`) and the installer as the fallback; the
-update in progress or how the last one ended, with the end of its log; and the
-README, in a bottom `Drawer`, as the instructions for updating by hand. The
-README text is not fetched or copied: `vite.config.ts` reads `../README.md` at
-config-load time and `define`s it as `__README__`, the same way `__CHANGELOG__`
-works (`tests/setup.ts` seeds it for `bun test`).
+*The page.* `UpdatesPage` (last in the system sidebar; `useUpdateStatus()`,
+re-read every minute) shows the running version against the latest one the
+server found, when it last checked and how that went. Its actions are Check now
+(which can take several seconds and answers 200 even when the check itself
+failed; the answer is written straight into the page's cache and refreshes the
+bell's feed, so a release it finds lights the bell at once), "How to update", and
+— when the check says a release is out *and* the run state says this install is
+`supported` — Update now, which asks for a confirmation first (which versions,
+how many agent turns are running and what becomes of them, that agentoo goes
+away for a moment). On an install that cannot update itself the reason from the
+server and `sudo /opt/agentoo/install.sh` stand where the button would be.
+Between the summary and the actions sits `UpdatePanel`, the run laid out with no
+fetching of its own (so every state the updater can report is renderable from a
+plain object in a test): the update in progress, or how the last one ended, with
+the end of its log, and a hint when a request has sat unread for a minute.
 
-*Waiting.* Both things the page can ask for are a `POST` that only records a
-request (202) followed by a state that changes later, so most of `useUpdates`
-is waiting correctly. It polls — one request at a time, every 2 s, backing off
-to 15 s while reads fail — only while something is in flight: a check the
-reader asked for, a request file the updater has not picked up, a run, a failed
-read. A check ends when `checkedAt` is newer than the click and the check has
-finished, or when nothing is pending any more (with one extra quiet read, since
-the updater deletes its request *before* it marks the check in progress), or
-after two minutes with "Check did not finish". Because the same gap exists for
-an update (request file gone, no status written yet), the page remembers that
-it just asked and shows "requested" rather than the previous run's outcome
-until a run with a new id appears or two minutes pass. While an update is in
-flight (the last state read was `running`, or one was just asked for), a read
-that fails with no response or a 502/503/504 is the update taking the API away
-on purpose, whatever phase was last seen — Redis restarts and nginx reloads
-during `installing`, and the API is restarted about a second after
-`restarting` is written, which a 2 s poll often never sees. It reads
-"Restarting…" once the restart is underway (phase `restarting` or later, or
-`pastMigration`) and "Reconnecting…" before that, never as an error; after five
-minutes of either the page says it is taking longer than expected and names the
-log on the server, and keeps polling at the slow end of the backoff. The
-destructive "Can't reach agentoo" alert is for an unreachable API with no
-update in flight, and for a failure that is the server answering (a 500).
+*The run.* `useUpdateRun()` owns the waiting. Asking is a `POST` that only
+records a request (202) followed by a state that changes later. It polls the run
+state — one request at a time, every 2 s, backing off to 15 s while reads fail —
+only while something is in flight: a request file the updater has not picked up,
+a run, a failed read. Because there is a gap between the updater deleting its
+request file and writing its first status, the page remembers that it just asked
+and shows "requested" rather than the previous run's outcome until a run with a
+new id appears or two minutes pass. While an update is in flight (the last state
+read was `running`, or one was just asked for), a read that fails with no
+response or a 502/503/504 is the update taking the API away on purpose, whatever
+phase was last seen — Redis restarts and nginx reloads during `installing`, and
+the API is restarted about a second after `restarting` is written, which a 2 s
+poll often never sees. It reads "Restarting…" once the restart is underway
+(phase `restarting` or later, or `pastMigration`) and "Reconnecting…" before
+that, never as an error — and the same goes for the status read, which the page
+stops alarming about for as long as the update is in flight; after five minutes
+of either the page says it is taking longer than expected and names the log on
+the server, and keeps polling at the slow end of the backoff. The destructive
+"Can't reach agentoo" alert is for an unreachable API with no update in flight,
+and for a failure that is the server answering (a 500); it is not shown beside
+the status read's own "Could not load update status", which would say the same
+thing twice. When a run the page watched ends, `GET /api/updates` and the bell's
+feed are re-read, so `updateAvailable` clears once the new version is running
+and the Update now button goes with it; the result's Reload button (and the
+version-skew banner) get this tab onto the new build.
 
 Two honest limits. A request file counts as stale at 60 s by comparing the
 server's modification time with the browser's clock, and the state carries no
 server "now", so a browser whose clock is more than a minute ahead sees the
 "updater isn't picking requests up" hint too early. And the commands shown
-(`git -C /opt/agentoo …`, `sudo /opt/agentoo/install.sh`, the
+(`sudo /opt/agentoo/install.sh`, `systemctl status agentoo-update.path`, the
 `/var/log/agentoo/update/<runId>.log` path) are the installer's documented
 defaults, because the state does not say where the checkout lives.
 
@@ -513,6 +521,7 @@ TanStack Router, defined in code rather than by file convention
 | `/projects/$projectId/automations` | that project's automations: a name, cron schedule, prompt and the session settings each run starts with |
 | `/projects/$projectId/automations/$automationId` | one automation's settings and run history |
 | `/ssh-keys` | SSH keys |
+| `/updates` | System → Updates: the running version against the latest release, when the server last checked, Check now, and Update now with live progress through the restart |
 
 `/sessions` (`features/sessions/components/sessions-dashboard-page.tsx`) is
 three lists, not one: **Running** (status `running` or `queued`, right now,

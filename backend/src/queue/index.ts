@@ -23,6 +23,9 @@ export const QUEUE_LEARNING_SCHEDULE = 'learning-schedule'
 // One compaction of one session into a new one — see
 // features/sessions/compaction.ts and queue/session-compaction.worker.ts.
 export const QUEUE_SESSION_COMPACTION = 'session-compaction'
+// The hourly "is a newer release out" check — see features/updates/service.ts
+// and queue/update-check.worker.ts.
+export const QUEUE_UPDATE_CHECK = 'update-check'
 
 /** The one job scheduler id this queue ever registers — see
  * queue/learning-schedule.worker.ts's `reconcileLearningSchedule`. */
@@ -642,5 +645,84 @@ export async function ensureDbBackupSchedule(enabled: boolean = env.BACKUPS_ENAB
     DB_BACKUP_SCHEDULER_ID,
     { pattern: DB_BACKUP_CRON, tz: 'UTC' },
     { name: 'backup', data: { reason: 'scheduled' } },
+  )
+}
+
+/**
+ * A job on the update-check queue: `'scheduled'` from the hourly job scheduler
+ * below, `'boot'` from the worker's start-up check (src/worker.ts). The reason
+ * is what decides whether a run may skip itself — see
+ * SKIP_IF_CHECKED_WITHIN_MS in features/updates/service.ts. (A manual check
+ * from the UI never goes through this queue: POST /updates/check runs inline.)
+ */
+export interface UpdateCheckJob {
+  reason: 'scheduled' | 'boot'
+}
+
+/** The one job scheduler id the update-check queue ever registers. */
+export const UPDATE_CHECK_SCHEDULER_ID = 'update-check-hourly'
+
+/**
+ * A file-local constant, like `TURN_RECONCILE_INTERVAL_MS` above, not an env
+ * var: the cadence is this feature's own, and nothing about it is a
+ * deployment's to tune — a raw.githubusercontent.com file is served through a
+ * CDN that caches for minutes anyway, so polling faster would only see the same
+ * answer.
+ */
+const UPDATE_CHECK_INTERVAL_MS = 3_600_000
+
+/**
+ * How long after the worker starts its one boot check runs. Not immediate: the
+ * worker is still bringing up its other queues, and a box that has only just
+ * booted may not have a network route yet — a few seconds' grace costs nothing
+ * for a check nobody is waiting on.
+ */
+export const UPDATE_CHECK_BOOT_DELAY_MS = 30_000
+
+/**
+ * Its own queue, for the reason every queue here has one: a version fetch has
+ * nothing to do with any other queue's work or cadence, and `concurrency: 1`
+ * on its worker (queue/update-check.worker.ts) is scoped to it alone.
+ *
+ * `attempts: 1`: the check records its own failure on the stored state and the
+ * next hourly tick is the retry — a BullMQ retry would only fetch the same
+ * file again seconds after it failed.
+ */
+export const updateCheckQueue = new Queue<UpdateCheckJob>(QUEUE_UPDATE_CHECK, {
+  connection: redisConnection(),
+  defaultJobOptions: {
+    attempts: 1,
+    removeOnComplete: { count: 50 },
+    removeOnFail: { count: 50 },
+  },
+})
+
+export async function enqueueUpdateCheck(job: UpdateCheckJob, opts?: { delayMs?: number }) {
+  // No jobId, on purpose: removeOnComplete keeps recent completed jobs, and
+  // BullMQ treats adding a job whose id still exists as a no-op, so a fixed id
+  // would swallow the boot check on every restart after the first.
+  return updateCheckQueue.add(
+    'check',
+    job,
+    opts?.delayMs !== undefined ? { delay: opts.delayMs } : undefined,
+  )
+}
+
+/**
+ * Registers the hourly check. Idempotent by construction, like
+ * `ensureAttachmentsGcSchedule` above: safe, and correct, to call on every
+ * worker boot.
+ *
+ * BullMQ fires a first-time `every` scheduler immediately, and one whose slot
+ * passed while the worker was down fires at once on return. That is why the
+ * boot check is a separate job with its own 5-minute skip window rather than
+ * relying on this: whichever of the two lands second sees a fresh successful
+ * check and does nothing, so a restart never fetches twice.
+ */
+export async function ensureUpdateCheckSchedule() {
+  await updateCheckQueue.upsertJobScheduler(
+    UPDATE_CHECK_SCHEDULER_ID,
+    { every: UPDATE_CHECK_INTERVAL_MS },
+    { name: 'check', data: { reason: 'scheduled' } },
   )
 }

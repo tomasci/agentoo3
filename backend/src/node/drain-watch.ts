@@ -22,7 +22,7 @@
 // one is in flight, unref'd, and never throwing out of the timer — because the
 // failure it must survive is the same one: Redis down is a stall, not an error.
 
-import { isRunStale, readStatusDetailed, updatePaths } from '@/features/updates/files'
+import { isRunStale, readStatusDetailed, updatePaths } from '@/features/update-run/files'
 import { logger } from '@/lib/logger'
 import {
   applyNodeDrainPause,

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { getApiSystemUpdateLogQueryOptions } from '@/shared/api/generated/hooks/useGetApiSystemUpdateLog'
+import { getApiUpdatesRunLogQueryOptions } from '@/shared/api/generated/hooks/useGetApiUpdatesRunLog'
 
 /** How much of the end of a log the page asks for. The server caps it at 1000. */
 export const LOG_TAIL_LINES = 200
@@ -12,7 +12,7 @@ export const LOG_TAIL_LINES = 200
  */
 export function useUpdateLog(runId: string) {
   return useQuery({
-    ...getApiSystemUpdateLogQueryOptions({ query: { runId, lines: LOG_TAIL_LINES } }),
+    ...getApiUpdatesRunLogQueryOptions({ query: { runId, lines: LOG_TAIL_LINES } }),
     retry: false,
     staleTime: 0,
   })

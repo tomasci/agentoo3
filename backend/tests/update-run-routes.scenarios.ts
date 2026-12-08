@@ -1,7 +1,8 @@
-// GET /system/update, POST /system/update/check, POST /system/update/run and
-// GET /system/update/log, through the real updatesRouter mounted the way app.ts
-// mounts it (same validation hook), against real files in a scratch directory
-// laid out the way the installer lays out a real one.
+// GET /updates/run, POST /updates/run and GET /updates/run/log, through the real
+// updateRunRouter mounted the way app.ts mounts it (same validation hook),
+// against real files in a scratch directory laid out the way the installer lays
+// out a real one. The "is a newer release out" check (GET /updates,
+// POST /updates/check) is a different feature with its own tests.
 //
 // The one thing faked is the node drain's own state, because reading it means
 // Redis and Postgres, and those have their own tests (node-drain-*.test.ts).
@@ -21,7 +22,6 @@ import {
   TEST_UPDATE_STATE_DIR,
 } from './setup-env'
 import {
-  checkJson,
   installedJson,
   isoAgo,
   type Layout,
@@ -31,7 +31,7 @@ import {
   statusJson,
   supportedInstall,
   writeState,
-} from './updates-api-fixtures'
+} from './update-run-api-fixtures'
 
 const B = new URL('../src', import.meta.url).pathname
 
@@ -56,11 +56,11 @@ mock.module(`${B}/queue/drain.ts`, () => ({
 
 const { OpenAPIHono } = await import('@hono/zod-openapi')
 const { openApiValidationHook } = await import(`${B}/lib/openapi-hook.ts`)
-const { updatesRouter } = await import(`${B}/features/updates/routes.ts`)
+const { updateRunRouter } = await import(`${B}/features/update-run/routes.ts`)
 const { VERSION } = await import(`${B}/lib/version.ts`)
 
 const app = new OpenAPIHono({ defaultHook: openApiValidationHook })
-app.route('/api', updatesRouter)
+app.route('/api', updateRunRouter)
 
 const L: Layout = {
   stateDir: TEST_UPDATE_STATE_DIR,
@@ -68,11 +68,11 @@ const L: Layout = {
   confFile: TEST_UPDATE_CONF_FILE,
 }
 
-const get = (path: string) => app.request(`/api/system/update${path}`)
-const post = (path: string, init: RequestInit = {}) =>
-  app.request(`/api/system/update${path}`, { method: 'POST', ...init })
+const RUN = '/api/updates/run'
+const get = (path = '') => app.request(`${RUN}${path}`)
+const post = (init: RequestInit = {}) => app.request(RUN, { method: 'POST', ...init })
 
-const trigger = (name: 'update' | 'check') => join(L.stateDir, 'trigger', name)
+const trigger = () => join(L.stateDir, 'trigger', 'update')
 const exists = (path: string) =>
   stat(path).then(
     () => true,
@@ -88,9 +88,27 @@ beforeEach(async () => {
 
 afterAll(() => rm(TEST_UPDATE_ROOT, { recursive: true, force: true }))
 
-// --- GET /system/update -----------------------------------------------------------
+// --- GET /updates/run -------------------------------------------------------------
 
-describe('GET /system/update', () => {
+describe('GET /updates/run', () => {
+  test('the whole contract: these keys and no others, and nothing about the check', async () => {
+    const body = await (await get('')).json()
+    expect(Object.keys(body).sort()).toEqual([
+      'current',
+      'drain',
+      'run',
+      'runRequested',
+      'runRequestedAt',
+      'source',
+      'supported',
+      'unsupportedReason',
+    ])
+    // The check is features/updates/ (GET /api/updates); none of its fields live here.
+    for (const key of ['check', 'checkRequested', 'checkRequestedAt', 'updateAvailable', 'latestVersion']) {
+      expect(body).not.toHaveProperty(key)
+    }
+  })
+
   test('a fresh supported install: supported, source without credentials, nothing run yet', async () => {
     const res = await get('')
     expect(res.status).toBe(200)
@@ -100,9 +118,6 @@ describe('GET /system/update', () => {
       unsupportedReason: null,
       source: { repo: 'https://github.com/tomasci/agentoo3.git', branch: 'main' },
       current: { version: VERSION, sha: null },
-      check: null,
-      checkRequested: false,
-      checkRequestedAt: null,
       run: null,
       runRequested: false,
       runRequestedAt: null,
@@ -118,12 +133,9 @@ describe('GET /system/update', () => {
     expect((await (await get('')).json()).current).toEqual({ version: VERSION, sha: SHA_A })
   })
 
-  test('reports the check and the run exactly as written, plus stale', async () => {
-    await writeState(L, 'check.json', checkJson())
+  test('reports the run exactly as written, plus stale', async () => {
     await writeState(L, 'status.json', statusJson())
     const body = await (await get('')).json()
-    expect(body.check.state).toBe('available')
-    expect(body.check.behindBy).toBe(3)
     expect(body.run.runId).toBe(RUN_ID)
     expect(body.run.state).toBe('running')
     expect(body.run.stale).toBe(false)
@@ -164,13 +176,11 @@ describe('GET /system/update', () => {
   test('malformed, truncated and wrong-shaped state files are null with a 200, never a 500', async () => {
     for (const body of ['{oops', '{"schema":1,"runId":"2026', '', '[]', '{"schema":2}']) {
       await writeState(L, 'status.json', body)
-      await writeState(L, 'check.json', body)
       await writeState(L, 'installed.json', body)
       const res = await get('')
       expect(res.status).toBe(200)
       expect(await res.json()).toMatchObject({
         run: null,
-        check: null,
         current: { sha: null },
         supported: true,
       })
@@ -196,63 +206,42 @@ describe('GET /system/update', () => {
         error: { code: 'fetch_failed', message: 'fatal: could not read from ghp_BBBBBBBBBBBBBBBBBBBB' },
       }),
     )
-    await writeState(
-      L,
-      'check.json',
-      checkJson({
-        state: 'error',
-        source: { repo: 'https://u:p4ss@github.com/o/r.git', branch: 'main' },
-        error: { code: 'fetch_failed', message: 'sk-ant-api03-LEAKYLEAKYLEAKY' },
-      }),
-    )
     const text = await (await get('')).text()
-    for (const secret of ['AAAAAAAA', 'topsecret', 'abcdef', 'BBBBBBBB', 'p4ss', 'LEAKYLEAKY']) {
+    for (const secret of ['AAAAAAAA', 'topsecret', 'abcdef', 'BBBBBBBB']) {
       expect(text).not.toContain(secret)
     }
     const body = JSON.parse(text)
     expect(body.run.source.repo).toBe('https://github.com/o/r.git')
-    expect(body.check.source.repo).toBe('https://github.com/o/r.git')
   })
 
-  test('the request flags show a trigger that has not been picked up yet', async () => {
-    await writeFile(trigger('check'), '')
-    expect(await (await get('')).json()).toMatchObject({ checkRequested: true, runRequested: false })
-    await writeFile(trigger('update'), '')
-    expect(await (await get('')).json()).toMatchObject({ checkRequested: true, runRequested: true })
+  test('runRequested shows a trigger that has not been picked up yet', async () => {
+    expect((await (await get('')).json()).runRequested).toBe(false)
+    await writeFile(trigger(), '')
+    expect((await (await get('')).json()).runRequested).toBe(true)
   })
 
-  test('*RequestedAt is null without a trigger, and the trigger file\'s mtime with one', async () => {
-    const none = await (await get('')).json()
-    expect([none.checkRequestedAt, none.runRequestedAt]).toEqual([null, null])
+  test('runRequestedAt is null without a trigger, and the trigger file\'s mtime with one', async () => {
+    expect((await (await get('')).json()).runRequestedAt).toBeNull()
 
     // Whole seconds: utimes takes seconds as a float, and a millisecond part
     // would not survive that round trip on every file system.
     const runAt = new Date(Math.floor((Date.now() - 90_000) / 1000) * 1000)
-    await writeFile(trigger('update'), '')
-    await utimes(trigger('update'), runAt, runAt)
+    await writeFile(trigger(), '')
+    await utimes(trigger(), runAt, runAt)
     const withRun = await (await get('')).json()
     expect(withRun.runRequestedAt).toBe(runAt.toISOString())
-    // The other trigger is its own file, and the boolean still agrees.
-    expect(withRun.checkRequestedAt).toBeNull()
     expect(withRun.runRequested).toBe(true)
 
-    const checkAt = new Date(runAt.getTime() - 3_600_000)
-    await writeFile(trigger('check'), '')
-    await utimes(trigger('check'), checkAt, checkAt)
-    expect(await (await get('')).json()).toMatchObject({
-      checkRequested: true,
-      checkRequestedAt: checkAt.toISOString(),
-      runRequested: true,
-      runRequestedAt: runAt.toISOString(),
-    })
-
     // The updater deleting the file is what clears it.
-    await rm(trigger('update'))
-    expect(await (await get('')).json()).toMatchObject({
-      runRequested: false,
-      runRequestedAt: null,
-      checkRequestedAt: checkAt.toISOString(),
-    })
+    await rm(trigger())
+    expect(await (await get('')).json()).toMatchObject({ runRequested: false, runRequestedAt: null })
+  })
+
+  test('a trigger/check left by a pre-release build is not reported and not acted on', async () => {
+    await writeFile(join(L.stateDir, 'trigger', 'check'), '')
+    const body = await (await get('')).json()
+    expect(body).toMatchObject({ runRequested: false, runRequestedAt: null })
+    expect(body).not.toHaveProperty('checkRequested')
   })
 
   test('the drain block reports the node drain', async () => {
@@ -331,40 +320,39 @@ describe('GET /system/update', () => {
   })
 })
 
-// --- POST /system/update/run -------------------------------------------------------
+// --- POST /updates/run -------------------------------------------------------------
 
-describe('POST /system/update/run', () => {
+describe('POST /updates/run', () => {
   test('creates trigger/update, empty, and answers 202 with the state', async () => {
-    const res = await post('/run')
+    const res = await post()
     expect(res.status).toBe(202)
     expect(await res.json()).toMatchObject({ supported: true, runRequested: true })
-    expect((await stat(trigger('update'))).size).toBe(0)
+    expect((await stat(trigger())).size).toBe(0)
     expect(await readdir(join(L.stateDir, 'trigger'))).toEqual(['update'])
   })
 
   test('the 202 already carries when the trigger was made: its mtime', async () => {
-    const body = await (await post('/run')).json()
-    expect(body.runRequestedAt).toBe((await stat(trigger('update'))).mtime.toISOString())
-    expect(body.checkRequestedAt).toBeNull()
+    const body = await (await post()).json()
+    expect(body.runRequestedAt).toBe((await stat(trigger())).mtime.toISOString())
   })
 
   test('a second request while the first is pending is a 409 update_running and creates nothing', async () => {
-    expect((await post('/run')).status).toBe(202)
-    const before = await stat(trigger('update'))
+    expect((await post()).status).toBe(202)
+    const before = await stat(trigger())
 
-    const res = await post('/run')
+    const res = await post()
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({
       error: 'An update has already been requested',
       code: 'update_running',
     })
-    const after = await stat(trigger('update'))
+    const after = await stat(trigger())
     expect(after.ino).toBe(before.ino)
     expect(after.size).toBe(0)
   })
 
   test('twenty at once: exactly one 202, nineteen 409, one file', async () => {
-    const results = await Promise.all(Array.from({ length: 20 }, () => post('/run')))
+    const results = await Promise.all(Array.from({ length: 20 }, () => post()))
     const statuses = results.map((r) => r.status).sort()
     expect(statuses.filter((s) => s === 202)).toHaveLength(1)
     expect(statuses.filter((s) => s === 409)).toHaveLength(19)
@@ -376,17 +364,17 @@ describe('POST /system/update/run', () => {
 
   test('409 while status.json says running with a live heartbeat, and no trigger is created', async () => {
     await writeState(L, 'status.json', statusJson())
-    const res = await post('/run')
+    const res = await post()
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ error: 'An update is already running', code: 'update_running' })
-    expect(await exists(trigger('update'))).toBe(false)
+    expect(await exists(trigger())).toBe(false)
   })
 
   test('a run that says running but went silent is stale and does not block a new one', async () => {
     await writeState(L, 'status.json', statusJson({ heartbeatAt: isoAgo(6 * 60_000) }))
-    const res = await post('/run')
+    const res = await post()
     expect(res.status).toBe(202)
-    expect(await exists(trigger('update'))).toBe(true)
+    expect(await exists(trigger())).toBe(true)
   })
 
   test('finished runs of every kind do not block', async () => {
@@ -398,28 +386,28 @@ describe('POST /system/update/run', () => {
       'refused',
       'interrupted',
     ]) {
-      await rm(trigger('update'), { force: true })
+      await rm(trigger(), { force: true })
       await writeState(L, 'status.json', statusJson({ state, runId: OTHER_RUN_ID }))
-      expect((await post('/run')).status).toBe(202)
+      expect((await post()).status).toBe(202)
     }
   })
 
-  test('a pending check does not block an update request', async () => {
-    await writeFile(trigger('check'), '')
-    expect((await post('/run')).status).toBe(202)
-    expect(await exists(trigger('update'))).toBe(true)
+  test('a trigger/check left by a pre-release build does not block an update request', async () => {
+    await writeFile(join(L.stateDir, 'trigger', 'check'), '')
+    expect((await post()).status).toBe(202)
+    expect(await exists(trigger())).toBe(true)
   })
 
   test('a planted symlink at trigger/update is a 409 and is not written through', async () => {
     const victim = join(TEST_UPDATE_ROOT, 'victim')
-    await symlink(victim, trigger('update'))
-    expect((await post('/run')).status).toBe(409)
+    await symlink(victim, trigger())
+    expect((await post()).status).toBe(409)
     expect(await exists(victim)).toBe(false)
   })
 
   describe('503 update_unsupported, and nothing is created', () => {
     const unsupported = async () => {
-      const res = await post('/run')
+      const res = await post()
       expect(res.status).toBe(503)
       const body = await res.json()
       expect(body.code).toBe('update_unsupported')
@@ -436,7 +424,7 @@ describe('POST /system/update/run', () => {
     test('no trigger directory', async () => {
       await rm(join(L.stateDir, 'trigger'), { recursive: true })
       await unsupported()
-      expect(await exists(trigger('update'))).toBe(false)
+      expect(await exists(trigger())).toBe(false)
     })
 
     test('no state directory at all', async () => {
@@ -453,114 +441,30 @@ describe('POST /system/update/run', () => {
       ['a large body', { body: 'x'.repeat(2_000_000), headers: { 'content-type': 'text/plain' } }],
     ] as const) {
       test(label, async () => {
-        const res = await post('/run', init)
+        const res = await post(init)
         expect(res.status).toBe(202)
         // Whatever was sent, the trigger is still just an empty file.
-        expect((await stat(trigger('update'))).size).toBe(0)
+        expect((await stat(trigger())).size).toBe(0)
       })
     }
-  })
-})
-
-// --- POST /system/update/check -----------------------------------------------------
-
-describe('POST /system/update/check', () => {
-  test('creates trigger/check and answers 202', async () => {
-    const res = await post('/check')
-    expect(res.status).toBe(202)
-    expect(await res.json()).toMatchObject({ checkRequested: true, runRequested: false })
-    expect((await stat(trigger('check'))).size).toBe(0)
-  })
-
-  test('an existing trigger is not an error: 202 with checkRequested, file untouched', async () => {
-    expect((await post('/check')).status).toBe(202)
-    const before = await stat(trigger('check'))
-    const res = await post('/check')
-    expect(res.status).toBe(202)
-    expect((await res.json()).checkRequested).toBe(true)
-    expect((await stat(trigger('check'))).ino).toBe(before.ino)
-  })
-
-  test('twenty at once: all 202, one file', async () => {
-    const results = await Promise.all(Array.from({ length: 20 }, () => post('/check')))
-    expect(results.map((r) => r.status)).toEqual(Array(20).fill(202))
-    expect(await readdir(join(L.stateDir, 'trigger'))).toEqual(['check'])
-  })
-
-  describe('debounce', () => {
-    test('a check from 5 seconds ago answers 202 without creating a trigger', async () => {
-      await writeState(L, 'check.json', checkJson({ checkedAt: isoAgo(5_000) }))
-      const res = await post('/check')
-      expect(res.status).toBe(202)
-      const body = await res.json()
-      expect(body.checkRequested).toBe(false)
-      expect(body.check.state).toBe('available')
-      expect(await exists(trigger('check'))).toBe(false)
-    })
-
-    test('a check from 31 seconds ago is old enough to ask again', async () => {
-      await writeState(L, 'check.json', checkJson({ checkedAt: isoAgo(31_000) }))
-      expect((await post('/check')).status).toBe(202)
-      expect(await exists(trigger('check'))).toBe(true)
-    })
-
-    test('a recent check that is still in progress does not debounce', async () => {
-      await writeState(L, 'check.json', checkJson({ checkedAt: isoAgo(2_000), inProgress: true }))
-      expect((await post('/check')).status).toBe(202)
-      expect(await exists(trigger('check'))).toBe(true)
-    })
-
-    test('a check dated in the future (the clock stepped back) does not block checks', async () => {
-      await writeState(L, 'check.json', checkJson({ checkedAt: isoAgo(-3_600_000) }))
-      expect((await post('/check')).status).toBe(202)
-      expect(await exists(trigger('check'))).toBe(true)
-    })
-
-    test('no check.json, or an unreadable one, means ask', async () => {
-      expect((await post('/check')).status).toBe(202)
-      expect(await exists(trigger('check'))).toBe(true)
-      await rm(trigger('check'))
-      await writeState(L, 'check.json', '{broken')
-      expect((await post('/check')).status).toBe(202)
-      expect(await exists(trigger('check'))).toBe(true)
-    })
-  })
-
-  test('503 update_unsupported when this install cannot update, and nothing is created', async () => {
-    await rm(L.confFile)
-    const res = await post('/check')
-    expect(res.status).toBe(503)
-    expect((await res.json()).code).toBe('update_unsupported')
-    expect(await readdir(join(L.stateDir, 'trigger'))).toEqual([])
-  })
-
-  test('a body is ignored here too', async () => {
-    const res = await post('/check', { body: '{nope', headers: { 'content-type': 'application/json' } })
-    expect(res.status).toBe(202)
   })
 })
 
 // --- the POST responses do not depend on Redis --------------------------------------
 
 describe('a drain that cannot be read does not undo an accepted request', () => {
-  test('/run still answers 202 and the trigger exists', async () => {
+  test('POST still answers 202 and the trigger exists', async () => {
     drainFails = true
-    const res = await post('/run')
+    const res = await post()
     expect(res.status).toBe(202)
     expect((await res.json()).runRequested).toBe(true)
-    expect(await exists(trigger('update'))).toBe(true)
-  })
-
-  test('/check likewise', async () => {
-    drainFails = true
-    expect((await post('/check')).status).toBe(202)
-    expect(await exists(trigger('check'))).toBe(true)
+    expect(await exists(trigger())).toBe(true)
   })
 })
 
-// --- GET /system/update/log ---------------------------------------------------------
+// --- GET /updates/run/log -----------------------------------------------------------
 
-describe('GET /system/update/log', () => {
+describe('GET /updates/run/log', () => {
   const logFile = (id = RUN_ID) => join(L.logDir, `${id}.log`)
   const numbered = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`)
 
@@ -687,7 +591,6 @@ describe('GET /system/update/log', () => {
 test('across every call above, nothing outside trigger/ is written, and nothing is spawned', async () => {
   // Finished, so /run below really does create its trigger.
   await writeState(L, 'status.json', statusJson({ state: 'succeeded' }))
-  await writeState(L, 'check.json', checkJson({ checkedAt: isoAgo(60_000) }))
   await writeState(L, 'installed.json', installedJson())
   await writeFile(join(L.logDir, `${RUN_ID}.log`), 'a line\n')
 
@@ -724,10 +627,8 @@ test('across every call above, nothing outside trigger/ is written, and nothing 
   }
   try {
     await get('')
-    await post('/check')
-    await post('/check')
-    await post('/run')
-    await post('/run')
+    await post()
+    await post()
     await get(`/log?runId=${RUN_ID}`)
     await get('/log?runId=nope')
   } finally {
@@ -737,5 +638,5 @@ test('across every call above, nothing outside trigger/ is written, and nothing 
 
   expect(spawned).toEqual([])
   expect(await snapshot()).toEqual(before)
-  expect((await readdir(join(L.stateDir, 'trigger'))).sort()).toEqual(['check', 'update'])
+  expect(await readdir(join(L.stateDir, 'trigger'))).toEqual(['update'])
 })

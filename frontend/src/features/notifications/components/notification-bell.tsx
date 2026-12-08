@@ -16,9 +16,10 @@ import { NotificationList } from './notification-list'
 
 /**
  * The bell in the global topbar (`app/tab-bar.tsx`): one newest-first feed of
- * unchecked session results and learning suggestions awaiting review, with a
- * red dot while anything in it is unread — never a count, the operator's own
- * decision for this control.
+ * unchecked session results, learning suggestions awaiting review and, when
+ * the server's update check has found one, a newer release (a row with a
+ * "How to update" button rather than a link), with a red dot while anything in
+ * it is unread — never a count, the operator's own decision for this control.
  *
  * Read state is server-side (`POST /notifications/read`), not tracked here —
  * opening the panel marks everything currently unread as read, the same way

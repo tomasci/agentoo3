@@ -165,7 +165,7 @@ TXT
 
   # Never let a token reach the terminal or a log. Defined before the first line
   # that prints anything an operator typed: a --repo URL may carry user:token@.
-  redact() { sed -E 's#(://)[^@/]+@#\1***@#g; s#(tskey|ghp|gho|github_pat)_[A-Za-z0-9_]+#\1_***#g'; }
+  redact() { sed -E 's#(://)[^/[:space:]]+@#\1***@#g; s#(tskey|ghp|gho|github_pat)_[A-Za-z0-9_]+#\1_***#g'; }
 
   printf '\n  %sbootstrap%s  %s (%s) -> %s\n\n' \
     "$c_bold" "$c_off" "$(printf '%s' "$REPO_URL" | redact)" "$BRANCH" "$TARGET_DIR" >&2

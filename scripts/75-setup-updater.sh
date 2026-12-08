@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # One-click updates, the root half: the updater script, its configuration, and
-# the systemd units that run it.
+# the systemd units that run it. Also where the backend's update check learns
+# which repository to look at (UPDATE_CHECK_URL, below).
 #
-# The web UI's "Check for updates" and "Update now" cannot do anything
-# themselves: the API is a non-root service with NoNewPrivileges=true, so it
-# cannot sudo or start a process. All it can do is create an EMPTY file in the
-# trigger directory. A root .path unit notices the file and starts a root
-# oneshot (scripts/update/agentoo-update), which fast-forwards the checkout,
-# drains the node and runs this installer non-interactively. The trigger
-# carries no parameters and root never reads it: "update" always means the tip
-# of the branch in update.conf, with this box's stored settings.
+# The web UI's "Update now" cannot do anything itself: the API is a non-root
+# service with NoNewPrivileges=true, so it cannot sudo or start a process. All
+# it can do is create an EMPTY file in the trigger directory. A root .path unit
+# notices the file and starts a root oneshot (scripts/update/agentoo-update),
+# which fast-forwards the checkout, drains the node and runs this installer
+# non-interactively. The trigger carries no parameters and root never reads it:
+# "update" always means the tip of the branch in update.conf, with this box's
+# stored settings.
+#
+# Whether there is an update to install is not decided here or by the updater:
+# the backend's own hourly check (backend/src/features/updates/) reads a
+# version.json and puts a notification in the bell. This step only makes that
+# check read the repository this install follows.
 #
 # Nothing here ever stops or restarts agentoo-update.service. This step runs
 # inside the updater's own installer run, and the updater may be the process
@@ -25,7 +31,21 @@ log_step "One-click updates"
 
 UPDATER_SRC="$SCRIPTS_DIR/update/agentoo-update"
 UPDATE_UNIT="${APP_NAME}-update"
-UPDATE_CHECK_UNIT="${APP_NAME}-update-check"
+# Units of a pre-release build, which ran its own check. Only ever removed.
+LEGACY_CHECK_UNIT="${APP_NAME}-update-check"
+LEGACY_CHECK_UNIT_EXTS=(timer path service)
+
+# The retired units that exist on this box, one name per line. Unit files, and
+# not systemctl, say whether there is anything to remove: the answer is the same
+# in a dry run and with no systemd.
+legacy_check_units() {
+  local ext
+  for ext in "${LEGACY_CHECK_UNIT_EXTS[@]}"; do
+    if [[ -e "$SYSTEMD_UNIT_DIR/${LEGACY_CHECK_UNIT}.${ext}" || -L "$SYSTEMD_UNIT_DIR/${LEGACY_CHECK_UNIT}.${ext}" ]]; then
+      printf '%s\n' "${LEGACY_CHECK_UNIT}.${ext}"
+    fi
+  done
+}
 
 # Sticky, the same way UFW_TAILSCALE_ONLY is: only an explicit value is
 # remembered, so the default is never frozen into settings.env.
@@ -67,13 +87,18 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
   log_info "[dry-run] would write $UPDATE_ENV_FILE (root 0600) only if UPDATE_GITHUB_TOKEN or UPDATE_GIT_SSH_COMMAND is given,"
   log_info "[dry-run]   or an ssh origin's core.sshCommand is taken when update.conf is first derived from this checkout"
   log_info "[dry-run] would install $UPDATER_SRC to $UPDATE_LIBEXEC (root 0755, via a temp file and rename)"
-  log_info "[dry-run] would write ${UPDATE_UNIT}.service/.path and ${UPDATE_CHECK_UNIT}.service/.path/.timer in $SYSTEMD_UNIT_DIR"
+  log_info "[dry-run] would write ${UPDATE_UNIT}.service/.path in $SYSTEMD_UNIT_DIR"
   if [[ "$UPDATE_ENABLE" == "1" ]]; then
-    log_info "[dry-run] would enable and start ${UPDATE_UNIT}.path, ${UPDATE_CHECK_UNIT}.path and ${UPDATE_CHECK_UNIT}.timer"
+    log_info "[dry-run] would enable and start ${UPDATE_UNIT}.path"
   else
-    log_info "[dry-run] UPDATE_ENABLE=0: would disable those three units"
+    log_info "[dry-run] UPDATE_ENABLE=0: would disable ${UPDATE_UNIT}.path"
     log_info "[dry-run] UPDATE_ENABLE=0: would remove $UPDATE_TRIGGER_DIR and any pending trigger files in it (nothing else under $UPDATE_STATE_DIR)"
   fi
+  while IFS= read -r unit; do
+    [[ -n "$unit" ]] && log_info "[dry-run] would disable and remove the retired update-check unit $unit"
+  done < <(legacy_check_units)
+  log_info "[dry-run] would set UPDATE_CHECK_URL in $ENV_FILE from update.conf's repository and branch, only when"
+  log_info "[dry-run]   $ENV_FILE has no such line and the repository is on GitHub"
   exit 0
 fi
 
@@ -84,8 +109,8 @@ ensure_service_user "$APP_USER" "/home/$APP_USER"
 # --- helpers --------------------------------------------------------------------
 
 # write_root_file MODE DEST — content on stdin. A temp file beside DEST and a
-# rename over it: a reader (the API reading check.json, the updater reading its
-# config) never sees half a file, and the mode is right from the first byte,
+# rename over it: a reader (the updater reading its config) never sees half a
+# file, and the mode is right from the first byte,
 # which matters for the token.
 write_root_file() {
   local mode="$1" dest="$2" tmp
@@ -96,9 +121,9 @@ write_root_file() {
   rm -f "$tmp"
 }
 
-# https://user:secret@host/x -> https://host/x. Anything that looks like a
-# credential never reaches update.conf (world-readable) or a log.
-strip_url_credentials() { sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]+@#\1#' <<<"$1"; }
+# strip_url_credentials and loggable_url are in lib/common.sh: whatever looks like
+# a credential never reaches update.conf (world-readable), a log or the terminal,
+# so every URL this step prints or stores goes through one of them first.
 
 # The values below are written bare (KEY=VALUE) and read back by the updater
 # without a shell, so they are held to a plain character set rather than
@@ -133,6 +158,38 @@ env_get() { as_root cat -- "$UPDATE_ENV_FILE" 2>/dev/null | sed -n "s/^$1=//p" |
 # KEY from the stored update.conf, last assignment wins; empty if there is no
 # file yet (sed failing on it would otherwise abort under pipefail).
 conf_get() { sed -n "s/^$1=//p" "$UPDATE_CONF_FILE" 2>/dev/null | tail -n 1 || true; }
+
+# github_check_url REPO BRANCH — where a GitHub repository publishes version.json
+# for BRANCH, in the form the backend's update check fetches; nothing, and
+# status 1, for any other host or form. https://github.com/o/r(.git),
+# ssh://[user@]github.com[:port]/o/r(.git) and [user@]github.com:o/r(.git).
+#
+# `refs/heads/` is what makes a branch with a slash in it (feature/x) a
+# well-formed raw.githubusercontent.com path, where `<branch>/version.json`
+# alone would be ambiguous. Owner, name and branch are checked against a plain
+# character set before they go anywhere: update.conf is root-owned, but this
+# builds a URL that the backend (a different account) will fetch.
+#
+# The body is a subshell, so the case-insensitive match (a host is, an owner and
+# a name are only compared as written) cannot leak into the rest of the step.
+github_check_url() (
+  shopt -s nocasematch
+  local repo="$1" branch="$2" owner name
+  if [[ "$repo" =~ ^https://github\.com/([^/]+)/([^/]+)/?$ ]]; then
+    owner="${BASH_REMATCH[1]}" name="${BASH_REMATCH[2]}"
+  elif [[ "$repo" =~ ^ssh://([A-Za-z0-9._-]+@)?github\.com(:[0-9]+)?/([^/]+)/([^/]+)/?$ ]]; then
+    owner="${BASH_REMATCH[3]}" name="${BASH_REMATCH[4]}"
+  elif [[ "$repo" =~ ^([A-Za-z0-9._-]+@)?github\.com:([^/]+)/([^/]+)/?$ ]]; then
+    owner="${BASH_REMATCH[2]}" name="${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+  name="${name%.git}"
+  [[ "$owner" =~ ^[A-Za-z0-9._-]+$ && "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  [[ "$owner" != . && "$owner" != .. && "$name" != . && "$name" != .. ]] || return 1
+  branch_ok "$branch" || return 1
+  printf 'https://raw.githubusercontent.com/%s/%s/refs/heads/%s/version.json\n' "$owner" "$name" "$branch"
+)
 
 # --- directories ----------------------------------------------------------------
 as_root install -d -o root -g root -m 0755 "$(dirname -- "$UPDATE_CONF_FILE")"
@@ -172,21 +229,47 @@ else
     log_warn "For a private repository use UPDATE_GITHUB_TOKEN (stored root-only in $UPDATE_ENV_FILE)."
   fi
 
+  # What update.conf says now. Nothing here writes a credential into it, but it is
+  # an operator's file and a hand edit can: the value as read is only ever
+  # written back unchanged (stored_repo_raw); everything printed or compared is
+  # the stripped one.
+  stored_repo_raw="$(conf_get REPO_URL)"
+  stored_repo="$(strip_url_credentials "$stored_repo_raw")"
+  stored_branch="$(conf_get BRANCH)"
+  if [[ "$stored_repo_raw" != "$stored_repo" ]]; then
+    log_warn "The REPO_URL in $UPDATE_CONF_FILE carries credentials, and that file is readable by everyone."
+    log_warn "Remove them from it; for a private repository use UPDATE_GITHUB_TOKEN (stored root-only in $UPDATE_ENV_FILE)."
+  fi
+
   if [[ ! -f "$UPDATE_CONF_FILE" ]] || [[ -n "$want_repo" || -n "$want_branch" ]]; then
-    stored_repo="$(conf_get REPO_URL)"
-    stored_branch="$(conf_get BRANCH)"
     # Explicit values win, then what is stored (an explicit change of one of the
     # two keeps the other), then what the checkout says.
-    new_repo="${want_repo:-${stored_repo:-$derived_repo}}"
+    new_repo="${want_repo:-${stored_repo_raw:-$derived_repo}}"
     new_branch="${want_branch:-${stored_branch:-$derived_branch}}"
+    shown_repo="$(strip_url_credentials "$new_repo")"
 
+    # Something the operator asked for that cannot be stored is an error: they
+    # are told, at once, and nothing is written. Something that only came from
+    # the checkout (its origin, the branch it is on) is not theirs: git accepts
+    # branch names this plain, bare-valued file cannot hold (fix+1, issue#42,
+    # fonctionnalité), and one such branch must not abort an install that has
+    # nothing to do with it, so it is a warning, like an origin that cannot be
+    # told, and updates stay unconfigured until somebody says where from.
     if [[ -z "$new_repo" || -z "$new_branch" ]]; then
-      log_warn "Cannot tell where updates should come from (origin URL '${new_repo:-none}', branch '${new_branch:-none}')."
+      log_warn "Cannot tell where updates should come from (origin URL '${shown_repo:-none}', branch '${new_branch:-none}')."
       log_warn "Updates stay unavailable until you say:  UPDATE_REPO_URL=<url> UPDATE_BRANCH=<branch> sudo $INSTALL_SH --only update"
     elif ! repo_url_ok "$new_repo"; then
-      die "'$new_repo' is not a repository URL this installer will store (https://, ssh://, git@host:path, an absolute path)."
+      if [[ -n "$want_repo" ]]; then
+        die "'$shown_repo' is not a repository URL this installer will store (https://, ssh://, git@host:path, an absolute path)."
+      fi
+      log_warn "'$shown_repo' is not a repository URL this installer will store (https://, ssh://, git@host:path, an absolute path); not configuring updates."
+      log_warn "Updates stay unavailable until you say:  UPDATE_REPO_URL=<url> UPDATE_BRANCH=<branch> sudo $INSTALL_SH --only update"
     elif ! branch_ok "$new_branch"; then
-      die "'$new_branch' is not a branch name this installer will store."
+      if [[ -n "$want_branch" ]]; then
+        die "'$new_branch' is not a branch name this installer will store."
+      fi
+      log_warn "The branch '$new_branch' is not one this installer will store (letters, digits and . _ / - only); not configuring updates."
+      log_warn "Updates stay unavailable until you say:  UPDATE_REPO_URL=<url> UPDATE_BRANCH=<branch> sudo $INSTALL_SH --only update"
     else
       # An ssh remote usually works for the checkout through its own
       # core.sshCommand (a deploy key). The updater asks the repository for the
@@ -205,17 +288,16 @@ else
         "CHECKOUT=$REPO_ROOT" \
         "APP_USER=$APP_USER")"
       if [[ -f "$UPDATE_CONF_FILE" && "$(cat "$UPDATE_CONF_FILE")" == "$new_conf" ]]; then
-        log_ok "$UPDATE_CONF_FILE already says $new_repo ($new_branch)"
+        log_ok "$UPDATE_CONF_FILE already says $shown_repo ($new_branch)"
       else
         write_root_file 0644 "$UPDATE_CONF_FILE" <<<"$new_conf"
-        log_ok "Updates follow $new_repo ($new_branch); wrote $UPDATE_CONF_FILE"
+        log_ok "Updates follow $shown_repo ($new_branch); wrote $UPDATE_CONF_FILE"
       fi
     fi
   else
     # Stored and nothing explicit: keep it. A difference from what the checkout
     # says is worth a word, not an overwrite, because the stored value may be
     # exactly what the operator chose.
-    stored_repo="$(conf_get REPO_URL)"; stored_branch="$(conf_get BRANCH)"
     stored_checkout="$(conf_get CHECKOUT)"; stored_user="$(conf_get APP_USER)"
     [[ -z "$derived_repo" || "$derived_repo" == "$stored_repo" ]] \
       || log_warn "This checkout's origin is $derived_repo but $UPDATE_CONF_FILE says $stored_repo; keeping the stored one."
@@ -280,6 +362,62 @@ elif [[ -f "$UPDATE_ENV_FILE" ]]; then
     log_ok "Keeping what is already in $UPDATE_ENV_FILE"
   fi
 fi
+
+# --- the update check's source ----------------------------------------------------
+# The backend's hourly check (backend/src/features/updates/) reads a version.json
+# from UPDATE_CHECK_URL, and by default from the project's own repository. An
+# install from a fork, or from another branch (bootstrap.sh --branch), would then
+# be told about a release it will not get. So when update.conf names a GitHub
+# repository, the URL of that repository's version.json on that branch is put in
+# the install's .env, through env_set like every other generated setting.
+#
+# Only ever added, never changed: a line that is already in .env (the operator's
+# own, a mock server for development, a private URL with a token in it) is theirs,
+# blank or not. A repository that is not on GitHub is left alone as well, and the
+# check keeps reading the project's default; that is said here and in the summary.
+#
+# .env is read by the services when they start. This step runs after the backend
+# one, so a value written now is picked up the next time the API and the worker
+# start (the next update, a reboot, or a restart by hand), not by the processes
+# already running.
+# Stripped first, before it is matched or printed: update.conf is read as the
+# operator left it, and a credential in a hand-edited REPO_URL must neither hide a
+# GitHub repository from the match nor reach the terminal or the install log.
+check_repo="$(strip_url_credentials "$(conf_get REPO_URL)")"
+check_branch="$(conf_get BRANCH)"
+if [[ -z "$check_repo" || -z "$check_branch" ]]; then
+  log_info "No update source is configured, so UPDATE_CHECK_URL is left alone: the update check reads the project's own version.json."
+elif [[ -e "$ENV_FILE" && ! -r "$ENV_FILE" ]]; then
+  log_warn "Cannot read $ENV_FILE, so UPDATE_CHECK_URL is left alone."
+else
+  check_url="$(github_check_url "$check_repo" "$check_branch" || true)"
+  current_check_url=""
+  has_check_url=0
+  if [[ -r "$ENV_FILE" ]] && grep -qE '^[[:space:]]*UPDATE_CHECK_URL=' "$ENV_FILE"; then
+    has_check_url=1
+    current_check_url="$(sed -n 's/^[[:space:]]*UPDATE_CHECK_URL=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'")"
+  fi
+
+  if (( has_check_url )); then
+    if [[ -z "$current_check_url" ]]; then
+      log_ok "UPDATE_CHECK_URL is present but blank in $ENV_FILE; leaving it (the update check reads the project's own version.json)."
+    elif [[ -n "$check_url" && "$current_check_url" != "$check_url" ]]; then
+      log_warn "UPDATE_CHECK_URL in $ENV_FILE is $(loggable_url "$current_check_url"), but updates follow $check_repo ($check_branch); keeping it."
+      log_warn "To follow the repository instead, delete that line and run:  sudo $INSTALL_SH --only update"
+    else
+      log_ok "UPDATE_CHECK_URL is already set in $ENV_FILE; leaving it."
+    fi
+  elif [[ -n "$check_url" ]]; then
+    env_set "$ENV_FILE" UPDATE_CHECK_URL "$check_url"
+    env_fix_owner "$ENV_FILE"
+    log_ok "The update check follows $check_repo ($check_branch): set UPDATE_CHECK_URL in $ENV_FILE"
+    log_info "The API and the worker read .env when they start, so this takes effect the next time they do (the next update, a reboot, or a restart)."
+  else
+    log_warn "Updates follow $check_repo, which is not on GitHub, so UPDATE_CHECK_URL is not set: the update check reads the project's own version.json,"
+    log_warn "and will announce releases of the project, not of $check_repo. To follow it, set UPDATE_CHECK_URL in $ENV_FILE to a URL that serves its version.json."
+  fi
+fi
+unset check_repo check_branch check_url current_check_url has_check_url
 
 # --- the updater ----------------------------------------------------------------
 # Written beside its destination and renamed into place. The updater may be the
@@ -349,72 +487,39 @@ Unit=${UPDATE_UNIT}.service
 WantedBy=multi-user.target
 UNIT
 
-write_unit "${UPDATE_CHECK_UNIT}.service" <<UNIT
-# Managed by ${APP_NAME}'s installer (scripts/75-setup-updater.sh).
-[Unit]
-Description=${APP_NAME} update check (fetch, compare, write check.json)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-User=root
-StandardInput=null
-Environment=NO_COLOR=1
-Environment=APP_NAME=${APP_NAME}
-ExecStartPre=-/bin/rm -f ${UPDATE_TRIGGER_DIR}/check
-ExecStart=${UPDATE_LIBEXEC} check
-TimeoutStartSec=10min
-SyslogIdentifier=${UPDATE_CHECK_UNIT}
-UNIT
-
-write_unit "${UPDATE_CHECK_UNIT}.path" <<UNIT
-# Managed by ${APP_NAME}'s installer (scripts/75-setup-updater.sh).
-[Unit]
-Description=Start ${APP_NAME}'s update check when the UI asks for one
-
-[Path]
-PathExists=${UPDATE_TRIGGER_DIR}/check
-Unit=${UPDATE_CHECK_UNIT}.service
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-
-# Hourly, ten minutes after boot, with a random delay so a fleet booted
-# together does not hit the repository in the same second.
-write_unit "${UPDATE_CHECK_UNIT}.timer" <<UNIT
-# Managed by ${APP_NAME}'s installer (scripts/75-setup-updater.sh).
-[Unit]
-Description=Check hourly whether a newer ${APP_NAME} release is out
-
-[Timer]
-OnBootSec=10min
-OnUnitActiveSec=1h
-RandomizedDelaySec=10min
-Unit=${UPDATE_CHECK_UNIT}.service
-
-[Install]
-WantedBy=timers.target
-UNIT
+# --- the retired update-check units -------------------------------------------------
+# A pre-release build of one-click updates ran its own hourly check as a timer and
+# a service of their own. The backend's check replaced it, so they are taken down:
+# timer and path first, so nothing starts the service again, then the service
+# (a check is a short oneshot that never runs this installer, so stopping it
+# interrupts nothing that matters), then the files. Nothing to do, and nothing
+# said, on a box that never had them, which is what makes a second run a no-op.
+retired_units=()
+while IFS= read -r unit; do
+  [[ -n "$unit" ]] && retired_units+=("$unit")
+done < <(legacy_check_units)
+if (( ${#retired_units[@]} )); then
+  for unit in "${retired_units[@]}"; do
+    as_root systemctl disable --now "$unit" || log_warn "Could not disable $unit."
+    as_root rm -f -- "$SYSTEMD_UNIT_DIR/$unit"
+  done
+  log_ok "Removed the retired update-check units (${retired_units[*]}); the backend's own check replaced them"
+fi
+unset retired_units
 
 as_root systemctl daemon-reload
 
-# The services are only ever started by their .path/.timer units; those are what
-# get enabled. `enable --now` on one already running is a no-op, which is what
+# The service is only ever started by its .path unit; that is what gets
+# enabled. `enable --now` on one already running is a no-op, which is what
 # makes this safe to run from inside an update.
 if [[ "$UPDATE_ENABLE" == "1" ]]; then
   svc_enable_now "${UPDATE_UNIT}.path"
-  svc_enable_now "${UPDATE_CHECK_UNIT}.path"
-  svc_enable_now "${UPDATE_CHECK_UNIT}.timer"
-  log_ok "One-click updates are on. Check now:  touch $UPDATE_TRIGGER_DIR/check   (as $APP_USER)"
+  log_ok "One-click updates are on: Update now in the web UI (System > Updates) starts ${UPDATE_UNIT}.service"
 else
-  for unit in "${UPDATE_UNIT}.path" "${UPDATE_CHECK_UNIT}.path" "${UPDATE_CHECK_UNIT}.timer"; do
-    as_root systemctl disable --now "$unit" || log_warn "Could not disable $unit."
-  done
-  # After the units are off, so a request that lands in between is never served,
-  # and only trigger/: status.json, check.json, installed.json and the logs are
-  # the record of past runs and stay. --one-file-system and no symlink following
+  as_root systemctl disable --now "${UPDATE_UNIT}.path" || log_warn "Could not disable ${UPDATE_UNIT}.path."
+  # After the unit is off, so a request that lands in between is never served,
+  # and only trigger/: status.json, installed.json and the logs are the record of
+  # past runs and stay. --one-file-system and no symlink following
   # (rm's own rule) keep the removal inside that one directory, which the app
   # user can write into.
   if [[ -e "$UPDATE_TRIGGER_DIR" || -L "$UPDATE_TRIGGER_DIR" ]]; then

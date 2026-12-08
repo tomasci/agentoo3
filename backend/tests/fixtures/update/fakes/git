@@ -12,7 +12,6 @@
 # Knobs, as files in $FAKE_DIR:
 #   git-fetch-fail          the network `fetch` prints this and exits 128
 #   git-fetch-sleep         the network `fetch` sleeps this many seconds first
-#   git-fetch-sleep-second  the same, but only from the second network `fetch` on
 #   git-fetch-noop          the checkout's `fetch` exits 0 without fetching anything
 #   after-merge             a shell script run in the work tree after `merge` has worked
 #   git-log-fail            `log` prints this and exits 128
@@ -41,11 +40,6 @@ if [[ "$sub" == "log" && -f "$FAKE_DIR/git-log-fail" ]]; then
 fi
 if [[ "$sub" == "fetch" && -z "$kind" ]]; then
   if [[ -f "$FAKE_DIR/git-fetch-sleep" ]]; then sleep "$(cat "$FAKE_DIR/git-fetch-sleep")"; fi
-  # only from the second network fetch of a test on: the refresh of check.json after an update
-  if [[ -f "$FAKE_DIR/git-fetch-sleep-second" ]] \
-     && (( $(grep -c $'\tgit-fetch\t' "$FAKE_DIR/calls.log") >= 2 )); then
-    sleep "$(cat "$FAKE_DIR/git-fetch-sleep-second")"
-  fi
   if [[ -f "$FAKE_DIR/git-fetch-fail" ]]; then
     cat "$FAKE_DIR/git-fetch-fail" >&2
     exit 128

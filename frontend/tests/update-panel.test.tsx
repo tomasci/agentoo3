@@ -1,13 +1,14 @@
-// The Updates page's body for one state, with no polling and no fetching of
-// its own: `UpdatePanel` is the page's state laid out, so every state the
-// server can report is rendered here from a plain object — each check state,
-// "updates unsupported", a request file the updater never picked up, every way
-// a run can end (including the failure past the database migration), every
-// phase of one in flight, and the placeholders the updater writes when it
-// could not read its config, which must never be printed.
+// The Updates page's update run for one state, with no polling and no fetching
+// of its own: `UpdatePanel` is the run state laid out, so every state the
+// updater can report is rendered here from a plain object — a request nothing
+// picked up, every way a run can end (including the failure past the database
+// migration), every phase of one in flight, and the placeholders the updater
+// writes when it could not read its config, which must never be printed. The
+// button that starts an update and the notice that stands in for it on an
+// install that cannot (components/update-now.tsx) are rendered here too.
 //
 // The only network is the log tail a finished-badly run shows, and that is the
-// generated `getApiSystemUpdateLog` client replaced through tests/mock-module.ts.
+// generated `getApiUpdatesRunLog` client replaced through tests/mock-module.ts.
 //
 // Rendered inside a private `I18nextProvider` with the real en.json (and
 // ru.json for the Russian cases) rather than the app's global i18next
@@ -22,15 +23,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { I18nextProvider } from 'react-i18next'
 import { mockModule } from './mock-module'
 import {
-  availableCheck,
   iso,
-  makeCheck,
   makeRun,
   makeState,
   PLACEHOLDER_RUN_FIELDS,
   RUN_ID,
-  SHA_CURRENT,
-  SHA_LATEST,
   ZEROS,
 } from './update-state-fixtures'
 
@@ -43,14 +40,17 @@ let logAnswer: () => Promise<{ runId: string; lines: string[]; truncated: boolea
   truncated: false,
 })
 
-await mockModule('@/shared/api/generated/clients/getApiSystemUpdateLog', () => ({
-  getApiSystemUpdateLog: async (options: { query?: { runId?: string; lines?: number } }) => {
+await mockModule('@/shared/api/generated/clients/getApiUpdatesRunLog', () => ({
+  getApiUpdatesRunLog: async (options: { query?: { runId?: string; lines?: number } }) => {
     logCalls.push(options)
     return { data: await logAnswer() }
   },
 }))
 
 const { UpdatePanel } = await import('../src/features/updates/components/update-panel')
+const { UpdateNowButton, UpdateUnsupported } = await import(
+  '../src/features/updates/components/update-now'
+)
 const { runView } = await import('../src/features/updates/lib/run-view')
 const en = (await import('../src/shared/i18n/locales/en.json')).default
 const ru = (await import('../src/shared/i18n/locales/ru.json')).default
@@ -110,12 +110,6 @@ async function render(
     state,
     view: runView(state, false),
     connection: { kind: 'online' },
-    checking: false,
-    checkTimedOut: false,
-    checkError: null,
-    onCheck: () => void calls.push('check'),
-    onUpdate: () => void calls.push('update'),
-    onOpenReadme: () => void calls.push('readme'),
     ...extra,
   }
   await act(async () => {
@@ -146,260 +140,72 @@ const click = async (el: Element | undefined) => {
 }
 const commands = () => [...container.querySelectorAll('code')].map((c) => c.textContent)
 
-// --- header facts ----------------------------------------------------------------
+// --- Update now, and what stands in for it --------------------------------------
 
-test('the facts name the running version, the short commit, the repository and the branch', async () => {
-  await render(makeState())
-  expect(text()).toContain('v1.5.187')
-  expect(commands()).toContain(SHA_CURRENT.slice(0, 7))
-  expect(commands()).toContain('https://github.com/tomasci/agentoo3.git')
-  expect(commands()).toContain('main')
-  // Short, not the whole sha.
-  expect(text()).not.toContain(SHA_CURRENT)
-})
-
-test('an unknown commit and an unconfigured source are left out or said so', async () => {
-  await render(makeState({ current: { version: '1.5.187', sha: null }, source: null }))
-  expect(text()).toContain('v1.5.187')
-  expect(text()).not.toContain('Commit')
-  expect(text()).toContain('Not set up')
-  expect(text()).not.toContain('Branch')
-})
-
-// --- every check state -----------------------------------------------------------
-
-test('up_to_date: "You\'re up to date (vX)", no Update now', async () => {
-  await render(makeState({ check: makeCheck({ state: 'up_to_date' }) }))
-  expect(text()).toContain("You're up to date (v1.5.187)")
-  expect(text()).toContain('Last checked')
-  expect(button('Update now')).toBeUndefined()
-  expect(button('Check for updates')).toBeDefined()
-})
-
-test('available: the version, how far behind, the latest commit and its date, and Update now', async () => {
-  await render(makeState({ check: availableCheck() }))
-  expect(text()).toContain('v1.5.190 is available — 3 commits behind')
-  expect(text()).toContain('feat(updates): one-click updates')
-  expect(text()).toContain('Dec 7, 2026')
-  await click(button('Update now'))
-  expect(calls).toEqual(['update'])
-})
-
-test('available, one commit behind, is singular', async () => {
-  await render(makeState({ check: availableCheck({ behindBy: 1 }) }))
-  expect(text()).toContain('v1.5.190 is available — 1 commit behind')
-})
-
-test('available with no count leaves the count out rather than saying "null commits"', async () => {
-  await render(makeState({ check: availableCheck({ behindBy: null }) }))
-  expect(text()).toContain('v1.5.190 is available')
-  expect(text()).not.toContain('commits behind')
-  expect(text()).not.toContain('null')
-})
-
-test('available with no version on the commit names it by its short sha', async () => {
-  await render(
-    makeState({
-      check: availableCheck({
-        latest: {
-          sha: SHA_LATEST,
-          version: null,
-          committedAt: '2026-12-07T12:00:00.000Z',
-          subject: 'wip',
-        },
-      }),
-    }),
-  )
-  expect(text()).toContain(`v${SHA_LATEST.slice(0, 7)} is available`)
-})
-
-test('install_incomplete: says the last update did not finish, and offers Update now', async () => {
-  await render(makeState({ check: makeCheck({ state: 'install_incomplete' }) }))
-  expect(text()).toContain('The last update did not finish installing')
-  expect(text()).toContain('runs the installer again')
-  await click(button('Update now'))
-  expect(calls).toEqual(['update'])
-})
-
-test('diverged: an explanation, `git status` and the installer, and no Update now', async () => {
-  await render(makeState({ check: makeCheck({ state: 'diverged' }) }))
-  expect(text()).toContain("This install has commits that aren't on main")
-  expect(commands()).toContain('git -C /opt/agentoo status')
-  expect(commands()).toContain('sudo /opt/agentoo/install.sh')
-  expect(button('Update now')).toBeUndefined()
-})
-
-test('dirty: an explanation, `git status` and the installer, and no Update now', async () => {
-  await render(makeState({ check: makeCheck({ state: 'dirty' }) }))
-  expect(text()).toContain('This install has local changes to its files')
-  expect(commands()).toContain('git -C /opt/agentoo status')
-  expect(commands()).toContain('sudo /opt/agentoo/install.sh')
-  expect(button('Update now')).toBeUndefined()
-})
-
-test('wrong_branch: names both branches, gives `git switch`, and the installer', async () => {
-  await render(
-    makeState({
-      check: makeCheck({
-        state: 'wrong_branch',
-        current: { sha: SHA_CURRENT, version: '1.5.187', branch: 'dev' },
-      }),
-    }),
-  )
-  expect(text()).toContain('This install is on dev, but updates come from main')
-  expect(commands()).toContain('git -C /opt/agentoo switch main')
-  expect(commands()).toContain('sudo /opt/agentoo/install.sh')
-  expect(button('Update now')).toBeUndefined()
-})
-
-test('wrong_branch on a detached checkout still says where updates come from', async () => {
-  await render(
-    makeState({
-      check: makeCheck({
-        state: 'wrong_branch',
-        current: { sha: SHA_CURRENT, version: '1.5.187', branch: null },
-      }),
-    }),
-  )
-  expect(text()).toContain('This install is not on main, where updates come from')
-  expect(text()).not.toContain('null')
-})
-
-test('a branch name with shell characters is quoted in the command the reader will copy', async () => {
-  await render(
-    makeState({
-      check: makeCheck({
-        state: 'wrong_branch',
-        source: { repo: 'x', branch: "weird'; rm -rf ~ #" },
-        current: { sha: SHA_CURRENT, version: '1.5.187', branch: 'dev' },
-      }),
-    }),
-  )
-  expect(commands()).toContain("git -C /opt/agentoo switch 'weird'\\''; rm -rf ~ #'")
-})
-
-test('error: shows the updater\'s own message', async () => {
-  await render(
-    makeState({
-      check: makeCheck({
-        state: 'error',
-        error: { code: 'fetch_failed', message: 'Could not reach github.com: timed out' },
-      }),
-    }),
-  )
-  expect(text()).toContain('Could not reach github.com: timed out')
-})
-
-test('no check at all says none has completed, and still offers the check', async () => {
-  await render(makeState({ check: null }))
-  expect(text()).toContain('No check has completed yet.')
-  expect(button('Check for updates')).toBeDefined()
-})
-
-test('the first check\'s placeholder error reads as "none yet", not as a failure', async () => {
-  await render(
-    makeState({
-      check: makeCheck({
-        state: 'error',
-        error: { code: 'no_previous_check', message: 'No check has completed yet.' },
-      }),
-    }),
-  )
-  expect(text()).toContain('No check has completed yet.')
-  expect(container.querySelector('[data-slot="alert"]')).toBeNull()
-})
-
-test('a check that says available for the commit already installed reads as up to date', async () => {
-  // Right after an update succeeds check.json is stale for a moment.
-  await render(
-    makeState({
-      current: { version: '1.5.190', sha: SHA_LATEST },
-      check: availableCheck(),
-    }),
-  )
-  expect(text()).toContain("You're up to date (v1.5.190)")
-  expect(button('Update now')).toBeUndefined()
-})
-
-test('the Check for updates button asks for a check', async () => {
-  await render(makeState())
-  await click(button('Check for updates'))
-  expect(calls).toEqual(['check'])
-})
-
-test('a check in progress shows "Checking for updates…" and disables the button', async () => {
-  await render(makeState({ check: makeCheck({ inProgress: true }) }))
-  expect(text()).toContain('Checking for updates…')
-  expect((button('Check for updates') as HTMLButtonElement).disabled).toBe(true)
-  expect(text()).not.toContain("You're up to date")
-})
-
-test('a check the reader asked for, not yet answered, shows the same', async () => {
-  await render(makeState(), { checking: true })
-  expect(text()).toContain('Checking for updates…')
-  expect((button('Check for updates') as HTMLButtonElement).disabled).toBe(true)
-})
-
-test('a check that did not finish says so, and the button works again', async () => {
-  await render(makeState({ checkRequested: true, checkRequestedAt: iso(-1_000) }), {
-    checkTimedOut: true,
+async function renderNode(node: React.ReactNode, i18n: typeof enI18n = enI18n) {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => {
+    root?.render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>{node}</QueryClientProvider>
+      </I18nextProvider>,
+    )
   })
-  expect(text()).toContain('Check did not finish')
-  expect((button('Check for updates') as HTMLButtonElement).disabled).toBe(false)
+}
+
+test('the Update now button asks for the update when clicked', async () => {
+  await renderNode(<UpdateNowButton onClick={() => void calls.push('update')} />)
+  await click(button('Update now'))
+  expect(calls).toEqual(['update'])
 })
 
-test('a failed request for a check shows why', async () => {
-  await render(makeState(), { checkError: 'The updater is not installed' })
-  expect(text()).toContain('The updater is not installed')
-})
-
-// --- unsupported -----------------------------------------------------------------
-
-test('unsupported: the reason and the terminal fallback, and no buttons that act', async () => {
-  await render(
-    makeState({
-      supported: false,
-      unsupportedReason: 'Updates are turned off here (UPDATE_ENABLE=0).',
-      check: availableCheck(),
-    }),
-  )
+test('unsupported: the reason and the terminal fallback', async () => {
+  await renderNode(<UpdateUnsupported reason="Updates are turned off here (UPDATE_ENABLE=0)." />)
+  expect(text()).toContain("Updating from here isn't available")
   expect(text()).toContain('Updates are turned off here (UPDATE_ENABLE=0).')
   expect(commands()).toContain('sudo /opt/agentoo/install.sh')
-  expect(button('Check for updates')).toBeUndefined()
   expect(button('Update now')).toBeUndefined()
 })
 
-test('unsupported still offers the README, for updating by hand', async () => {
-  await render(makeState({ supported: false, unsupportedReason: 'off' }))
-  await click(button('Open the instructions'))
-  expect(calls).toEqual(['readme'])
+test('unsupported with no reason on record still names the terminal route', async () => {
+  await renderNode(<UpdateUnsupported reason={null} />)
+  expect(text()).toContain("Updating from here isn't available")
+  expect(commands()).toEqual(['sudo /opt/agentoo/install.sh'])
 })
 
-test('the README is reachable from the page when updates are supported too', async () => {
-  await render(makeState())
-  expect(text()).toContain('Update by hand')
-  await click(button('Open the instructions'))
-  expect(calls).toEqual(['readme'])
+test('ru: Update now and the unsupported notice are in Russian, with the same command', async () => {
+  await renderNode(
+    <>
+      <UpdateNowButton onClick={() => {}} />
+      <UpdateUnsupported reason="off" />
+    </>,
+    ruI18n,
+  )
+  expect(button('Обновить сейчас')).toBeDefined()
+  expect(text()).toContain('Обновление отсюда недоступно')
+  expect(commands()).toContain('sudo /opt/agentoo/install.sh')
 })
 
 // --- a request nothing is picking up -----------------------------------------------
 
 const STALE = 'The updater isn\'t picking requests up — is agentoo-update.path enabled?'
 
-test('a check request older than a minute says the updater is not picking requests up', async () => {
-  await render(makeState({ checkRequested: true, checkRequestedAt: iso(-61_000) }))
-  expect(text()).toContain(STALE)
-  expect(commands()).toContain('systemctl status agentoo-update.path')
-})
-
-test('an update request older than a minute says the same', async () => {
+test('an update request older than a minute says the updater is not picking requests up', async () => {
   await render(makeState({ runRequested: true, runRequestedAt: iso(-3 * 60_000) }))
   expect(text()).toContain(STALE)
   expect(commands()).toContain('systemctl status agentoo-update.path')
 })
 
+test('a request time that cannot be read says nothing', async () => {
+  await render(makeState({ runRequested: true, runRequestedAt: 'not a date' }))
+  expect(text()).not.toContain(STALE)
+})
+
 test('a request under a minute old is just waiting, and says nothing', async () => {
-  await render(makeState({ checkRequested: true, checkRequestedAt: iso(-30_000) }))
+  await render(makeState({ runRequested: true, runRequestedAt: iso(-30_000) }))
   expect(text()).not.toContain(STALE)
 })
 
@@ -598,8 +404,6 @@ test('a run that says "running" but stopped reporting: "The updater stopped repo
   await render(makeState({ run: makeRun({ state: 'running', stale: true, heartbeatAt: iso(-10 * 60_000) }) }))
   expect(text()).toContain('The updater stopped reporting progress')
   expect(text()).toContain('last words')
-  // It is not an update in flight: the reader can check, and update, again.
-  expect(button('Check for updates')).toBeDefined()
 })
 
 // --- placeholders ----------------------------------------------------------------
@@ -666,13 +470,11 @@ const labels: [string, string][] = [
   ['constructor', 'Updating'],
 ]
 for (const [phase, label] of labels) {
-  test(`phase "${phase}" reads "${label}", names the versions, and puts the check away`, async () => {
+  test(`phase "${phase}" reads "${label}" and names the versions`, async () => {
     await render(running({ phase }))
     const status = container.querySelector('[aria-live="polite"]')
     expect(status?.textContent).toContain(label)
     expect(text()).toContain('From v1.5.187 to v1.5.190')
-    expect(button('Check for updates')).toBeUndefined()
-    expect(button('Update now')).toBeUndefined()
   })
 }
 
@@ -725,7 +527,6 @@ test('an update asked for and not started yet says it is waiting for the updater
   expect(text()).toContain('Update requested. Waiting for the updater to start…')
   // The previous run's failure is not this update's outcome.
   expect(text()).not.toContain('The update failed')
-  expect(button('Check for updates')).toBeUndefined()
 })
 
 test('while the API is restarting it reads "Restarting…" and not as an error', async () => {
@@ -770,10 +571,10 @@ test('an update asked for, with the API unreachable, says it is reconnecting; wi
   expect(container.querySelector('[role="alert"]')).toBeNull()
 })
 
-test('an API that cannot be reached for no reason the update explains is an error, with the last known state kept', async () => {
+test('an API that cannot be reached for no reason the update explains keeps the last known progress, and leaves the alarm to the page', async () => {
   await render(running({ phase: 'installing' }), { connection: { kind: 'offline' } })
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Can't reach agentoo")
   expect(container.querySelector('[aria-live="polite"]')?.textContent).toContain('Updating')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
 })
 
 // --- Russian ---------------------------------------------------------------------
@@ -829,19 +630,4 @@ test('ru: waiting for the install lock, reconnecting, and the locked refusal are
   )
   expect(text()).toContain('lock held')
   expect(text()).toContain('Попробуйте ещё раз, когда он завершится.')
-})
-
-test('ru: the check states are in Russian and carry the same commands', async () => {
-  await render(makeState({ check: availableCheck() }), {}, ruI18n)
-  expect(text()).toContain('Доступна v1.5.190 — отставание на 3 коммита')
-  expect(button('Обновить сейчас')).toBeDefined()
-  await act(async () => {
-    root?.unmount()
-  })
-  root = null
-  container.remove()
-
-  await render(makeState({ check: makeCheck({ state: 'dirty' }) }), {}, ruI18n)
-  expect(commands()).toContain('git -C /opt/agentoo status')
-  expect(commands()).toContain('sudo /opt/agentoo/install.sh')
 })

@@ -1,13 +1,16 @@
-// The Updates page, through the real route tree and shell: the System
-// sidebar's Updates item navigates to `/updates`, is marked current there (and
-// only there), and the page it lands on is `UpdatesPage`, read from the
-// server's `GET /api/system/update`.
+// The combined Updates page through the real route tree and shell: one
+// `/updates` route and one System sidebar item, and the page reads both of its
+// answers — the server's check (`GET /api/updates`) for the versions and the
+// run state (`GET /api/updates/run`) for whether Update now is offered —
+// exactly once each on a direct load, then offers the update inside the shell.
 //
-// Mounted the way tests/usage-route-verify.test.tsx mounts the shell (memory
-// history, seeded query cache), with the update client replaced through
-// tests/mock-module.ts. Links are matched by `href` rather than by label,
-// because the shell reads the app's global i18next singleton, whose language
-// depends on which test file initialised it first.
+// The sidebar item, the tab it lands in and "How to update" opening the shell's
+// README drawer are tests/updates-route-verify.test.tsx's; this file is what
+// the second endpoint adds. Mounted the way that one is (memory history,
+// seeded query cache), with both clients replaced through tests/mock-module.ts.
+// The page is matched by the versions it shows and the shell by `href`, rather
+// than by label, because the shell reads the app's global i18next singleton,
+// whose language depends on which test file initialised it first.
 
 import { afterAll, afterEach, expect, test } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -15,15 +18,24 @@ import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/rea
 import { Provider as JotaiProvider } from 'jotai'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import en from '../src/shared/i18n/locales/en.json'
+import ru from '../src/shared/i18n/locales/ru.json'
 import { mockModule } from './mock-module'
-import { availableCheck, makeState } from './update-state-fixtures'
+import { makeState, makeStatus } from './update-state-fixtures'
 
-let updateCalls = 0
+let statusCalls = 0
+let runCalls = 0
 
-await mockModule('@/shared/api/generated/clients/getApiSystemUpdate', () => ({
-  getApiSystemUpdate: async () => {
-    updateCalls += 1
-    return { data: makeState({ check: availableCheck() }) }
+await mockModule('@/shared/api/generated/clients/getApiUpdates', () => ({
+  getApiUpdates: async () => {
+    statusCalls += 1
+    return { data: makeStatus({ currentVersion: '7.7.701', latestVersion: '7.7.709' }) }
+  },
+}))
+await mockModule('@/shared/api/generated/clients/getApiUpdatesRun', () => ({
+  getApiUpdatesRun: async () => {
+    runCalls += 1
+    return { data: makeState({ current: { version: '7.7.701', sha: null } }) }
   },
 }))
 
@@ -51,7 +63,8 @@ const settle = async () => {
 }
 
 async function mount(path: string) {
-  updateCalls = 0
+  statusCalls = 0
+  runCalls = 0
   problems.length = 0
   container = document.createElement('div')
   document.body.append(container)
@@ -101,46 +114,44 @@ afterEach(async () => {
   container.remove()
 })
 
-const sidebarLink = (href: string) =>
-  container.querySelector(
-    `[data-slot="sidebar-content"] a[href="${href}"]`,
-  ) as HTMLAnchorElement | null
+const sidebarLinks = () =>
+  [...container.querySelectorAll<HTMLAnchorElement>('[data-slot="sidebar-content"] a')]
+const main = () => container.querySelector('main')
+const dialog = () => document.body.querySelector('[role="alertdialog"]')
 
-test('clicking the System sidebar Updates item lands on /updates, marks it current, and renders the page', async () => {
-  await mount('/sessions')
-  const updates = sidebarLink('/updates')
-  expect(updates).not.toBeNull()
-  expect(updates?.getAttribute('aria-current')).toBeNull()
-  expect(updateCalls).toBe(0)
+test('a direct load of /updates reads the check and the run state once each, and offers Update now beside Check now', async () => {
+  await mount('/updates')
+  expect(router.state.location.pathname).toBe('/updates')
+  expect(statusCalls).toBe(1)
+  expect(runCalls).toBe(1)
+  // The versions come from the check; the button from the run state.
+  expect(main()?.textContent).toContain('7.7.701')
+  expect(main()?.textContent).toContain('7.7.709')
+  const labels = [...(main()?.querySelectorAll('button') ?? [])].map((b) => b.textContent?.trim())
+  expect(labels).toContain(en.updates.updateNow)
+  expect(labels).toContain(en.updates.page.checkNow)
+  expect(labels).toContain(en.updates.open)
+  expect(problems).toEqual([])
+})
 
+test('the System sidebar has one Updates item', async () => {
+  await mount('/updates')
+  const hrefs = sidebarLinks().map((a) => a.getAttribute('href'))
+  expect(hrefs.filter((h) => h === '/updates')).toHaveLength(1)
+})
+
+test('Update now asks for confirmation inside the shell, and asks the server for nothing yet', async () => {
+  await mount('/updates')
+  // Either language's label: the shell's i18next singleton may be in either.
+  const labels = [en.updates.updateNow, ru.updates.updateNow]
+  const updateNow = [...(main()?.querySelectorAll('button') ?? [])].find((b) =>
+    labels.includes(b.textContent?.trim() ?? ''),
+  )
+  expect(updateNow).toBeDefined()
   await act(async () => {
-    updates?.click()
+    updateNow?.click()
   })
   await settle()
-
-  expect(router.state.location.pathname).toBe('/updates')
-  expect(sidebarLink('/updates')?.getAttribute('aria-current')).toBe('page')
-  expect(sidebarLink('/updates')?.hasAttribute('data-active')).toBe(true)
-  expect(sidebarLink('/telegram')?.getAttribute('aria-current')).toBeNull()
-  expect(updateCalls).toBe(1)
-  // The page's own markup: the versions it read (language-independent, for
-  // the reason in the header).
-  expect(container.textContent).toContain('v1.5.187')
-  expect(container.textContent).toContain('v1.5.190')
+  expect(dialog()).not.toBeNull()
   expect(problems).toEqual([])
-})
-
-test('a direct load of /updates renders the page with the Updates item current', async () => {
-  await mount('/updates')
-  expect(sidebarLink('/updates')?.getAttribute('aria-current')).toBe('page')
-  expect(container.textContent).toContain('v1.5.190')
-  expect(updateCalls).toBe(1)
-  expect(problems).toEqual([])
-})
-
-test('/updates is a System-tab page: the System sidebar, not a project one, is showing', async () => {
-  await mount('/updates')
-  expect(sidebarLink('/telegram')).not.toBeNull()
-  expect(sidebarLink('/updates')).not.toBeNull()
-  expect(router.state.location.pathname).toBe('/updates')
 })

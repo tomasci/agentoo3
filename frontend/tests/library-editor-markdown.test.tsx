@@ -147,6 +147,14 @@ await mockModule('@/shared/api/generated/clients/getApiLibraryAgents', () => ({
 await mockModule('@/shared/api/generated/clients/getApiLibrarySkills', () => ({
   getApiLibrarySkills: async () => ({ data: [] }),
 }))
+// The editors list an item's earlier versions; without these the lists were
+// asked of http://localhost/ — the live agentoo on a box that runs one.
+await mockModule('@/shared/api/generated/clients/getApiLibraryAgentsNameVersions', () => ({
+  getApiLibraryAgentsNameVersions: async () => ({ data: [] }),
+}))
+await mockModule('@/shared/api/generated/clients/getApiLibrarySkillsNameVersions', () => ({
+  getApiLibrarySkillsNameVersions: async () => ({ data: [] }),
+}))
 
 const { AgentEditorPage } = await import('../src/features/library/components/agent-editor-page')
 const { SkillEditorPage } = await import('../src/features/library/components/skill-editor-page')

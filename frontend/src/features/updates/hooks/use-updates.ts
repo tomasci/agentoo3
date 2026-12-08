@@ -1,248 +1,61 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { getApiNotificationsQueryKey } from '@/shared/api/generated/hooks/useGetApiNotifications'
 import {
-  getApiSystemUpdateQueryKey,
-  getApiSystemUpdateQueryOptions,
-} from '@/shared/api/generated/hooks/useGetApiSystemUpdate'
-import { postApiSystemUpdateCheckMutationOptions } from '@/shared/api/generated/hooks/usePostApiSystemUpdateCheck'
-import { postApiSystemUpdateRunMutationOptions } from '@/shared/api/generated/hooks/usePostApiSystemUpdateRun'
-import { advanceCheckWatch, NEW_CHECK_PROGRESS } from '../lib/check'
-import { errorCode, errorMessage, isServerGone } from '../lib/outage'
-import { restartUnderway } from '../lib/run-phase'
-import { isUpdating, type RunView, runView, shouldPoll } from '../lib/run-view'
-import {
-  CHECK_TIMEOUT_MS,
-  pollDelayMs,
-  RESTART_WINDOW_MS,
-  RUN_START_TIMEOUT_MS,
-} from '../lib/timing'
-import type { UpdateState } from '../model/types'
-
-/** Whether the page can currently reach the server, and if not, why that is
- *  or is not alarming. `slow` is set once an expected outage has outlasted
- *  `RESTART_WINDOW_MS`. */
-export type Connection =
-  | { kind: 'online' }
-  /** Unreachable while an update is at, or past, the restart of the API. Expected. */
-  | { kind: 'restarting'; slow: boolean }
-  /** Unreachable earlier in an update, which restarts Redis and reloads nginx
-   *  on the way. Just as expected, and worded less specifically. */
-  | { kind: 'reconnecting'; slow: boolean }
-  /** Unreachable with no update in flight. Not expected. */
-  | { kind: 'offline' }
+  getApiUpdatesQueryKey,
+  getApiUpdatesQueryOptions,
+} from '@/shared/api/generated/hooks/useGetApiUpdates'
+import { postApiUpdatesCheckMutationOptions } from '@/shared/api/generated/hooks/usePostApiUpdatesCheck'
 
 /**
- * The update state, read fresh every time the page mounts. Whether and how
- * fast it is re-read afterwards is `useUpdates`'s call, not a fixed interval
- * here — most of the time nothing is happening and nothing should be polling.
- * `retry: false` because failing reads are handled by that polling, which
- * backs off and keeps going; a retry inside the query would only hide how
- * long the server has been gone.
+ * The server's last update check, as a page can show it. The check itself runs
+ * in a worker (once at boot, then hourly), so this is a plain read — polled
+ * once a minute, and not while the tab is backgrounded, only so a page left
+ * open does not keep saying "up to date" next to a bell that has already
+ * learned of a release (the bell polls every 15s, see `useNotifications`). A
+ * minute is plenty: nothing here changes more often than the hourly check or
+ * the reader's own Check now, and the latter writes its answer straight into
+ * this cache.
  */
-export function useUpdateState() {
-  return useQuery({ ...getApiSystemUpdateQueryOptions(), staleTime: 0, retry: false })
+export function useUpdateStatus() {
+  return useQuery({
+    ...getApiUpdatesQueryOptions(),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  })
 }
 
 /**
- * Calls `refetch` every `pollDelayMs` while `active`, one request at a time
- * (the next wait starts when the last answer, or failure, arrives), backing
- * off while it fails and snapping back to the normal interval on a success.
- * A `setInterval` would pile requests up behind a server that is slow to
- * answer, which is exactly what one in the middle of a restart is.
- */
-function usePoll(active: boolean, refetch: () => Promise<{ isError: boolean }>) {
-  useEffect(() => {
-    if (!active) return
-    let stopped = false
-    let failures = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const tick = async () => {
-      const result = await refetch()
-      if (stopped) return
-      failures = result.isError ? failures + 1 : 0
-      timer = setTimeout(tick, pollDelayMs(failures))
-    }
-    timer = setTimeout(tick, pollDelayMs(0))
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [active, refetch])
-}
-
-/** Whether `windowMs` has passed since `startedAt` (a `Date.now()` value);
- *  false for `null`. A timer, not arithmetic at render time, so the answer
- *  flips on its own without waiting for something else to re-render. */
-function useExpired(startedAt: number | null, windowMs: number): boolean {
-  const [expired, setExpired] = useState(false)
-  useEffect(() => {
-    if (startedAt === null) {
-      setExpired(false)
-      return
-    }
-    const remaining = startedAt + windowMs - Date.now()
-    if (remaining <= 0) {
-      setExpired(true)
-      return
-    }
-    setExpired(false)
-    const timer = setTimeout(() => setExpired(true), remaining)
-    return () => clearTimeout(timer)
-  }, [startedAt, windowMs])
-  return expired
-}
-
-/** When the current run of failed reads began, or `null` while reads work. */
-function useFailingSince(failed: boolean, errorUpdatedAt: number): number | null {
-  const [since, setSince] = useState<number | null>(null)
-  useEffect(() => {
-    setSince((previous) => (failed ? (previous ?? errorUpdatedAt) : null))
-  }, [failed, errorUpdatedAt])
-  return since
-}
-
-/**
- * Everything the Updates page does with the server: the state, the two things
- * it can ask for, and the waiting in between.
+ * POST /updates/check — a check run now, which can take several seconds and
+ * answers 200 even when the check itself failed (`lastCheckOk: false`), so
+ * `isError` here means the request failed, not the check.
  *
- * Both asks are the same shape — a POST that only records a request (202), a
- * state that changes some time later, and a page that has to notice. What is
- * easy to get wrong is the middle: the updater deletes its request file
- * *before* it writes any progress, so for a moment the state shows neither
- * "requested" nor the new work, and a page that polled only while something
- * was visibly pending would stop there and show a stale answer as the result.
- * So the page remembers what it asked for (`watch`, `awaiting`) and keeps
- * going until it has seen the answer or run out of patience.
+ * Writes the answer straight into GET /updates' own cache rather than
+ * refetching, the same idiom `useMarkNotificationsRead` (features/
+ * notifications/hooks/use-notifications.ts) uses and for the same reason: the
+ * response already *is* the status after the check. `onSuccess` first cancels
+ * any GET /updates still in flight — the minute poll can be outstanding when
+ * this lands, and its snapshot was read before the check ran, so it could
+ * resolve afterwards and put the old "last checked" back over the fresh one.
+ *
+ * `onSettled` invalidates the bell's feed: a check that just found a release
+ * is what makes the server add the `update` item, and the bell should light
+ * now rather than on its next 15s poll. That is the one place this feature
+ * reaches into another's cache, through the generated key (not the
+ * notifications feature's internals). It also runs on failure, where the
+ * request may have got as far as the server before it died, so the updates
+ * status is refetched too rather than trusted as it was.
  */
-export function useUpdates() {
-  const { t } = useTranslation()
+export function useCheckForUpdates() {
   const queryClient = useQueryClient()
-  const query = useUpdateState()
-  const state: UpdateState | undefined = query.data
-
-  const checkMutation = useMutation(postApiSystemUpdateCheckMutationOptions())
-  const runMutation = useMutation(postApiSystemUpdateRunMutationOptions())
-
-  // A check the reader asked for and has no answer to yet. `progress` is what
-  // has been seen of it; a ref because it is only read when the next state
-  // arrives, never rendered.
-  const [watch, setWatch] = useState<{ askedAt: number } | null>(null)
-  const [checkTimedOut, setCheckTimedOut] = useState(false)
-  const progress = useRef(NEW_CHECK_PROGRESS)
-  // An update the reader asked for and whose run has not appeared yet.
-  const [awaiting, setAwaiting] = useState<{ since: number; baselineRunId: string | null } | null>(
-    null,
-  )
-
-  const awaitingExpired = useExpired(awaiting?.since ?? null, RUN_START_TIMEOUT_MS)
-  const awaitingRun =
-    awaiting !== null && !awaitingExpired && (state?.run?.runId ?? null) === awaiting.baselineRunId
-
-  usePoll(
-    shouldPoll(state, { failed: query.isError, watchingCheck: watch !== null, awaitingRun }),
-    query.refetch,
-  )
-
-  // Each new read is a chance for the watched check to have finished.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `dataUpdatedAt` is the trigger, not a value read here — structural sharing keeps `state` the same object across identical reads, and a second identical read is exactly what the "one more quiet poll" rule counts.
-  useEffect(() => {
-    if (!watch || !state) return
-    const next = advanceCheckWatch(progress.current, state, watch.askedAt)
-    progress.current = next.progress
-    if (next.done) setWatch(null)
-  }, [watch, state, query.dataUpdatedAt])
-
-  const checkExpired = useExpired(watch?.askedAt ?? null, CHECK_TIMEOUT_MS)
-  useEffect(() => {
-    if (watch && checkExpired) {
-      setWatch(null)
-      setCheckTimedOut(true)
-    }
-  }, [watch, checkExpired])
-
-  const view: RunView | null = state ? runView(state, awaitingRun) : null
-
-  // Whether an unreachable API is expected hangs on whether an update is in
-  // flight at all, not on which phase it was last seen in: the installer
-  // restarts Redis and reloads nginx while `installing`, and restarts the API
-  // itself about a second after writing `restarting`, so the last state the
-  // page read is often one that precedes the outage it is looking at. The
-  // state is the last good read — a failed read leaves it in place.
-  const failingSince = useFailingSince(query.isError, query.errorUpdatedAt)
-  const restartWindowOver = useExpired(failingSince, RESTART_WINDOW_MS)
-  const connection: Connection = !query.isError
-    ? { kind: 'online' }
-    : !isServerGone(query.error) || !view || !isUpdating(view)
-      ? { kind: 'offline' }
-      : view.kind === 'running' && restartUnderway(view.run)
-        ? { kind: 'restarting', slow: restartWindowOver }
-        : { kind: 'reconnecting', slow: restartWindowOver }
-
-  const refresh = useCallback(() => {
-    void query.refetch()
-  }, [query.refetch])
-
-  const startCheck = () => {
-    const askedAt = Date.now()
-    setCheckTimedOut(false)
-    checkMutation.mutate(undefined, {
-      onSuccess: (data) => {
-        queryClient.setQueryData(getApiSystemUpdateQueryKey(), data)
-        progress.current = NEW_CHECK_PROGRESS
-        setWatch({ askedAt })
-      },
-      // 503 `update_unsupported` is the one that matters: the state says so,
-      // and the page should switch to saying it.
-      onError: refresh,
-    })
-  }
-
-  /** `onStarted` runs once the update is under way *or already was*: the two
-   *  outcomes after which the confirmation has nothing left to say. */
-  const startRun = (onStarted?: () => void) => {
-    runMutation.mutate(undefined, {
-      onSuccess: (data) => {
-        queryClient.setQueryData(getApiSystemUpdateQueryKey(), data)
-        setAwaiting({ since: Date.now(), baselineRunId: data.run?.runId ?? null })
-        onStarted?.()
-      },
-      onError: (error) => {
-        refresh()
-        // A 409 means an update is already running or requested — that is not
-        // a failure, it is the thing the reader wanted, and the state read
-        // above is what shows it. A 503 means updating is not available here,
-        // which the same read turns into the page saying so. Anything else is
-        // shown as the failure it is, in the dialog, so it can be tried again.
-        const code = errorCode(error)
-        if (code === 'update_running' || code === 'update_unsupported') onStarted?.()
-      },
-    })
-  }
-
-  const handledByState =
-    runMutation.isError &&
-    ['update_running', 'update_unsupported'].includes(errorCode(runMutation.error) ?? '')
-
-  return {
-    isPending: query.isPending,
-    loadError: query.isError && !state ? query.error : null,
-    state,
-    view,
-    connection,
-    checking: checkMutation.isPending || watch !== null,
-    checkTimedOut,
-    checkError: checkMutation.isError
-      ? errorMessage(checkMutation.error, t('updates.check.requestFailed'))
-      : null,
-    runPending: runMutation.isPending,
-    runError:
-      runMutation.isError && !handledByState
-        ? errorMessage(runMutation.error, t('updates.confirm.requestFailed'))
-        : null,
-    startCheck,
-    startRun,
-    resetRun: runMutation.reset,
-    refresh,
-  }
+  return useMutation({
+    ...postApiUpdatesCheckMutationOptions(),
+    onSuccess: async (data) => {
+      await queryClient.cancelQueries({ queryKey: getApiUpdatesQueryKey() })
+      queryClient.setQueryData(getApiUpdatesQueryKey(), data)
+    },
+    onSettled: (_data, error) => {
+      void queryClient.invalidateQueries({ queryKey: getApiNotificationsQueryKey() })
+      if (error) void queryClient.invalidateQueries({ queryKey: getApiUpdatesQueryKey() })
+    },
+  })
 }
