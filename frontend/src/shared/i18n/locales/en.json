@@ -195,6 +195,7 @@
     "projectLibrary": "Agents & skills",
     "system": "System",
     "configuration": "Configuration",
+    "updates": "Updates",
     "ideas": "Ideas",
     "automations": "Automations",
     "projectSettings": "Settings",
@@ -1663,13 +1664,32 @@
     }
   },
   "updates": {
-    "availableTitle": "Update available",
-    "availableDescription": "agentoo {{version}} is out — you're on {{current}}. Time to update.",
     "open": "How to update",
     "drawerTitle": "Updating agentoo",
     "drawerDescription": "From the project README",
     "readmeLabel": "Project README",
-    "close": "Close"
+    "close": "Close",
+    "page": {
+      "heading": "Updates",
+      "lead": "agentoo checks for a new release every hour; you can also check right now.",
+      "summaryHeading": "Version check",
+      "current": "Running version",
+      "latest": "Latest release",
+      "latestUnknown": "Not known yet",
+      "status": "Status",
+      "available": "Update available",
+      "upToDate": "Up to date",
+      "unknown": "Unknown",
+      "lastChecked": "Last checked",
+      "never": "Never",
+      "lastResult": "Last result",
+      "resultOk": "Succeeded",
+      "resultFailed": "Failed: {{error}}",
+      "checkNow": "Check now",
+      "checking": "Checking…",
+      "checkFailed": "Could not run the check",
+      "loadFailed": "Could not load update status"
+    }
   },
   "notifications": {
     "bell": "Notifications",
@@ -1683,7 +1703,12 @@
     "unread": "Unread",
     "truncated": "Showing the most recent only",
     "allSessions": "All sessions",
-    "allSuggestions": "All suggestions"
+    "allSuggestions": "All suggestions",
+    "update": {
+      "title": "Update {{version}} available",
+      "description": "You're on {{current}}",
+      "howTo": "How to update"
+    }
   },
   "telegram": {
     "heading": "Telegram",

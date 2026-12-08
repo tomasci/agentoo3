@@ -1,6 +1,9 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 
+const DEFAULT_UPDATE_CHECK_URL =
+  'https://raw.githubusercontent.com/tomasci/agentoo3/refs/heads/main/version.json'
+
 // Parsed once at boot: a missing DATABASE_URL should stop the process here with
 // a clear message, not surface as `undefined` on the first query.
 const schema = z.object({
@@ -153,6 +156,21 @@ const schema = z.object({
       message: 'TELEGRAM_API_BASE_URL must be an http(s) URL',
     })
     .transform((v) => (v === '' ? undefined : v)),
+
+  // The version.json the worker's hourly update check reads (features/updates/,
+  // and backend/README.md's "Updates" section). Blank (the default, and what a
+  // blank line in .env parses to) means the project's own file on GitHub, so
+  // nothing needs setting in production and scripts/gen-api-client.sh needs no
+  // placeholder. Exists so a developer can point it at a mocked version.json to
+  // watch the bell notification appear; whatever it names is only ever fetched
+  // with a plain GET, nothing is sent to it.
+  UPDATE_CHECK_URL: z
+    .string()
+    .default('')
+    .refine((v) => v === '' || /^https?:\/\/[^\s/]+/i.test(v), {
+      message: 'UPDATE_CHECK_URL must be an http(s) URL',
+    })
+    .transform((v) => (v === '' ? DEFAULT_UPDATE_CHECK_URL : v)),
 
   // Docker feature: running a project's Dockerfile/compose IS arbitrary code
   // execution on the host (see backend/README.md's own paragraph on this),

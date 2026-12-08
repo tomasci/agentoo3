@@ -9,12 +9,15 @@ import { logger } from '@/lib/logger'
 import {
   enqueueDbBackup,
   enqueueEditorReap,
+  enqueueUpdateCheck,
   ensureAttachmentsGcSchedule,
   ensureAutomationSweepSchedule,
   ensureDbBackupSchedule,
   ensureEditorReapSchedule,
   ensureIdeaHandoffSweepSchedule,
   ensureTurnReconcileSchedule,
+  ensureUpdateCheckSchedule,
+  UPDATE_CHECK_BOOT_DELAY_MS,
 } from '@/queue'
 import { startAttachmentsGcWorker } from '@/queue/attachments-gc.worker'
 import { startAutomationSweepWorker } from '@/queue/automation-sweep.worker'
@@ -28,6 +31,7 @@ import { startProjectSetupWorker } from '@/queue/project-setup.worker'
 import { startSessionCompactionWorker } from '@/queue/session-compaction.worker'
 import { startSessionRunWorker } from '@/queue/session-run.worker'
 import { reconcileTurns, startTurnReconcileWorker } from '@/queue/turn-reconcile.worker'
+import { startUpdateCheckWorker } from '@/queue/update-check.worker'
 
 // What max_concurrent_sessions falls back to absent a saved override;
 // startUnderSessionConcurrency (started inside startSessionRunWorker) logs the
@@ -52,6 +56,8 @@ const workers = [
   startAutomationSweepWorker(),
   // Scheduled Postgres backups — see features/backups/service.ts.
   startDbBackupWorker(),
+  // The hourly "is a newer release out" check — see features/updates/service.ts.
+  startUpdateCheckWorker(),
 ]
 
 // Idempotent — see ensureAttachmentsGcSchedule's own comment — so running it
@@ -64,6 +70,8 @@ await ensureEditorReapSchedule()
 await ensureAutomationSweepSchedule()
 // Upserts the daily backup, or removes it when BACKUPS_ENABLED is off.
 await ensureDbBackupSchedule()
+// The hourly update check. Upserted, so safe on every boot.
+await ensureUpdateCheckSchedule()
 
 // The other reconciliation trigger, alongside the schedule above: run once
 // right now, for whatever piled up while nothing was sweeping at all — most
@@ -120,6 +128,19 @@ if (env.BACKUPS_ENABLED) {
     'Database backups are disabled (BACKUPS_ENABLED=false): nothing is backing up the database',
   )
 }
+
+// One update check shortly after start, so a freshly installed or restarted
+// box does not wait up to an hour to learn it is behind. Delayed rather than
+// immediate (UPDATE_CHECK_BOOT_DELAY_MS), and reason 'boot' so the job skips
+// itself when the schedule above already fetched a moment ago — a first-time
+// `every` scheduler fires at once. No fixed jobId: see enqueueUpdateCheck.
+await enqueueUpdateCheck({ reason: 'boot' }, { delayMs: UPDATE_CHECK_BOOT_DELAY_MS }).catch(
+  (error) => {
+    logger.error(
+      `Update check at boot failed to enqueue: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  },
+)
 
 async function shutdown(signal: string) {
   logger.info(`${signal} received, draining workers`)

@@ -44,9 +44,11 @@ const changelog = mergeChangelogMarkdown(
 
 // The update drawer (features/updates) renders the repo root's README.md, so
 // the update instructions are written once, for GitHub, and never copied into
-// the app. Read here at config-load time for the same reason the changelog is
-// (see above): `define` bakes the text into the bundle, so there is nothing
-// to fetch at runtime and no second copy to fall out of date.
+// the app. The drawer is opened from the notification bell's update row and
+// from the System → Updates page. Read here at config-load time for the same
+// reason the changelog is (see above): `define` bakes the text into the
+// bundle, so there is nothing to fetch at runtime and no second copy to fall
+// out of date.
 const readmePath = fileURLToPath(new URL('../README.md', import.meta.url))
 const readmeText = readFileSync(readmePath, 'utf8')
 

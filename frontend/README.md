@@ -360,38 +360,44 @@ bar — because it opens in its own browser tab, not inside the workspace.
 
 A bell sits at the right-hand end of the tab bar (`features/notifications`,
 mounted once in `TabBar`, after both its `nav`s), the same reasoning as the
-status bar at the other end of the shell: unchecked session results and
-learning suggestions awaiting review are not any one project's business, so
-the control that surfaces them belongs to the shell, not a route — it shows
-on every page, every tab, system or project. It carries a small dot while
-anything in its feed is unread and nothing else — no count, anywhere, on
+status bar at the other end of the shell: unchecked session results, learning
+suggestions awaiting review and a newer release are not any one project's
+business, so the control that surfaces them belongs to the shell, not a
+route — it shows on every page, every tab, system or project. It carries a
+small dot while anything in its feed is unread and nothing else — no count, anywhere, on
 purpose, the same restraint the status bar already applies to SSH keys.
 Read state lives on the server (`GET`/`POST /api/notifications`): opening the
 panel marks what it just showed as read there, not in `localStorage` or a
 Jotai atom, so it agrees with whatever else is reading the same feed rather
 than keeping its own second opinion.
 
-`features/updates` tells the reader a newer release is out. Once, five seconds
-after `Shell` mounts, and then every hour, the browser fetches the repo's
-`version.json` from `raw.githubusercontent.com` (`VERSION_URL` in
-`lib/update-check.ts` — a plain cross-origin `fetch`, no backend involved) and
-compares it, numerically major → minor → build (`shared/lib/version.ts`, the
-same comparison `features/health`'s version-skew banner uses), with
-`env.appVersion`. If it is newer, one toast appears through the same `toast` as
-everything else — `timeout: 0`, so a once-per-release notice is not lost —
-whose action button opens a bottom `Drawer` rendering the repo-root
-`README.md` through `Markdown`, where the update instructions live. The toast
-stays after the click, so the drawer can be reopened until the reader closes
-the toast with its own X. The newest version already announced is kept in
-`localStorage['agentoo:update-notified-version']` and read fresh on every
-check, so the same release never notifies twice — not on the next hour, not
-after a reload, not in a second open tab — while a later one still does. A
-failed request (offline, GitHub down, an unexpected body) is a log line and a
-retry next hour, never an error on screen. `UpdateCheck` is mounted once in
-`Shell`, next to `WhatsNewScreen`, so the bare editor launcher never runs the
-check. The README text is not fetched or copied: `vite.config.ts` reads
-`../README.md` at config-load time and `define`s it as `__README__`, the same
-way `__CHANGELOG__` works (`tests/setup.ts` seeds it for `bun test`).
+`features/updates` tells the reader a newer release is out, and the browser
+does none of the finding out: the check runs on the server (a worker, once at
+boot and then hourly — see backend/README.md "Updates"), so it happens whether
+or not anyone has a tab open, and a failed check is recorded there rather than
+retried from here. What the frontend has is three small pieces that
+read the result. The bell (`features/notifications`) gets an `update` item in
+its feed — the version, once per version, unread until the panel has shown it,
+like any other row. Unlike the session and suggestion rows it is not a link:
+it carries a "How to update" button that closes the panel and opens a bottom
+`Drawer` rendering the repo-root `README.md` through `Markdown`, where the
+update instructions live. The System → Updates page (`/updates`, last in the
+system sidebar; `GET /api/updates`, re-read every minute) shows the running
+version against the latest one the server found, when it last checked and how
+that went, with a Check now button (`POST /api/updates/check`, which can take
+several seconds and answers 200 even when the check itself failed) and the same
+"How to update" button, emphasised while an update is available. A manual check
+writes its answer straight into the page's cache and refreshes the bell's feed,
+so a release it finds lights the bell at once. `UpdateReadmeDrawer` is mounted
+once in `Shell`, next to `WhatsNewScreen`, so the bare editor launcher never
+carries it; both openers reach it through `useOpenUpdateDrawer()` rather than the
+atom behind it, which stays internal to the feature. The page shows the
+server's own `currentVersion` and `updateAvailable`: no version comparison
+happens in the browser for this (`shared/lib/version.ts` is now only what
+`features/health`'s version-skew banner uses). The README text is not fetched
+or copied: `vite.config.ts` reads `../README.md` at config-load time and
+`define`s it as `__README__`, the same way `__CHANGELOG__` works
+(`tests/setup.ts` seeds it for `bun test`).
 
 Below `md` (768px), the sidebar becomes shadcn's `Sheet`, opened by a
 `SidebarTrigger` in the tab bar and closed again on every navigation, so a tap
@@ -468,6 +474,7 @@ TanStack Router, defined in code rather than by file convention
 | `/projects/$projectId/automations` | that project's automations: a name, cron schedule, prompt and the session settings each run starts with |
 | `/projects/$projectId/automations/$automationId` | one automation's settings and run history |
 | `/ssh-keys` | SSH keys |
+| `/updates` | System → Updates: the running version against the latest release, when the server last checked, Check now |
 
 `/sessions` (`features/sessions/components/sessions-dashboard-page.tsx`) is
 three lists, not one: **Running** (status `running` or `queued`, right now,

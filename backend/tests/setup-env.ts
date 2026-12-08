@@ -69,3 +69,12 @@ process.env.ATTACHMENTS_DIR = TEST_ATTACHMENTS_DIR
 // should ever reach that default, so this makes sure it cannot.
 export const TEST_BACKUPS_DIR = `/tmp/agentoo-test-backups-${process.pid}`
 process.env.BACKUPS_DIR = TEST_BACKUPS_DIR
+
+// Somewhere nothing answers, so no test — and no child spawned with this
+// process's environment — can ever fetch the real version.json from GitHub.
+// `@/env` turns a blank UPDATE_CHECK_URL into the GitHub default, so blank
+// counts as unset here too (a `.env` line `UPDATE_CHECK_URL=` would otherwise
+// slip through). Port 1 on loopback refuses at once rather than hanging.
+if (!process.env.UPDATE_CHECK_URL) {
+  process.env.UPDATE_CHECK_URL = 'http://127.0.0.1:1/version.json'
+}

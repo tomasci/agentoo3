@@ -195,6 +195,7 @@
     "projectLibrary": "Агенты и навыки",
     "system": "Система",
     "configuration": "Настройки",
+    "updates": "Обновления",
     "ideas": "Идеи",
     "automations": "Автоматизации",
     "projectSettings": "Настройки",
@@ -1675,13 +1676,32 @@
     }
   },
   "updates": {
-    "availableTitle": "Доступно обновление",
-    "availableDescription": "Вышел agentoo {{version}}, у вас {{current}}. Пора обновиться.",
     "open": "Как обновить",
     "drawerTitle": "Обновление agentoo",
     "drawerDescription": "Из README проекта",
     "readmeLabel": "README проекта",
-    "close": "Закрыть"
+    "close": "Закрыть",
+    "page": {
+      "heading": "Обновления",
+      "lead": "agentoo проверяет, не вышла ли новая версия, раз в час; можно проверить и прямо сейчас.",
+      "summaryHeading": "Проверка версии",
+      "current": "Запущенная версия",
+      "latest": "Последний релиз",
+      "latestUnknown": "Пока неизвестно",
+      "status": "Состояние",
+      "available": "Доступно обновление",
+      "upToDate": "Версия актуальна",
+      "unknown": "Неизвестно",
+      "lastChecked": "Последняя проверка",
+      "never": "Ни разу",
+      "lastResult": "Результат проверки",
+      "resultOk": "Успешно",
+      "resultFailed": "Не удалось: {{error}}",
+      "checkNow": "Проверить сейчас",
+      "checking": "Проверяем…",
+      "checkFailed": "Не удалось выполнить проверку",
+      "loadFailed": "Не удалось загрузить состояние обновлений"
+    }
   },
   "notifications": {
     "bell": "Уведомления",
@@ -1695,7 +1715,12 @@
     "unread": "Непрочитано",
     "truncated": "Показаны только последние",
     "allSessions": "Все сессии",
-    "allSuggestions": "Все предложения"
+    "allSuggestions": "Все предложения",
+    "update": {
+      "title": "Доступно обновление {{version}}",
+      "description": "У вас {{current}}",
+      "howTo": "Как обновить"
+    }
   },
   "telegram": {
     "heading": "Telegram",

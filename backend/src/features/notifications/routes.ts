@@ -15,9 +15,11 @@ notificationsRouter.openapi(
     method: 'get',
     path: '/notifications',
     tags: ['notifications'],
-    summary: "The topbar bell's feed: unchecked session results and pending learning suggestions",
+    summary:
+      "The topbar bell's feed: unchecked session results, pending learning suggestions and a " +
+      'newer-release notice',
     description:
-      'Always 200. Newest first across both sources — see NotificationFeed’s own field ' +
+      'Always 200. Newest first across all sources — see NotificationFeed’s own field ' +
       'descriptions for the tie-break, the 50-item cap, and what `truncated` means. `unread` is ' +
       'computed against the stored read-through watermark; opening the panel is expected to ' +
       'follow up with POST /notifications/read.',
