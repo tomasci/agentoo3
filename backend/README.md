@@ -255,12 +255,13 @@ shipped, for no result anyone actually needs to look at.
 ### Notifications
 
 The topbar bell reuses the unchecked-results query above, plus pending
-`library_suggestions` rows (see "Session learning" further down), rather than
-tracking either a second time: `GET /notifications` derives its feed live, on
-every request, from exactly the same `uncheckedSql` and `status = 'pending'`
-filter the System tab and the Library review queue already use, so there is no
-second notion of membership to keep in sync with the two screens that already
-define it.
+`library_suggestions` rows (see "Session learning" further down) and the
+newer-release notice described under "Updates" below, rather than tracking any
+of them a second time: `GET /notifications` derives its feed live, on every
+request, from exactly the same `uncheckedSql` and `status = 'pending'` filter
+the System tab and the Library review queue already use (and from the update
+check's own stored state), so there is no second notion of membership to keep in
+sync with the screens that already define it.
 
 The only state this feature actually owns is one read-through watermark —
 `notifications_read_through` in `system_settings`, `{ readThrough:
@@ -285,14 +286,67 @@ matter how many times it was marked read. Comparing two values that have both
 already been rounded to the same millisecond resolution is what makes "mark
 read" actually stick.
 
-The feed is capped at 50 items (newest first, a session before a suggestion on
-an exact timestamp tie), with `truncated` set when more exist — this is a
+The feed is capped at 50 items (newest first; on an exact timestamp tie a
+session comes before a suggestion, which comes before the update notice), with
+`truncated` set when more exist — this is a
 topbar bell, not a paginated inbox, and nobody needs the 51st unread item
 before dealing with the first fifty. Marking read never reaches into either
 source table: it does not set a session's `seenAt` (only `POST
 /sessions/{id}/seen` does that, and only opening that specific session should)
 and it does not change a suggestion's `status` (only applying or rejecting it
 does). Seeing that something happened is not the same as having checked it.
+
+### Updates
+
+The worker checks whether a newer release is out. It fetches
+`https://raw.githubusercontent.com/tomasci/agentoo3/refs/heads/main/version.json`
+(`{"major":1,"minor":5,"build":187}`, the file at the repo root) and compares it
+with the running version, which `src/lib/version.ts` reads from this package's
+`package.json` as `major.minor.build`, numerically one part at a time. Blank
+`UPDATE_CHECK_URL` means that file; set it only to point the check at a mocked
+`version.json` when verifying the notification locally (any `http(s)` URL; it is
+fetched with a plain GET and nothing is sent to it).
+
+There is an `update-check` queue with an hourly job scheduler
+(`update-check-hourly`, a constant in `queue/index.ts`), plus one job the worker
+enqueues 30 seconds after it starts. Both run the same `runUpdateCheck`, with the
+reason deciding whether it may skip itself: a `boot` check does nothing when the
+last *successful* check is under 5 minutes old (BullMQ fires a first-time or
+overdue `every` scheduler immediately, so without this a restart would fetch
+twice), and a failed last check never causes a skip. `scheduled` and `manual`
+always fetch. A fetch times out after 10 seconds, and a check that fails
+(unreachable, an HTTP error, a body that is not a version) is recorded, not
+thrown; nothing retries it but the next tick.
+
+The outcome lives in one `system_settings` row, `update_check`: when the last
+check ran, whether it worked, a short error (never the URL or any of the
+response), the latest version it has ever read, and `notifiedVersion` /
+`notifiedAt`, the newest version already put in the bell. The fetch runs outside
+any lock; the read-compute-write that follows holds a transaction-scoped
+`pg_advisory_xact_lock`, so the worker's hourly check and an operator's manual one
+cannot overwrite each other. It is not `withAdvisoryLock`, which would hold one
+pool connection for the lock while the work borrows another —
+`READ_THROUGH_LOCK_KEY` in `features/notifications/service.ts` explains why that
+can exhaust the pool.
+
+**Notify once.** A check announces a version only when it is newer than what is
+running *and* newer than `notifiedVersion`, so every later hourly check that sees
+the same version leaves the notice alone (and an operator who has read it is not
+pestered again), while a still-newer release announces itself afresh. A failed
+check keeps both the latest version and what was announced.
+
+The bell shows the notice as an item with `source: 'update'` (`id` is the version
+itself, not a uuid), present only while `notifiedVersion` is newer than the
+running version. Upgrading therefore makes it disappear by itself — nothing has
+to clear it, and no row is deleted. There is at most one.
+
+`GET /updates` returns the stored status without touching the network, with
+`updateAvailable` recomputed against the running version on every read.
+`POST /updates/check` runs a check inline and returns the status — 200 even when
+the check failed (`lastCheckOk: false`); only a database failure is a 500. One
+caveat for anyone checking right after publishing a release: raw.githubusercontent.com
+caches for about five minutes, so a check in that window can still see the old
+version.
 
 ### Running a turn
 

@@ -2,10 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
-## 1.5.187 — 2026-12-07
+## 1.5.188 — 2026-12-08
 
 ### New
-- agentoo now checks every hour whether a newer release is out and shows a notification when one is; its button opens the update instructions from the README.
+- agentoo's server now checks every hour whether a newer release is out, and the notification bell shows it once per version, with a "How to update" button that opens the update instructions from the README.
+- System → Updates shows the running and the latest version and when the last check ran and how it went, with a Check now button.
 
 ## 1.5.186 — 2026-12-07
 

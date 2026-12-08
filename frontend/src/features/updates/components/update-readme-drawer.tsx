@@ -16,9 +16,10 @@ import { readme } from '../model/readme'
 
 /**
  * The repo's README, in a drawer: it is where the update instructions live,
- * and the toast that announces a release only has room to say there is one.
- * Fully controlled by `updateDrawerOpenAtom` — it renders no trigger of its
- * own, the toast action is the only way in.
+ * and the places that announce a release (the bell's update row, the
+ * System → Updates page) only have room to say there is one. Fully controlled
+ * by `updateDrawerOpenAtom` — it renders no trigger of its own; those places
+ * open it through `useOpenUpdateDrawer`.
  *
  * The default bottom drawer rather than a side one: the README is long, with
  * wide code blocks and tables, and reads best at full width. The scroll

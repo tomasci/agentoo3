@@ -16,6 +16,7 @@ import { SshKeysPage } from '@/features/ssh-keys'
 import { StoragePage } from '@/features/storage'
 import { PortsPage, UsagePage } from '@/features/system'
 import { TelegramPage } from '@/features/telegram'
+import { UpdatesPage } from '@/features/updates'
 import { SYSTEM_HOME } from '@/shared/store/tabs'
 import { buttonVariants } from '@/shared/ui/button'
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/shared/ui/empty'
@@ -349,6 +350,15 @@ const telegramRoute = createRoute({
   component: TelegramPage,
 })
 
+// The System tab's Updates page: the running version against the latest
+// release the server found, and a Check now button. Like the pages above, no
+// tab handling of its own — `activeTabIdForPath` resolves it to the system tab.
+const updatesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/updates',
+  component: UpdatesPage,
+})
+
 // The prompt editor's old address, before it moved under /library. Kept as a
 // redirect, not deleted: a tab's path persists in localStorage
 // (shared/store/tabs.ts), so a tab or bookmark saved under the old URL still
@@ -401,6 +411,7 @@ export const routeTree = rootRoute.addChildren([
   portsRoute,
   usageRoute,
   telegramRoute,
+  updatesRoute,
   legacyPromptRoute,
 ])
 

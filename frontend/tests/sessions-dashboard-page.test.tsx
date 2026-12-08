@@ -310,10 +310,11 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
   const menu = [...(sidebar()?.querySelectorAll('[data-slot="sidebar-content"] a') ?? [])]
   expect(menu.map((a) => a.getAttribute('href'))[0]).toBe('/sessions')
   expect(text(menu[0])).toBe('Sessions')
-  // The brand link plus eight menu items — the existing ones kept, after
-  // Sessions, with Docker between Sessions and Library and Ports and Usage
-  // between Storage and Configuration. Prompts moved into the Library page
-  // itself (library-page.tsx), so it is no longer a sidebar item of its own.
+  // The brand link plus the menu items — the existing ones kept, after
+  // Sessions, with Docker between Sessions and Library, Ports and Usage
+  // between Storage and Configuration, and Updates last. Prompts moved into
+  // the Library page itself (library-page.tsx), so it is no longer a sidebar
+  // item of its own.
   expect(links.map((a) => a.getAttribute('href'))).toEqual([
     '/sessions',
     '/sessions',
@@ -325,6 +326,8 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
     '/usage',
     '/telegram',
     '/settings',
+    // System → Updates (features/updates), added last, after Configuration.
+    '/updates',
   ])
 })
 

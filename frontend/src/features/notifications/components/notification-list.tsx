@@ -1,10 +1,19 @@
 import { Link } from '@tanstack/react-router'
-import { Library, MessagesSquare } from 'lucide-react'
+import { CircleArrowUp, Library, MessagesSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useOpenUpdateDrawer } from '@/features/updates'
 import { Loading, StatusDot } from '@/shared/components'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
+import { Button } from '@/shared/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/shared/ui/empty'
-import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/shared/ui/item'
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+} from '@/shared/ui/item'
 import type { NotificationFeed, NotificationItem } from '../hooks/use-notifications'
 import { formatNotificationTime, notificationKey } from '../lib/format'
 
@@ -112,6 +121,18 @@ function NotificationRow({
   const time = formatNotificationTime(item.at, locale)
   const variant = highlighted ? 'muted' : 'default'
 
+  if (item.source === 'update') {
+    return (
+      <UpdateRow
+        item={item}
+        time={time}
+        variant={variant}
+        highlighted={highlighted}
+        onNavigate={onNavigate}
+      />
+    )
+  }
+
   const title =
     item.source === 'session'
       ? (item.title ?? t('sessions.untitled', { id: item.id.slice(0, 8) }))
@@ -153,6 +174,69 @@ function NotificationRow({
         </ItemTitle>
         <ItemDescription>{description}</ItemDescription>
       </ItemContent>
+    </Item>
+  )
+}
+
+/**
+ * The update row has nowhere to navigate to — what it offers is instructions,
+ * which live in the README drawer — so unlike its siblings it is not a link:
+ * the `Item` renders as a plain `div`, with the one action as a button
+ * inside it rather than a link wrapping the whole row.
+ *
+ * The button closes the popover first (`onNavigate`) and then opens the
+ * drawer, in the same click, with no deferral. The two are never nested —
+ * the drawer is mounted in `Shell`, not inside the popover — so the only
+ * thing to get wrong is focus, and it comes out right in either order: Base
+ * UI's focus return on the popover's close declines to hand focus back to
+ * the bell once something else holds it, and if it runs first the drawer's
+ * own initial focus moves it on afterwards.
+ */
+function UpdateRow({
+  item,
+  time,
+  variant,
+  highlighted,
+  onNavigate,
+}: {
+  item: Extract<NotificationItem, { source: 'update' }>
+  time: string
+  variant: 'muted' | 'default'
+  highlighted: boolean
+  onNavigate: () => void
+}) {
+  const { t } = useTranslation()
+  const openDrawer = useOpenUpdateDrawer()
+
+  return (
+    <Item size="sm" variant={variant}>
+      <ItemMedia variant="icon">
+        <CircleArrowUp />
+      </ItemMedia>
+      <ItemContent>
+        <ItemTitle>
+          {highlighted && <StatusDot tone="danger" />}
+          {t('notifications.update.title', { version: item.version })}
+          {highlighted && <span className="sr-only">{t('notifications.unread')}</span>}
+        </ItemTitle>
+        <ItemDescription>
+          {[t('notifications.update.description', { current: item.currentVersion }), time].join(
+            ' · ',
+          )}
+        </ItemDescription>
+      </ItemContent>
+      <ItemActions>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => {
+            onNavigate()
+            openDrawer()
+          }}
+        >
+          {t('notifications.update.howTo')}
+        </Button>
+      </ItemActions>
     </Item>
   )
 }

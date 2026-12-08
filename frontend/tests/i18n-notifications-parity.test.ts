@@ -2,7 +2,9 @@
 // feature reads is a non-empty string in both locales, the key sets match,
 // interpolation placeholders line up, no value carries a count placeholder
 // (the bell never shows one), and the Russian is a real translation rather
-// than the English copied over. Modelled on tests/i18n-whats-new-parity.test.ts.
+// than the English copied over. The update row (`notifications.update.*`) is
+// required explicitly, placeholders included. Modelled on
+// tests/i18n-whats-new-parity.test.ts.
 
 import { expect, test } from 'bun:test'
 import en from '../src/shared/i18n/locales/en.json'
@@ -60,9 +62,41 @@ test('the feature reads at least the keys the spec names', async () => {
     'notifications.empty.title',
     'notifications.empty.description',
     'notifications.truncated',
+    'notifications.update.title',
+    'notifications.update.description',
+    'notifications.update.howTo',
   ]) {
     expect(used).toContain(key)
   }
+})
+
+test('the update row keys exist in both locales with the placeholders the row passes', () => {
+  // NotificationList's UpdateRow passes `version` to the title and `current`
+  // to the description; a placeholder renamed in either locale would render
+  // the raw `{{…}}` there, and parity alone would not catch it if both
+  // locales drifted together.
+  const expected: Record<string, string[]> = {
+    'notifications.update.title': ['version'],
+    'notifications.update.description': ['current'],
+    'notifications.update.howTo': [],
+  }
+  const problems: string[] = []
+  for (const [locale, bundle] of [
+    ['en', en],
+    ['ru', ru],
+  ] as const) {
+    for (const [key, names] of Object.entries(expected)) {
+      const value = lookup(bundle, key)
+      if (typeof value !== 'string' || value.trim() === '')
+        problems.push(`${locale}:${key} missing`)
+      else if (placeholders(value).join() !== names.join())
+        problems.push(`${locale}:${key} has {{${placeholders(value).join()}}}`)
+    }
+  }
+  expect(problems).toEqual([])
+  expect(lookup(en, 'notifications.update.title')).toBe('Update {{version}} available')
+  expect(lookup(en, 'notifications.update.description')).toBe("You're on {{current}}")
+  expect(lookup(en, 'notifications.update.howTo')).toBe('How to update')
 })
 
 test('every notifications.* key the feature reads is a non-empty string in en.json and ru.json', async () => {
