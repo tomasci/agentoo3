@@ -31,6 +31,15 @@ project" work at all.
 The SDK ships its Claude Code runtime as a per-platform **optional** dependency.
 Never install with optional dependencies omitted, or the SDK has no runtime.
 
+Claude credentials (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`) are read in
+exactly one place, `src/lib/credentials.ts`, never from `env` or `process.env`
+directly: a turn, an idea prompt, a learning run, a compaction, Auto mode, the
+health check and the model and usage probes all ask it. Where a credential comes
+from is about to change (the hub-and-nodes plan puts a file synced from the hub
+in front of the environment), and with one reader that change is made once. The
+module imports neither `@/env` nor the database, so a process with no Redis and
+no node database can use it too.
+
 ## Agents and skills
 
 They are markdown in `LIBRARY_DIR`, not database rows — a 200-line orchestrator

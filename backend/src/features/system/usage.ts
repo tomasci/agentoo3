@@ -43,6 +43,7 @@ import { z } from 'zod'
 import { db } from '@/db/client'
 import { messages } from '@/db/schema'
 import { withoutAppCredentials } from '@/lib/child-env'
+import { withClaudeCredentials } from '@/lib/credentials'
 import { logger } from '@/lib/logger'
 import type {
   UsageAccountDto,
@@ -279,11 +280,12 @@ async function probeUsage(): Promise<ProbeResult> {
     try {
       q = query({
         prompt: noMessages(),
-        // Credential-free env, for the reason models.ts's probeModels() gives.
+        // Credential-free env, for the reason models.ts's probeModels() gives,
+        // and Claude credentials from lib/credentials.ts.
         options: {
           permissionMode: 'bypassPermissions',
           abortController,
-          env: withoutAppCredentials(process.env),
+          env: withClaudeCredentials(withoutAppCredentials(process.env)),
         },
       })
     } catch (error) {

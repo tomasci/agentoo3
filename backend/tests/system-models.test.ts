@@ -2,15 +2,16 @@
 //
 // The SDK is faked exactly as idea-prompt-worker.test.ts fakes it — see that
 // file's own notes on why `mock.module` swaps a module for the whole test
-// run, not just this file, and why `hasClaudeCredential` is toggled by
-// re-registering the `@/env` mock rather than by mutating a captured
-// variable a getter would only read once. Here that toggle exists for one
-// purpose only: proving the probe is attempted even when it reads false —
-// models.ts deliberately does not gate on it (see that module's own header
-// comment for why).
+// run, not just this file. The Claude credential is toggled by removing it from
+// the process environment (claude-credential.ts), which is where
+// lib/credentials.ts reads it. Here that toggle exists for one purpose only:
+// proving the probe is attempted even when there is none — models.ts
+// deliberately does not gate on it (see that module's own header comment for
+// why).
 
-import { afterAll, afterEach, expect, mock, test } from 'bun:test'
+import { afterEach, expect, mock, test } from 'bun:test'
 import './setup-env'
+import { setClaudeCredential as setCredential } from './claude-credential'
 // Side-effect only: registers zod's `.openapi()` extension (extendZodWithOpenApi,
 // called at this package's own module top level) before schema.ts is imported
 // below. schema.ts itself imports plain `z` from 'zod' and relies on some
@@ -58,10 +59,6 @@ function defaultSdkFactory() {
 // type, erased at build time, so the fake need not export anything else.
 mock.module('@anthropic-ai/claude-agent-sdk', defaultSdkFactory)
 
-const realEnv = (await import(`${B}/env.ts`)) as { env: unknown; hasClaudeCredential: boolean }
-function setCredential(has: boolean) {
-  mock.module(`${B}/env.ts`, () => ({ ...realEnv, hasClaudeCredential: has }))
-}
 setCredential(true)
 
 const { getModels, resetModelsCacheForTests } = await import(`${B}/features/system/models.ts`)
@@ -77,12 +74,6 @@ afterEach(() => {
   mock.module('@anthropic-ai/claude-agent-sdk', defaultSdkFactory)
 })
 
-// Restores the real module for whatever test file runs after this one — see
-// idea-prompt-worker.test.ts's identical `afterAll` for why this can
-// otherwise leak into a later file's suite.
-afterAll(() => {
-  mock.module(`${B}/env.ts`, () => realEnv)
-})
 
 const LIVE_MODELS = [
   { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5, live from the SDK' },

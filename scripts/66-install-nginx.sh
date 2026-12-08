@@ -26,6 +26,8 @@ _dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/config.sh
 . "$_dir/lib/config.sh"
 
+step_requires_role hub
+
 log_step "nginx"
 require_root
 

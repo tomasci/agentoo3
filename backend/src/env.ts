@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
+import { baseEnvShape, exitOnInvalidEnv } from '@/env/base'
 
 /** An absolute path with a default; a blank value (what `NAME=` in .env parses
  * to) means the default rather than the empty path. */
@@ -13,7 +14,7 @@ const absolutePathOr = (fallback: string, name: string) =>
 // Parsed once at boot: a missing DATABASE_URL should stop the process here with
 // a clear message, not surface as `undefined` on the first query.
 const schema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  NODE_ENV: baseEnvShape.NODE_ENV,
 
   BACKEND_HOST: z.string().default('127.0.0.1'),
   BACKEND_PORT: z.coerce.number().int().positive().default(8000),
@@ -48,7 +49,9 @@ const schema = z.object({
     .transform((v) => v.toLowerCase() !== 'false' && v !== '0'),
 
   // One of these is needed to run agents. Neither is required to boot, so the
-  // API still starts and can tell you what is missing.
+  // API still starts and can tell you what is missing. Declared so the shape of
+  // `env` is unchanged, but never read from here: lib/credentials.ts is the one
+  // place Claude credentials are resolved, and the only reader of these two.
   ANTHROPIC_API_KEY: z.string().optional(),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().optional(),
 
@@ -148,7 +151,7 @@ const schema = z.object({
         .filter(Boolean),
     ),
 
-  LOG_LEVEL: z.coerce.number().int().min(0).max(5).default(3),
+  LOG_LEVEL: baseEnvShape.LOG_LEVEL,
 
   // Where the Telegram bot process dials the Bot API. Blank (the default, and
   // what a blank line in .env parses to) means api.telegram.org. Exists so a
@@ -351,16 +354,9 @@ const schema = z.object({
 
 const parsed = schema.safeParse(process.env)
 
-if (!parsed.success) {
-  // Fail loudly and legibly rather than throwing a ZodError stack at the wall.
-  const issues = parsed.error.issues.map((i) => `  ${i.path.join('.') || '(root)'}: ${i.message}`)
-  console.error(`Invalid environment:\n${issues.join('\n')}`)
-  process.exit(1)
-}
+if (!parsed.success) exitOnInvalidEnv(parsed.error)
 
 export const env = parsed.data
-
-export const hasClaudeCredential = Boolean(env.ANTHROPIC_API_KEY || env.CLAUDE_CODE_OAUTH_TOKEN)
 
 // The editor feature's own kill switch is meaningless without a docker daemon
 // underneath it — a code-server container is still a docker container — so

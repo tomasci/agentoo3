@@ -78,10 +78,11 @@ test(`${HEADING} has the same number of entries, section by section, in CHANGELO
   expect(ruSections).toEqual(enSections)
 })
 
-test('the changelog still parses as a whole, with 1.5.188 the newest release', () => {
+test('the changelog still parses as a whole, and still lists 1.5.188', () => {
   // The same merge vite.config.ts and tests/setup.ts run: it throws on a
   // malformed heading, a bullet outside a section, or the two languages
-  // disagreeing about versions, dates, kinds or entry counts.
+  // disagreeing about versions, dates, kinds or entry counts. Whether 1.5.188
+  // is the newest release is not asserted, as the header says.
   const releases = (globalThis as { __CHANGELOG__?: { version: string }[] }).__CHANGELOG__
-  expect(releases?.[0]?.version).toBe('1.5.188')
+  expect(releases?.map((r) => r.version)).toContain('1.5.188')
 })

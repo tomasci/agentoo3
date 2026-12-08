@@ -1,5 +1,5 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { hasClaudeCredential } from '@/env'
+import { hasClaudeCredential } from '@/lib/credentials'
 import { VERSION } from '@/lib/version'
 
 const healthSchema = z.object({
@@ -28,7 +28,7 @@ healthRouter.openapi(
       {
         status: 'ok' as const,
         version: VERSION,
-        claudeCredential: hasClaudeCredential,
+        claudeCredential: hasClaudeCredential(),
       },
       200,
     ),

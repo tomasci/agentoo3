@@ -8,7 +8,7 @@
 // in its own import graph. A bare 'zod' import here left `.openapi()` missing
 // at the moment this file's own top-level schemas ran, in exactly that path.
 import { z } from '@hono/zod-openapi'
-import { learningScheduleSchema } from '@/features/learning/schedule'
+import { learningScheduleSchema } from '@/features/learning/schedule-schema'
 
 /**
  * Which text a prompt response actually carries: the operator's own saved

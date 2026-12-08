@@ -163,8 +163,12 @@ TXT
     SUDO=(sudo)
   }
 
+  # Never let a token reach the terminal or a log. Defined before the first line
+  # that prints anything an operator typed: a --repo URL may carry user:token@.
+  redact() { sed -E 's#(://)[^@/]+@#\1***@#g; s#(tskey|ghp|gho|github_pat)_[A-Za-z0-9_]+#\1_***#g'; }
+
   printf '\n  %sbootstrap%s  %s (%s) -> %s\n\n' \
-    "$c_bold" "$c_off" "$REPO_URL" "$BRANCH" "$TARGET_DIR" >&2
+    "$c_bold" "$c_off" "$(printf '%s' "$REPO_URL" | redact)" "$BRANCH" "$TARGET_DIR" >&2
 
   # --------------------------------------------------------- prerequisites ---
   export DEBIAN_FRONTEND=noninteractive
@@ -191,9 +195,6 @@ TXT
       printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0
     )")
   fi
-
-  # Never let a token reach the terminal or a log.
-  redact() { sed -E 's#(://)[^@/]+@#\1***@#g; s#(tskey|ghp|gho|github_pat)_[A-Za-z0-9_]+#\1_***#g'; }
 
   # ---------------------------------------------------------------- clone ----
   # Decide up front whether the destination needs root, so we prompt once.
@@ -326,7 +327,17 @@ TXT
 
   [[ -f install.sh ]] || die "No install.sh in $TARGET_DIR — wrong repository or branch?"
 
-  info "Handing off to install.sh ${PASSTHRU[*]:-}"
+  # Only the names of the options go on screen, never what follows an "=" or a
+  # word after the name: install.sh refuses a --hub URL that carries a password,
+  # but it can only do that after this line has already printed it.
+  _opts=""
+  for _t in ${PASSTHRU[@]+"${PASSTHRU[@]}"}; do
+    case "$_t" in
+      --*) _n="${_t%%=*}"; _opts+=" $(printf '%q' "${_n:0:40}")" ;;
+      -*)  _opts+=" $(printf '%q' "${_t:0:2}")" ;;
+    esac
+  done
+  info "Handing off to install.sh${_opts:+ (options:$_opts; their values are not shown)}"
   printf '\n' >&2
   # exec so install.sh owns the terminal and its exit status becomes ours.
   #

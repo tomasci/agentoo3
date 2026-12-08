@@ -37,13 +37,14 @@ import { z } from 'zod'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import { messages, projects, sessionCompactions, sessions } from '@/db/schema'
-import { env, hasClaudeCredential } from '@/env'
+import { env } from '@/env'
 import {
   type DigestMessageRow,
   digestSession,
   truncateKeepingEnds,
 } from '@/features/learning/digest'
-import { credentialEnv, runOneShotQuery } from '@/features/learning/model-call'
+import { runOneShotQuery } from '@/features/learning/model-call'
+import { claudeCredentialEnv, hasClaudeCredential } from '@/lib/credentials'
 import { AppError, conflict, isUniqueViolation, notFound, serviceUnavailable } from '@/lib/errors'
 import { publishSessionEvent } from '@/lib/events'
 import { deleteBranch, dirExists, removeWorktree, revParse } from '@/lib/git'
@@ -408,7 +409,7 @@ async function execute(compactionId: string, deps: CompactionDeps): Promise<void
     )
     return
   }
-  if (!hasClaudeCredential) {
+  if (!hasClaudeCredential()) {
     await markFailed(
       compactionId,
       'No Claude credential. Set CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`) or ANTHROPIC_API_KEY.',
@@ -909,7 +910,7 @@ async function compactViaSdk(
           ...(process.env.CLAUDE_CONFIG_DIR !== undefined && {
             CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
           }),
-          ...credentialEnv(),
+          ...claudeCredentialEnv(),
         },
       }
       for await (const message of sdk.query({ prompt: '/compact', options })) {

@@ -7,8 +7,8 @@
 // lands inside <root> where this child can see whether anything was written.
 //
 // VERIFY_MODE=nocred runs only the no-credential scenario (the parent starts
-// this child a second time without any credential in its env, because
-// `hasClaudeCredential` is fixed at the first import of @/env).
+// this child a second time without any credential in its env, since the main
+// run has one and lib/credentials.ts reads the process environment).
 
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -128,7 +128,8 @@ const { insertSuggestion, rejectSuggestion } = await import(`${SRC}/features/lea
 const { reconcileStaleLearningRuns } = await import(`${SRC}/features/learning/stale.ts`)
 const { handleLearningScheduleTrigger } = await import(`${SRC}/queue/learning-schedule.worker.ts`)
 const { createAgent, createSkill, deleteAgent } = await import(`${SRC}/features/library/service.ts`)
-const { env, hasClaudeCredential } = await import(`${SRC}/env.ts`)
+const { env } = await import(`${SRC}/env.ts`)
+const { hasClaudeCredential } = await import(`${SRC}/lib/credentials.ts`)
 
 const facts: Record<string, unknown> = {}
 const app = createApp()
@@ -1118,7 +1119,7 @@ async function noCredentialScenario() {
   await runLearning({ learningRunId: created.run.id })
   const row = await runRow(created.run.id)
   facts.noCredential = {
-    hasClaudeCredential,
+    hasClaudeCredential: hasClaudeCredential(),
     status: row?.status,
     error: row?.error,
     sdkCalls: queryCalls.length,

@@ -39,7 +39,8 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import { ideaPrompts } from '@/db/schema'
-import { env, hasClaudeCredential } from '@/env'
+import { env } from '@/env'
+import { claudeCredentialEnv, hasClaudeCredential } from '@/lib/credentials'
 import { logger } from '@/lib/logger'
 import { ideaPromptAnswerSchema, loadIdeaPromptInstruction } from '@/library/idea-prompt'
 
@@ -208,16 +209,6 @@ async function finalizeCapturedResult(
   return true
 }
 
-/** Whichever of the two credential env vars is actually set — see the `env`
- * field below for why only this, `PATH` and `HOME` are passed through rather
- * than the usual `{ ...process.env }`. */
-function credentialEnv(): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (env.ANTHROPIC_API_KEY) out.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY
-  if (env.CLAUDE_CODE_OAUTH_TOKEN) out.CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_CODE_OAUTH_TOKEN
-  return out
-}
-
 export async function runIdeaPrompt(promptId: string): Promise<void> {
   const [row] = await db.select().from(ideaPrompts).where(eq(ideaPrompts.id, promptId)).limit(1)
   if (!row) {
@@ -236,7 +227,7 @@ export async function runIdeaPrompt(promptId: string): Promise<void> {
     return
   }
 
-  if (!hasClaudeCredential) {
+  if (!hasClaudeCredential()) {
     // Same wording session-run.worker.ts's identical guard uses, so an
     // operator sees one consistent message regardless of which queue caught
     // the missing credential.
@@ -316,7 +307,7 @@ export async function runIdeaPrompt(promptId: string): Promise<void> {
       env: {
         ...(process.env.PATH !== undefined && { PATH: process.env.PATH }),
         ...(process.env.HOME !== undefined && { HOME: process.env.HOME }),
-        ...credentialEnv(),
+        ...claudeCredentialEnv(),
       },
     }
 

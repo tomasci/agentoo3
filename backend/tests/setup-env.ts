@@ -94,3 +94,26 @@ export const TEST_UPDATE_CONF_FILE = `${TEST_UPDATE_ROOT}/etc/update.conf`
 process.env.UPDATE_STATE_DIR = TEST_UPDATE_STATE_DIR
 process.env.UPDATE_LOG_DIR = TEST_UPDATE_LOG_DIR
 process.env.UPDATE_CONF_FILE = TEST_UPDATE_CONF_FILE
+
+// Scratch library, sources and SSH key directories, per process, for the same
+// reason as BACKUPS_DIR. On a deployed box the shell a test run starts from
+// carries the live install's LIBRARY_DIR, SOURCES_DIR and SSH_KEYS_DIR, and
+// without these lines `@/env` would hand those to every test in the shared
+// process: the library routes and the prompts API write and delete under
+// LIBRARY_DIR, the sources route lists SOURCES_DIR, and lib/ssh creates keys in
+// SSH_KEYS_DIR. Reads matter too: idea-prompt-worker.test.ts asserts the
+// built-in idea instruction, which only holds while no idea-to-prompt.md
+// exists under LIBRARY_DIR — true for a scratch directory, not for an operator
+// who edited theirs. Not created here: the library loaders treat a missing
+// directory as an empty library, which is what a fresh install has, and a test
+// that needs files lays them out in a directory of its own.
+//
+// A test that needs a specific directory still has to set it before `@/env` is
+// first parsed (a child process) or mutate the parsed `env` field, exactly as
+// before; these only change what the shared default is.
+export const TEST_LIBRARY_DIR = `/tmp/agentoo-test-library-${process.pid}`
+export const TEST_SOURCES_DIR = `/tmp/agentoo-test-sources-${process.pid}`
+export const TEST_SSH_KEYS_DIR = `/tmp/agentoo-test-ssh-keys-${process.pid}`
+process.env.LIBRARY_DIR = TEST_LIBRARY_DIR
+process.env.SOURCES_DIR = TEST_SOURCES_DIR
+process.env.SSH_KEYS_DIR = TEST_SSH_KEYS_DIR

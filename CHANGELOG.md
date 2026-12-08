@@ -2,6 +2,12 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.189 — 2026-12-08
+
+### Improved
+- Groundwork for running agentoo on several machines, with one hub and several nodes: the installer's step list (install.sh --list) now shows which role each step belongs to, and --role previews what a hub or node install will contain (with --list or --dry-run; only the full install is available for now). Nothing changes on an existing install.
+- A skill or prompt file with broken frontmatter is now skipped every time it is read. Before, it was skipped only on the first read; after that a skill reappeared with its raw header as the description, and a prompt (idea-to-prompt, session learning, orchestration method) handed its own header to the model instead of falling back to the built-in text.
+
 ## 1.5.188 — 2026-12-07
 
 ### New

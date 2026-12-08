@@ -10,37 +10,19 @@
 // because a hand-edited or stale row should degrade the feature, never 500
 // the whole settings page.
 //
-// `z` comes from `@hono/zod-openapi`, not bare 'zod', for the same reason
-// settings.ts gives for its own import: this schema is embedded in
-// /system/settings's response, so it has to carry `.openapi()`, but whether
-// *this* module happens to be reached through a route first, or through
-// queue/learning-schedule.worker.ts's reconcile loop first (no OpenAPIHono
-// anywhere in that chain), is not something this file controls.
+// The schedule's schema lives in schedule-schema.ts (re-exported below), so
+// that importing it does not import the database this file reads it from.
 
-import { z } from '@hono/zod-openapi'
 import { CronExpressionParser } from 'cron-parser'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { systemSettings } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { isKnownTimeZone } from '@/lib/time-zone'
+import { type LearningSchedule, learningScheduleSchema } from './schedule-schema'
+
+export { type LearningSchedule, learningScheduleSchema }
 
 export const LEARNING_SCHEDULE_KEY = 'learning_schedule'
-
-export const learningScheduleSchema = z
-  .object({
-    enabled: z.boolean(),
-    time: z
-      .string()
-      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM, 24-hour')
-      .openapi({ description: '24h HH:MM, read in `timezone` below', example: '04:00' }),
-    timezone: z
-      .string()
-      .refine(isKnownTimeZone, 'Unknown IANA time zone')
-      .openapi({ description: 'IANA zone name', example: 'UTC' }),
-  })
-  .openapi('LearningSchedule')
-export type LearningSchedule = z.infer<typeof learningScheduleSchema>
 
 /**
  * UTC, not some real-world operator's zone: with no installation-specific

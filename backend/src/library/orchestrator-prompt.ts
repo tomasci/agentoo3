@@ -1,8 +1,8 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import matter from 'gray-matter'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
+import { parseFrontmatter } from './frontmatter'
 
 // Composition for `role: orchestrator` prompts. Four parts, three homes.
 //
@@ -127,7 +127,7 @@ export async function loadOrchestratorMethod(): Promise<string> {
   try {
     // Tolerate frontmatter so the file can carry metadata later without the
     // whole block leaking into the prompt.
-    return matter(await readFile(path, 'utf8')).content.trim()
+    return parseFrontmatter(await readFile(path, 'utf8')).content.trim()
   } catch (error) {
     logger.warn(`Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`)
     return ''

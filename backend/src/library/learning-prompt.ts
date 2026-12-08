@@ -1,8 +1,8 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import matter from 'gray-matter'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
+import { parseFrontmatter } from './frontmatter'
 
 // The operator-editable instruction that turns a window of session activity
 // into proposed library changes (backend/README.md's "Session learning").
@@ -83,7 +83,7 @@ export async function loadSessionLearningInstruction(): Promise<string> {
 
   let content: string
   try {
-    content = matter(await readFile(path, 'utf8')).content.trim()
+    content = parseFrontmatter(await readFile(path, 'utf8')).content.trim()
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     logger.warn(`Could not read ${path}: ${reason} — using the built-in default`)

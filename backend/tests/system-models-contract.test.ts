@@ -13,11 +13,13 @@
 //
 // The SDK is faked exactly as tests/system-models.test.ts and
 // tests/idea-prompt-worker.test.ts fake it — see their notes on why
-// `mock.module` swaps a module for the whole run and why `hasClaudeCredential`
-// is re-registered rather than mutated.
+// `mock.module` swaps a module for the whole run. The Claude credential is
+// toggled by removing it from the process environment (claude-credential.ts),
+// which is where lib/credentials.ts reads it.
 
-import { afterAll, afterEach, expect, jest, mock, test } from 'bun:test'
+import { afterEach, expect, jest, mock, test } from 'bun:test'
 import './setup-env'
+import { setClaudeCredential as setCredential } from './claude-credential'
 import { OpenAPIHono } from '@hono/zod-openapi'
 
 const B = new URL('../src', import.meta.url).pathname
@@ -49,10 +51,6 @@ mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   },
 }))
 
-const realEnv = (await import(`${B}/env.ts`)) as { env: unknown; hasClaudeCredential: boolean }
-function setCredential(has: boolean) {
-  mock.module(`${B}/env.ts`, () => ({ ...realEnv, hasClaudeCredential: has }))
-}
 setCredential(true)
 
 const { getModels, resetModelsCacheForTests, MODELS_TTL_MS, MODELS_FAILURE_TTL_MS } = await import(
@@ -77,10 +75,6 @@ afterEach(() => {
   closeCalls = 0
   probeBehaviour = () => Promise.resolve([])
   setCredential(true)
-})
-
-afterAll(() => {
-  mock.module(`${B}/env.ts`, () => realEnv)
 })
 
 /**
@@ -264,7 +258,7 @@ test('the query is closed on every path: success, rejection, sync throw, abort',
 })
 
 // features/system/models.ts deliberately does NOT gate this on
-// hasClaudeCredential (env.ts:148 — ANTHROPIC_API_KEY || CLAUDE_CODE_OAUTH_TOKEN)
+// hasClaudeCredential (lib/credentials.ts — ANTHROPIC_API_KEY || CLAUDE_CODE_OAUTH_TOKEN)
 // the way queue/session-run.worker.ts and features/ideas/prompt-service.ts gate
 // running a real turn: Claude Code can be, and often is, authenticated purely
 // through ~/.claude with neither env var set, and a missing env var used to

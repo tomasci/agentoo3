@@ -5,7 +5,7 @@
 
 import { z } from '@hono/zod-openapi'
 import { libraryKindEnum } from '@/db/schema'
-import { learningScheduleSchema } from './schedule'
+import { learningScheduleSchema } from './schedule-schema'
 
 // --- runs --------------------------------------------------------------------
 

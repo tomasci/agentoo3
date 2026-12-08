@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { env } from '@/env'
+import { claudeCredentialEnv } from '@/lib/credentials'
 
 export interface OneShotCallResult {
   ok: boolean
@@ -30,18 +31,6 @@ export interface OneShotCallResult {
   /** What this call added to the bill, win or lose — a failed call can still
    * have spent real money before it failed. */
   costUsd: number
-}
-
-/** Whichever of the two credential env vars is actually set — identical to
- * prompt-service.ts's own credentialEnv, duplicated rather than imported
- * because that module's copy is not exported and this one lives in a
- * different feature entirely. Exported for session compaction, which makes the
- * same kind of call and must authenticate the same way. */
-export function credentialEnv(): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (env.ANTHROPIC_API_KEY) out.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY
-  if (env.CLAUDE_CODE_OAUTH_TOKEN) out.CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_CODE_OAUTH_TOKEN
-  return out
 }
 
 type ResultMessage = Extract<SDKMessage, { type: 'result' }>
@@ -134,7 +123,7 @@ export async function runOneShotQuery(args: {
       env: {
         ...(process.env.PATH !== undefined && { PATH: process.env.PATH }),
         ...(process.env.HOME !== undefined && { HOME: process.env.HOME }),
-        ...credentialEnv(),
+        ...claudeCredentialEnv(),
       },
     }
 

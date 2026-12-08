@@ -1,4 +1,6 @@
 import { createConsola } from 'consola'
-import { env } from '@/env'
+import { baseEnv } from '@/env/base'
 
-export const logger = createConsola({ level: env.LOG_LEVEL }).withTag('agentoo')
+// `@/env/base`, not `@/env`: the logger is shared with processes that have no
+// Redis or node database, and `@/env` exits when those are missing.
+export const logger = createConsola({ level: baseEnv.LOG_LEVEL }).withTag('agentoo')

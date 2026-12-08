@@ -19,7 +19,8 @@ import { and, eq, gte, inArray, lt } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import { learningRuns, librarySuggestions, messages, projects, sessions } from '@/db/schema'
-import { env, hasClaudeCredential } from '@/env'
+import { env } from '@/env'
+import { hasClaudeCredential } from '@/lib/credentials'
 import { logger } from '@/lib/logger'
 import { agentPath, listAgents, listSkills, skillDir } from '@/library'
 import { loadSessionLearningInstruction } from '@/library/learning-prompt'
@@ -306,7 +307,7 @@ export async function runLearning(job: LearningRunJob): Promise<void> {
   }
 
   try {
-    if (!hasClaudeCredential) {
+    if (!hasClaudeCredential()) {
       await finishRun(
         claimed.id,
         'failed',

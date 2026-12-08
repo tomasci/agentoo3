@@ -28,6 +28,8 @@ _dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/config.sh
 . "$_dir/lib/config.sh"
 
+step_requires_role node
+
 log_step "Claude Code"
 
 # Validate configuration before asking for privileges — a typo should fail

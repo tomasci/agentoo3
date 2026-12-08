@@ -18,7 +18,7 @@ import {
   createAgentSchema,
   createSkillSchema,
 } from '@/features/library/schema'
-import { agentToMarkdown, skillToMarkdown } from '@/library'
+import { agentToMarkdown, skillToMarkdown } from '@/library/files'
 import { checkLibraryName } from '@/library/types'
 import type { ReviewCandidate } from './review-schema'
 

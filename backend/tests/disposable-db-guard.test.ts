@@ -45,6 +45,10 @@ const NOT_DB_CHILDREN: Record<string, string> = {
     'fakes every service optionsFor reads through, as runner-options-mcp-child.ts does',
   'system-ports-verify-child.ts':
     'imports setup-env.ts first, which overwrites DATABASE_URL with an unreachable dummy',
+  'phase-0-verify-backups-child.ts':
+    'replaces @/db/client with mock.module before anything imports it, and refuses to run outside its scratch dir',
+  'phase-0-verify-credentials-child.ts':
+    'fakes the services optionsFor reads through; @/db/client is imported (usage.ts) but never queried, and it exits unless started by its test',
 }
 
 const children = readdirSync(TESTS)

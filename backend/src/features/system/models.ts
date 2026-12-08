@@ -13,7 +13,7 @@
 // probe spawns a full CLI subprocess, and several library-page loads landing
 // in the same tick must not each start their own.
 //
-// Deliberately does NOT gate on `hasClaudeCredential` (env.ts:148 —
+// Deliberately does NOT gate on `hasClaudeCredential` (lib/credentials.ts —
 // ANTHROPIC_API_KEY || CLAUDE_CODE_OAUTH_TOKEN) the way
 // queue/session-run.worker.ts and features/ideas/prompt-service.ts gate
 // running a real turn. Those gate because running a turn is expensive and
@@ -31,6 +31,7 @@
 
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { withoutAppCredentials } from '@/lib/child-env'
+import { withClaudeCredentials } from '@/lib/credentials'
 import { logger } from '@/lib/logger'
 import { FALLBACK_MODELS, type ModelOption } from '@/library/models'
 import { modelOptionSchema } from './schema'
@@ -137,11 +138,12 @@ async function probeModels(): Promise<ModelOption[]> {
       // with no `settingSources` this CLI process loads ~/.claude settings and
       // MCP servers, which any session running as this same OS user can
       // write, so it gets the same credential-free env a session does. See
-      // lib/child-env.ts.
+      // lib/child-env.ts. Its Claude credentials are set from
+      // lib/credentials.ts rather than copied from whatever `process.env` holds.
       options: {
         permissionMode: 'bypassPermissions',
         abortController,
-        env: withoutAppCredentials(process.env),
+        env: withClaudeCredentials(withoutAppCredentials(process.env)),
       },
     })
     try {

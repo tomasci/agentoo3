@@ -410,8 +410,11 @@ logs/                   install.log (gitignored)
 .env                    generated credentials, mode 0600 (gitignored)
 ```
 
-Every step script is standalone — `sudo scripts/64-install-nginx.sh` works on
-its own, because each sources the shared library itself.
+Every step script is standalone — `sudo scripts/66-install-nginx.sh` works on
+its own, because each sources the shared library itself. The ones that only a
+hub or only a node needs start with `step_requires_role`: run on its own on a
+box whose role leaves that step out, such a script prints one line and does
+nothing (see "Roles" below).
 
 ## Usage
 
@@ -425,11 +428,58 @@ From inside the install directory. After a bootstrap install, prefix with
 ./install.sh --only nginx,ufw   # run just those steps
 ./install.sh --from postgres    # resume from a step onwards
 ./install.sh --resume           # skip steps already recorded complete
+./install.sh --role node --list # preview what a node install would run
 ./install.sh -v                 # echo every command
 ```
 
 If a step fails the script stops, names the step, and prints the exact command
 to resume with. Full transcript in `logs/install.log`.
+
+### Roles
+
+agentoo is being split so that one web UI (the **hub**) can drive several
+machines (**nodes**), each keeping its own projects, sessions and agents; the
+plan is in `docs/hub-and-nodes-plan.md`. The installer already knows the roles,
+and `--list` shows which role runs each step.
+
+```
+./install.sh --role hub|node|both   # which part of the system this box runs (INSTALL_ROLE does the same)
+./install.sh --hub <host|url>       # for a node: where its hub is
+```
+
+Both also take the `--role=node` / `--hub=hub.example` form. A value install.sh
+refuses is never printed back, so a mistyped `--hub` that carries a password
+does not end up in the terminal or in `logs/install.log`.
+
+- `both` is the default and is today's single install: every step. A **hub**
+  runs the steps for the web UI and the library (`nginx`, `frontend`, `https`)
+  plus the ones every machine needs (`preflight`, `upgrade`, `swap`, `utils`,
+  `bun`, `postgres`, `tailscale`, `update`, `ufw`, `summary`). A **node** runs
+  those shared steps plus the ones for the agents and everything they run
+  (`python`, `node`, `claude`, `playwright`, `redis`, `docker`, `backend`).
+- **Only `both` installs in this release.** A real run with `--role hub` or
+  `--role node` stops before it does anything and says that role arrives with
+  the hub/node split. `--list` and `--dry-run` work with them, so you can see
+  exactly what each would install: `./install.sh --role node --list` marks the
+  steps a node leaves out, and `./install.sh --dry-run --role hub` walks the hub's
+  steps without changing anything.
+- The role is remembered at the start of every real run (in
+  `.state/settings.env`, like the other remembered settings), so a plain
+  re-run, `--resume` or the one-click updater keeps it, even after a run that
+  failed part-way. An existing install is `both`, and nothing about it changes.
+  Only the same role, or hub to both, can replace the remembered one; any other
+  change stops with a message naming both roles. A dry run only warns where a
+  real run would refuse, so a role can still be previewed on a box that already
+  has another. The installer never asks which role to use.
+- With a role, `--only` a step outside it is an error, like a misspelt step
+  name; `--skip` of one does nothing; `--from` may name one and starts at its
+  place in the order, running the steps of the role after it.
+- `--hub` takes a host name, an IP address or an `http://` / `https://` URL,
+  with an optional `:port` and no spaces, credentials or path; the environment
+  variable `HUB_URL` does the same. It is checked on every run, shown by
+  `./install.sh --dry-run --role node --hub hub.example.ts.net`, and remembered
+  as `HUB_URL` by a real node install, which this release cannot do yet. For the
+  other roles it is checked and then ignored, with a warning.
 
 ## Backend
 
@@ -1198,6 +1248,9 @@ WORKER_MEMORY_HIGH=3G /opt/agentoo/install.sh --only backend
 NODE_DRAIN_TIMEOUT=900 /opt/agentoo/install.sh
 NODE_DRAIN=0 /opt/agentoo/install.sh
 
+# which part of the system this box runs; only "both" installs in this release (see "Roles")
+INSTALL_ROLE=node /opt/agentoo/install.sh --dry-run
+
 # one-click updates (see "Updating"): where from, a token or an ssh key for a private repo, off
 UPDATE_BRANCH=main UPDATE_REPO_URL=https://github.com/you/agentoo3.git /opt/agentoo/install.sh --only update
 UPDATE_GITHUB_TOKEN=github_pat_... /opt/agentoo/install.sh --only update
@@ -1215,7 +1268,15 @@ Adding a package means appending to `PKGS_UTILS` in that file — nothing else.
 ## Adding a step
 
 1. Write `scripts/NN-thing.sh`, sourcing `lib/common.sh` and `lib/config.sh`.
-2. Add one line to the `STEPS` array in `install.sh`.
+   If only a hub or only a node needs it, put `step_requires_role hub` (or
+   `node`) on the line after the second `source`, before anything else, so that
+   a standalone run on a box of the other role does nothing.
+2. Add one line to the `STEPS` array in `install.sh`, in the form
+   `"name:NN-thing.sh:roles:description"`. `roles` is a comma list of `hub` and
+   `node`, the roles whose install runs the step (`hub,node` when both do); the
+   description may contain colons. `./install.sh --list` shows the step, and
+   `backend/tests/install-roles.test.ts` fails if the table and the
+   `step_requires_role` calls disagree.
 
 Numbers leave gaps on purpose: `70` backend setup (venv, `uv sync`) and its
 systemd unit, once the backend exists.

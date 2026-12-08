@@ -46,6 +46,28 @@ if [[ "$APP_USER" == "root" ]]; then
   APP_USER="$APP_NAME"
 fi
 
+# ------------------------------------------------------------------- role ---
+#
+# Which part of the system this box runs (docs/hub-and-nodes-plan.md): hub | node
+# | both. "both" is today's single-box install and the only role this release
+# installs; hub and node can be previewed (--list, --dry-run) but a real run of
+# either is refused by install.sh until the hub/node split lands. Sticky, like the
+# other choices that must survive a plain re-run: install.sh remembers the role
+# at the start of a real run, and step_requires_role (lib/common.sh) reads it
+# back when a step runs on its own.
+#
+# An empty INSTALL_ROLE counts as not set, unlike the *_EXPLICIT flags below:
+# there is no empty role, and `INSTALL_ROLE= ./install.sh` must not read as an
+# explicit request for "both" that then trips the role-change check.
+INSTALL_ROLE_EXPLICIT="${INSTALL_ROLE:+1}"   # set by the operator this run?
+INSTALL_ROLE="${INSTALL_ROLE:-both}"
+
+# Where a node finds its hub (install.sh --hub): a host name, an IP address or an
+# http(s):// URL, checked by hub_address_valid in lib/common.sh. Only the node
+# role uses it, and only a real run with that role remembers it.
+HUB_URL_EXPLICIT="${HUB_URL:+1}"             # set by the operator this run?
+HUB_URL="${HUB_URL:-}"
+
 # --------------------------------------------------------------- services ---
 # Both bind to loopback; nginx is the only thing listening publicly.
 BACKEND_HOST="${BACKEND_HOST:-127.0.0.1}"

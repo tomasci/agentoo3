@@ -11,6 +11,13 @@
 #   ./install.sh --skip upgrade     # skip the (slow) full-upgrade
 #   ./install.sh --only node,bun    # just those steps
 #   ./install.sh --from python      # resume from a step onwards
+#   ./install.sh --role node --list # preview what a node install would run
+#
+# --role hub|node|both (or INSTALL_ROLE) says which part of the system this box
+# runs; see docs/hub-and-nodes-plan.md. Each step in the table below is tagged
+# with the roles that run it. This release installs only "both": hub and node
+# are previewed with --list and --dry-run, and a real run of either is refused
+# before anything happens.
 #
 # Can be run through a symlink (`ln -s /opt/agentoo/install.sh /usr/local/bin/agentoo`):
 # the checkout is found from where the file really lives. AGENTOO_REPO_ROOT
@@ -43,33 +50,49 @@ export REPO_ROOT
 . "$REPO_ROOT/scripts/lib/config.sh"
 
 # ------------------------------------------------------------------ steps ----
-# name : script : description
+# name : script : roles : description
+#
+# roles is the comma list of roles whose install runs the step: hub, node, or
+# hub,node for a step both need. "both" runs every step. The step scripts that
+# only one role needs also call step_requires_role (lib/common.sh) on their
+# first line, so a standalone run on a box of the other role does nothing; keep
+# the two in step (tests/install-roles.test.ts checks that they are).
 STEPS=(
-  "preflight:00-preflight.sh:Validate the host"
-  "upgrade:10-system-upgrade.sh:apt update && full-upgrade"
-  "swap:15-configure-swap.sh:Swapfile, so a memory spike is slow not fatal"
-  "utils:20-install-utils.sh:Base utilities (curl, wget, git, build tools...)"
-  "python:30-install-python.sh:Python 3 + venv + uv"
-  "node:40-install-node.sh:Node.js LTS + npm"
-  "bun:50-install-bun.sh:Bun (latest stable)"
-  "claude:55-install-claude-code.sh:Claude Code CLI"
-  "playwright:57-install-playwright.sh:Playwright MCP server (browser skill), chromium only"
-  "postgres:60-install-postgres.sh:PostgreSQL + role/database (+ pgvector)"
-  "redis:62-install-redis.sh:Redis, localhost-only, password-protected"
-  "tailscale:64-install-tailscale.sh:Tailscale VPN"
-  "docker:65-install-docker.sh:Docker Engine + Compose v2, published ports kept off the public internet"
-  "nginx:66-install-nginx.sh:nginx reverse proxy on the tailnet"
-  "backend:68-setup-backend.sh:Backend API + worker + Telegram bot (Hono, Agent SDK)"
-  "frontend:70-setup-frontend.sh:Generate the API client, build, run as a service"
-  "update:75-setup-updater.sh:One-click updates (root updater units)"
-  "ufw:80-configure-ufw.sh:Firewall rules (runs last)"
-  "https:85-configure-https.sh:Optional HTTPS on your own domain (Let's Encrypt via Cloudflare DNS)"
-  "summary:90-summary.sh:Verify and report"
+  "preflight:00-preflight.sh:hub,node:Validate the host"
+  "upgrade:10-system-upgrade.sh:hub,node:apt update && full-upgrade"
+  "swap:15-configure-swap.sh:hub,node:Swapfile, so a memory spike is slow not fatal"
+  "utils:20-install-utils.sh:hub,node:Base utilities (curl, wget, git, build tools...)"
+  "python:30-install-python.sh:node:Python 3 + venv + uv"
+  "node:40-install-node.sh:node:Node.js LTS + npm"
+  "bun:50-install-bun.sh:hub,node:Bun (latest stable)"
+  "claude:55-install-claude-code.sh:node:Claude Code CLI"
+  "playwright:57-install-playwright.sh:node:Playwright MCP server (browser skill), chromium only"
+  "postgres:60-install-postgres.sh:hub,node:PostgreSQL + role/database (+ pgvector)"
+  "redis:62-install-redis.sh:node:Redis, localhost-only, password-protected"
+  "tailscale:64-install-tailscale.sh:hub,node:Tailscale VPN"
+  "docker:65-install-docker.sh:node:Docker Engine + Compose v2, published ports kept off the public internet"
+  "nginx:66-install-nginx.sh:hub:nginx reverse proxy on the tailnet"
+  "backend:68-setup-backend.sh:node:Backend API + worker + Telegram bot (Hono, Agent SDK)"
+  "frontend:70-setup-frontend.sh:hub:Generate the API client, build, run as a service"
+  "update:75-setup-updater.sh:hub,node:One-click updates (root updater units)"
+  "ufw:80-configure-ufw.sh:hub,node:Firewall rules (runs last)"
+  "https:85-configure-https.sh:hub:Optional HTTPS on your own domain (Let's Encrypt via Cloudflare DNS)"
+  "summary:90-summary.sh:hub,node:Verify and report"
 )
 
+# The description is everything after the third colon, so it may contain colons.
 step_name()  { printf '%s' "${1%%:*}"; }
 step_file()  { local r="${1#*:}"; printf '%s' "${r%%:*}"; }
-step_descr() { printf '%s' "${1##*:}"; }
+step_roles() { local r="${1#*:*:}"; printf '%s' "${r%%:*}"; }
+step_descr() { printf '%s' "${1#*:*:*:}"; }
+
+# A step added in the old three-field format would be read with its description
+# as its roles and never run, quietly; fail at once instead.
+for _s in "${STEPS[@]}"; do
+  [[ "$(step_roles "$_s")" =~ ^(hub|node)(,(hub|node))*$ ]] \
+    || die "install.sh: STEPS entry '$(step_name "$_s")' is not name:script:roles:description, with roles a comma list of hub and node."
+done
+unset _s
 
 # ------------------------------------------------------------------- args ----
 # DRY_RUN=1 in the environment is honoured, like --dry-run: every step script
@@ -83,8 +106,14 @@ case "${DRY_RUN:-}" in
   1) ;;
   *) die "DRY_RUN must be 1 (a dry run), 0 or empty (a real run); got '${DRY_RUN}'. Nothing was done." ;;
 esac
-VERBOSE=0; ASSUME_YES=0; RESUME=0
+VERBOSE=0; ASSUME_YES=0; RESUME=0; LIST=0
 ONLY=""; SKIP=""; FROM=""
+
+# An untrusted value, quoted and cut short, for an error message: a step name or
+# an option typed (or a role hand-edited into settings.env) with an escape
+# sequence in it must not reach the terminal or the log as one. Values that may
+# be secrets (--hub, --role) are not passed through this: they are not shown.
+shown() { printf '%q' "${1:0:80}"; }
 
 usage() {
   cat >&2 <<TXT
@@ -94,18 +123,23 @@ ${C_BOLD}Usage:${C_RESET}
   $INSTALL_SH [options]
 
 ${C_BOLD}Options:${C_RESET}
-  -l, --list              List the steps and exit
+  -l, --list              List the steps (and the roles that run them) and exit
   -n, --dry-run           Show what would run without changing anything
   -y, --yes               Never prompt
   -v, --verbose           Echo every command
       --only  a,b         Run only these steps
       --skip  a,b         Run everything except these steps
       --from  step        Start at this step and run the rest
+      --role  hub|node|both  Which part of the system this box runs (default both, remembered).
+                          This release installs only both; --list and --dry-run preview the others
+      --hub   address     Where a node finds its hub: a host name, an IP or an http(s):// URL (node role only)
       --resume            Skip steps already recorded as complete
       --no-upgrade        Shorthand for --skip upgrade
   -h, --help              This text
 
 ${C_BOLD}Environment overrides${C_RESET} (see scripts/lib/config.sh):
+  INSTALL_ROLE=node       Same as --role
+  HUB_URL=hub.example     Same as --hub
   NODE_MAJOR=22           Pin the Node major version
   BUN_VERSION=1.1.38      Pin Bun instead of tracking latest
   INSTALL_UV=0            Skip the uv install
@@ -130,33 +164,113 @@ ${C_BOLD}Environment overrides${C_RESET} (see scripts/lib/config.sh):
 TXT
 }
 
+# One row per step, "  name  roles  description": install-https.test.ts and
+# install-repo-root.test.ts read the name off the first column. Steps the
+# current role does not run are dimmed and marked. Nothing else in here starts
+# with two spaces, or it would read as a step.
 list_steps() {
-  printf '\n%sSteps:%s\n' "$C_BOLD" "$C_RESET" >&2
-  local s
+  local s name roles
+  printf '\n%sSteps:%s %s(role: %s)%s\n' "$C_BOLD" "$C_RESET" "$C_DIM" "$INSTALL_ROLE" "$C_RESET" >&2
   for s in "${STEPS[@]}"; do
-    printf '  %s%-10s%s %s\n' "$C_CYN" "$(step_name "$s")" "$C_RESET" "$(step_descr "$s")" >&2
+    name="$(step_name "$s")"
+    roles="$(step_roles "$s")"
+    if role_runs "$INSTALL_ROLE" "$roles"; then
+      printf '  %s%-10s%s %-9s %s\n' "$C_CYN" "$name" "$C_RESET" "$roles" "$(step_descr "$s")" >&2
+    else
+      printf '  %s%-10s %-9s %s  (not in the %s role)%s\n' \
+        "$C_DIM" "$name" "$roles" "$(step_descr "$s")" "$INSTALL_ROLE" "$C_RESET" >&2
+    fi
   done
+  if [[ "$INSTALL_ROLE" != both ]]; then
+    printf '\nA %s install skips the steps marked "not in the %s role". This release installs only --role both;\n--list and --dry-run preview the other roles.\n' \
+      "$INSTALL_ROLE" "$INSTALL_ROLE" >&2
+  fi
   printf '\n' >&2
 }
 
 while (( $# )); do
   case "$1" in
-    -l|--list)    list_steps; exit 0 ;;
+    -l|--list)    LIST=1 ;;
     -n|--dry-run) DRY_RUN=1 ;;
     -y|--yes)     ASSUME_YES=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --only)       ONLY="${2:?--only needs a comma-separated list}"; shift ;;
     --skip)       SKIP="${2:?--skip needs a comma-separated list}"; shift ;;
     --from)       FROM="${2:?--from needs a step name}"; shift ;;
+    --role)       (( $# >= 2 )) || { log_error "--role needs hub, node or both."; exit 2; }
+                  INSTALL_ROLE="$2"; INSTALL_ROLE_EXPLICIT=1; shift ;;
+    --role=*)     INSTALL_ROLE="${1#--role=}"; INSTALL_ROLE_EXPLICIT=1 ;;
+    --hub)        (( $# >= 2 )) || { log_error "--hub needs a host name, an IP address or an http(s):// URL."; exit 2; }
+                  HUB_URL="$2"; HUB_URL_EXPLICIT=1; shift ;;
+    --hub=*)      HUB_URL="${1#--hub=}"; HUB_URL_EXPLICIT=1 ;;
     --resume)     RESUME=1 ;;
     --no-upgrade) SKIP="${SKIP:+$SKIP,}upgrade" ;;
     -h|--help)    usage; exit 0 ;;
-    *)            log_error "Unknown option: $1"; usage; exit 2 ;;
+    # Never the text after an "=", and never a bare word: either may be a value
+    # an operator meant for another option, a --hub URL with a password in it
+    # for one, and this line goes to the terminal and to install.log.
+    -*=*)         log_error "Unknown option: $(shown "${1%%=*}") (only --role and --hub take their value as --name=value; give the others a space)"
+                  usage; exit 2 ;;
+    -*)           log_error "Unknown option: $(shown "$1")"; usage; exit 2 ;;
+    *)            log_error "Unexpected argument (not shown): options start with -"; usage; exit 2 ;;
   esac
   shift
 done
 
-export DRY_RUN VERBOSE ASSUME_YES LOG_FILE LOG_DIR STATE_DIR
+# ------------------------------------------------------------------ role ----
+# Which part of the system this box runs. --role (or INSTALL_ROLE) wins, then
+# the role the last real run remembered, then both. Never asked about: the one
+# question this installer may ask comes at the very end (85-configure-https.sh).
+stored_role="$(setting_recall INSTALL_ROLE || true)"
+if [[ -n "$stored_role" ]] && ! role_valid "$stored_role"; then
+  die "INSTALL_ROLE=$(shown "$stored_role") in $SETTINGS_FILE is not hub, node or both. Fix or remove that line and run again."
+fi
+if [[ -n "$INSTALL_ROLE_EXPLICIT" ]]; then
+  if ! role_valid "$INSTALL_ROLE"; then
+    log_error "Unknown role (from --role or INSTALL_ROLE; the value is not shown). Use hub, node or both."
+    exit 2
+  fi
+else
+  sticky_recall INSTALL_ROLE
+fi
+
+# --hub is for nodes. Checked wherever it came from, so a bad value fails here
+# rather than in whatever reads it later; it is only used, previewed and
+# remembered for a node. The value is not echoed back: one that was refused for
+# carrying user:password@ would put the password in the log.
+if [[ -n "$HUB_URL_EXPLICIT" ]] && ! hub_address_valid "$HUB_URL"; then
+  log_error "Invalid hub address: use a host name, an IP address or an http(s):// URL, with an optional :port and no spaces, credentials or path."
+  exit 2
+fi
+if [[ "$INSTALL_ROLE" == node ]]; then
+  if [[ -z "$HUB_URL_EXPLICIT" ]]; then
+    _stored_hub="$(setting_recall HUB_URL || true)"
+    if [[ -n "$_stored_hub" ]] && ! hub_address_valid "$_stored_hub"; then
+      die "The hub address remembered in $SETTINGS_FILE is not valid. Pass --hub with a host name, an IP address or an http(s):// URL."
+    fi
+    sticky_recall HUB_URL
+  fi
+else
+  [[ -z "$HUB_URL_EXPLICIT" ]] || log_warn "--hub only applies to the node role; ignoring it for role $INSTALL_ROLE."
+  HUB_URL=""
+fi
+
+export DRY_RUN VERBOSE ASSUME_YES LOG_FILE LOG_DIR STATE_DIR INSTALL_ROLE
+
+# After the role, so the list can mark what the role leaves out; before the
+# step-name checks, so --list never fails on the other options.
+if (( LIST )); then list_steps; exit 0; fi
+
+# The release gate. The hub does not exist yet, so a real run of hub or node
+# would install half a system. --list and --dry-run preview them; a real run
+# stops here, before the step names are even checked, the lock is taken or
+# anything is written.
+# AGENTOO_TEST_ALLOW_UNRELEASED_ROLE=1 is a TEST SEAM, not a feature: it lets
+# tests/install-roles.test.ts run the sandboxed stub steps of another role
+# through the real run path. The release that ships the hub deletes this gate.
+if (( ! DRY_RUN )) && [[ "$INSTALL_ROLE" != both && "${AGENTOO_TEST_ALLOW_UNRELEASED_ROLE:-}" != 1 ]]; then
+  die "The $INSTALL_ROLE role cannot be installed yet: it arrives with the hub/node split (see docs/hub-and-nodes-plan.md), and this release installs --role both. --list and --dry-run with --role $INSTALL_ROLE show what it will contain. Nothing was done."
+fi
 
 # Validate the step names the user gave us, so a typo fails immediately
 # instead of silently running nothing.
@@ -166,8 +280,34 @@ known_step() {
   return 1
 }
 for n in ${ONLY//,/ } ${SKIP//,/ } $FROM; do
-  known_step "$n" || die "Unknown step '$n'. Try --list."
+  known_step "$n" || die "Unknown step '$(shown "$n")'. Try --list."
 done
+# --only names the steps to run, so one this role does not run is as much a
+# mistake as a typo. --skip of such a step is a no-op, and --from may start at
+# one (it only marks a position).
+for n in ${ONLY//,/ }; do
+  for _s in "${STEPS[@]}"; do
+    [[ "$(step_name "$_s")" == "$n" ]] || continue
+    role_runs "$INSTALL_ROLE" "$(step_roles "$_s")" \
+      || die "Step '$n' is not part of the $INSTALL_ROLE role (it belongs to: $(step_roles "$_s")). Try --list --role $INSTALL_ROLE."
+  done
+done
+unset _s
+
+# A box keeps its role: the same one again, or hub -> both (a hub taking on the
+# primary node). Any other move would leave the old role's services and data
+# behind with nothing managing them. A dry run only warns: it is how a role is
+# previewed on a box that already has another.
+role_change_allowed() { [[ -z "$1" || "$1" == "$2" || ( "$1" == hub && "$2" == both ) ]]; }
+if ! role_change_allowed "$stored_role" "$INSTALL_ROLE"; then
+  _msg="This box's role is '$stored_role' (remembered in $SETTINGS_FILE) and cannot be changed to '$INSTALL_ROLE'; only the same role, or hub -> both, is allowed."
+  if (( DRY_RUN )); then
+    log_warn "A real run would refuse this: $_msg"
+  else
+    die "$_msg Nothing was done."
+  fi
+  unset _msg
+fi
 
 in_csv() { [[ ",$1," == *",$2,"* ]]; }
 
@@ -215,6 +355,16 @@ if (( ! DRY_RUN )) && [[ "${AGENTOO_UPDATE_RUN:-0}" != "1" ]]; then
   take_install_lock
 fi
 
+# Remembered now, at the start of a real run and not when it finishes, so a run
+# that fails part-way and is resumed (--from, or the updater later) keeps its
+# role. A dry run remembers nothing.
+if (( ! DRY_RUN )); then
+  setting_remember INSTALL_ROLE "$INSTALL_ROLE"
+  if [[ "$INSTALL_ROLE" == node && -n "$HUB_URL" ]]; then
+    setting_remember HUB_URL "$HUB_URL"
+  fi
+fi
+
 # Every step is its own process, so none of them can tell this one's pid, and a
 # drain begun in a step is owned by the run, not by the step that happened to
 # begin it.
@@ -241,7 +391,15 @@ banner() {
     "$C_DIM" "$C_RESET" "$(hostname)" \
     "$C_DIM" "$C_RESET" "$REPO_ROOT" \
     "$C_DIM" "$C_RESET" "$LOG_FILE" >&2
+  printf '  %srole%s %s' "$C_DIM" "$C_RESET" "$INSTALL_ROLE" >&2
+  if [[ "$INSTALL_ROLE" == node && -n "$HUB_URL" ]]; then
+    printf '   %shub%s %s' "$C_DIM" "$C_RESET" "$HUB_URL" >&2
+  fi
+  printf '\n' >&2
   (( DRY_RUN )) && printf '  %sDRY RUN — nothing will be changed%s\n' "$C_YLW" "$C_RESET" >&2
+  if (( DRY_RUN )) && [[ "$INSTALL_ROLE" != both ]]; then
+    printf '  %sPreview of the %s role: this release installs only --role both%s\n' "$C_YLW" "$INSTALL_ROLE" "$C_RESET" >&2
+  fi
   [[ "${AGENTOO_UPDATE_RUN:-0}" == "1" ]] \
     && printf '  %sstarted by the one-click updater (non-interactive)%s\n' "$C_DIM" "$C_RESET" >&2
   printf '\n' >&2
@@ -249,7 +407,7 @@ banner() {
 
 banner
 started_at=$SECONDS
-ran=0 skipped=0
+ran=0 skipped=0 out_of_role=0
 reached_from=0
 [[ -z "$FROM" ]] && reached_from=1
 
@@ -266,6 +424,10 @@ for entry in "${STEPS[@]}"; do
   fi
   if [[ -n "$ONLY" ]] && ! in_csv "$ONLY" "$name"; then
     log_debug "skip $name (not in --only)"; skipped=$(( skipped + 1 )); continue
+  fi
+  # After --from has been looked at, so --from can name a step this role skips.
+  if ! role_runs "$INSTALL_ROLE" "$(step_roles "$entry")"; then
+    log_info "Skipping '$name' (not part of the $INSTALL_ROLE role)"; out_of_role=$(( out_of_role + 1 )); continue
   fi
   if [[ -n "$SKIP" ]] && in_csv "$SKIP" "$name"; then
     log_info "Skipping '$name' (--skip)"; skipped=$(( skipped + 1 )); continue
@@ -295,7 +457,9 @@ done
 
 elapsed=$(( SECONDS - started_at ))
 printf '\n' >&2
-log_ok "Done in ${elapsed}s — $ran step(s) run, $skipped skipped."
+role_note=""
+if (( out_of_role )); then role_note=", $out_of_role outside the $INSTALL_ROLE role"; fi
+log_ok "Done in ${elapsed}s — $ran step(s) run, $skipped skipped${role_note}."
 (( DRY_RUN )) && log_info "This was a dry run; re-run without --dry-run to apply."
 
 # Record which commit was installed, so the update check can tell "up to date"

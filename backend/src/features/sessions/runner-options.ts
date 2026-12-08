@@ -15,6 +15,7 @@ import { syncProjectPlugin } from '@/features/library/service'
 import type { TurnMode } from '@/features/sessions/schema'
 import { keyPathFor } from '@/features/ssh-keys/service'
 import { withoutAppCredentials } from '@/lib/child-env'
+import { withClaudeCredentials } from '@/lib/credentials'
 import { configureRepoSsh, isGitRepo } from '@/lib/git'
 import { logger } from '@/lib/logger'
 import { projectPlugin, projectRepo } from '@/lib/paths'
@@ -625,10 +626,13 @@ export async function optionsFor(
       // this env, and a script it writes "for a scratch DB" that forgets to
       // set DATABASE_URL must fail, not fall back to the worker's — the live
       // database. See lib/child-env.ts. Only the inherited part is scrubbed;
-      // nothing this function adds below is a credential.
+      // nothing this function adds below is a credential. The Claude credentials
+      // the session authenticates with are the ones lib/credentials.ts resolves,
+      // not a copy of what `process.env` holds, so the day that module learns a
+      // new source, the session follows it.
       ...withoutInheritedAgentooKeys(
         {
-          ...withoutAppCredentials(process.env),
+          ...withClaudeCredentials(withoutAppCredentials(process.env)),
           ...delegationEnv(MAX_SPAWN_DEPTH, MAX_CONCURRENT_SUBAGENTS),
           CLAUDE_AGENT_SDK_CLIENT_APP: 'agentoo/1.0.0',
           // Belt and braces alongside core.sshCommand: this also covers a

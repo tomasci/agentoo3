@@ -2,14 +2,15 @@
 // sessions outlive any HTTP request.
 
 import { createApp } from '@/app'
-import { env, hasClaudeCredential } from '@/env'
+import { env } from '@/env'
 import { editorWebSocketHandler } from '@/features/editor/proxy'
+import { hasClaudeCredential } from '@/lib/credentials'
 import { logger } from '@/lib/logger'
 import { startNodeDrainWatch } from '@/node/drain-watch'
 
 const app = createApp()
 
-if (!hasClaudeCredential) {
+if (!hasClaudeCredential()) {
   logger.warn('No ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN set — agents cannot run yet.')
 }
 

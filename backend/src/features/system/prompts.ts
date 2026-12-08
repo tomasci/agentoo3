@@ -14,11 +14,11 @@
 // library's own outside-the-root guard, library/index.ts) is even reached.
 
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
-import matter from 'gray-matter'
 import { badRequest, notFound } from '@/lib/errors'
 import { ensureDir } from '@/lib/git'
 import { logger } from '@/lib/logger'
 import { PROMPTS_DIR, promptPath } from '@/library'
+import { parseFrontmatter } from '@/library/frontmatter'
 import { IDEA_PROMPT_INSTRUCTION_FALLBACK } from '@/library/idea-prompt'
 import { SESSION_LEARNING_INSTRUCTION_FALLBACK } from '@/library/learning-prompt'
 import { checkLibraryName } from '@/library/types'
@@ -60,7 +60,7 @@ async function readSavedPrompt(path: string): Promise<string | undefined> {
   }
 
   try {
-    const content = matter(await readFile(path, 'utf8')).content.trim()
+    const content = parseFrontmatter(await readFile(path, 'utf8')).content.trim()
     return content.length > 0 ? content : undefined
   } catch (error) {
     logger.warn(`Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`)

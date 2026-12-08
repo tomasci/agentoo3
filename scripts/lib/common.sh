@@ -443,6 +443,145 @@ sticky_recall() {
   log_info "Using remembered $name=$remembered (set on an earlier run)"
 }
 
+# ------------------------------------------------------------ install role ---
+#
+# Which part of the system a box runs (docs/hub-and-nodes-plan.md): "hub" (the
+# web UI, the library, the node registry), "node" (agents, sessions, projects:
+# everything that executes) or "both", today's single-box install and the only
+# role this release can install. install.sh resolves the role once, remembers
+# it (sticky: INSTALL_ROLE and INSTALL_ROLE_EXPLICIT, declared in config.sh)
+# and exports INSTALL_ROLE to its steps. A step run on its own resolves it the
+# same way, through step_requires_role.
+
+role_valid() { [[ "$1" == hub || "$1" == node || "$1" == both ]]; }
+
+# role_runs ROLE TAGS — whether an install of ROLE runs a step tagged TAGS (the
+# roles field of install.sh's STEPS: a comma list of hub and node). "both" runs
+# every step.
+role_runs() {
+  [[ "$1" == both ]] && return 0
+  [[ ",$2," == *",$1,"* ]]
+}
+
+# step_requires_role ROLE — the first thing a step that only one role needs
+# does, straight after sourcing the libraries. On a box whose role leaves the
+# step out it says so in one line and exits 0, so a standalone
+# `sudo scripts/65-install-docker.sh` on a hub box does nothing instead of
+# installing Docker where nothing will use it. install.sh never starts such a
+# step for another role, so under "both" (every box today) this never fires.
+#
+# The role is INSTALL_ROLE when one was given (install.sh exports it to its
+# steps), otherwise the one the last real run remembered, otherwise both. The
+# remembered value is read with setting_recall, not sticky_recall: nothing
+# here is changing, and sticky_recall would announce "Using remembered ..." at
+# the top of every step.
+step_requires_role() {
+  local needed="$1" role="${INSTALL_ROLE:-both}" script
+  [[ "$needed" == hub || "$needed" == node ]] \
+    || die "step_requires_role: '$needed' is not a role a step can need (hub or node)."
+  if [[ -z "${INSTALL_ROLE_EXPLICIT:-}" ]]; then
+    role="$(setting_recall INSTALL_ROLE || true)"
+    role="${role:-both}"
+  fi
+  role_valid "$role" \
+    || die "INSTALL_ROLE '$role' is not hub, node or both (remembered in $SETTINGS_FILE unless set in the environment)."
+  role_runs "$role" "$needed" && return 0
+  script="$(basename -- "${BASH_SOURCE[1]:-$0}")"
+  log_info "Skipping $script: it is part of the $needed role, and this box's role is $role."
+  exit 0
+}
+
+# --- the address of a hub (install.sh --hub) --------------------------------
+
+# Four decimal octets, none with a leading zero (some resolvers read 010 as octal).
+_ipv4_valid() {
+  local -a octets
+  local o
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || return 1
+  IFS=. read -ra octets <<<"$1"
+  for o in "${octets[@]}"; do
+    [[ "$o" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( o <= 255 )) || return 1
+  done
+}
+
+# Eight groups of 1-4 hex digits, one run of them abbreviated to "::" at most.
+_ipv6_valid() {
+  local a="$1" head tail group
+  local -a hs=() ts=()
+  [[ "$a" =~ ^[0-9A-Fa-f:]+$ && "$a" != *:::* ]] || return 1
+  # read drops one trailing delimiter, so a lone leading or trailing colon
+  # would otherwise count as a group boundary.
+  [[ "$a" != :* || "$a" == ::* ]] || return 1
+  [[ "$a" != *: || "$a" == *:: ]] || return 1
+  if [[ "$a" == *::* ]]; then
+    head="${a%%::*}"; tail="${a#*::}"
+    [[ "$tail" != *::* ]] || return 1
+    IFS=: read -ra hs <<<"$head"
+    IFS=: read -ra ts <<<"$tail"
+    (( ${#hs[@]} + ${#ts[@]} <= 7 )) || return 1
+  else
+    IFS=: read -ra hs <<<"$a"
+    (( ${#hs[@]} == 8 )) || return 1
+  fi
+  for group in "${hs[@]}" "${ts[@]}"; do
+    [[ "$group" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+  done
+}
+
+# Dot-separated labels of letters, digits and inner hyphens; a single label
+# ("hub", a short MagicDNS name) is fine. All-numeric input has to be a real
+# IPv4 address, so 999.1.1.1 is refused rather than passed off as a name.
+_hostname_valid() {
+  local h="$1" label
+  local -a labels
+  (( ${#h} >= 1 && ${#h} <= 253 )) || return 1
+  [[ "$h" =~ ^[A-Za-z0-9.-]+$ && "$h" != .* && "$h" != *. ]] || return 1
+  if [[ "$h" =~ ^[0-9.]+$ ]]; then _ipv4_valid "$h"; return; fi
+  IFS=. read -ra labels <<<"$h"
+  for label in "${labels[@]}"; do
+    [[ "$label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || return 1
+  done
+}
+
+# hub_address_valid ADDRESS — what `install.sh --hub` accepts: a host name, an
+# IPv4 or IPv6 address, optionally with :PORT, optionally as an http:// or
+# https:// URL (an IPv6 address needs [brackets] when it carries a port or a
+# scheme). Nothing else: no whitespace, no control or non-ASCII characters, and
+# no user:password@, path, query or fragment. The value is stored in
+# settings.env, which 90-summary.sh prints in full, so a credential must not be
+# able to ride along in it.
+hub_address_valid() {
+  local a="$1" rest host port="" url=0 has_port=0
+  (( ${#a} >= 1 && ${#a} <= 300 )) || return 1
+  [[ "$a" == *[[:space:][:cntrl:]]* ]] && return 1
+  LC_ALL=C grep -q '[^ -~]' <<<"$a" && return 1
+  rest="$a"
+  case "${rest,,}" in
+    http://*)  rest="${rest:7}"; url=1 ;;
+    https://*) rest="${rest:8}"; url=1 ;;
+  esac
+  (( url )) && rest="${rest%/}"
+  if [[ "$rest" == \[* ]]; then
+    [[ "$rest" == *\]* ]] || return 1
+    host="${rest%%\]*}"; host="${host#\[}"
+    rest="${rest#*\]}"
+    [[ -z "$rest" || "$rest" == :* ]] || return 1
+    [[ -z "$rest" ]] || { has_port=1; port="${rest#:}"; }
+    _ipv6_valid "$host" || return 1
+  elif [[ "$rest" == *:*:* ]]; then
+    (( url )) && return 1
+    _ipv6_valid "$rest" || return 1
+  else
+    host="${rest%%:*}"
+    [[ "$rest" == *:* ]] && { has_port=1; port="${rest#*:}"; }
+    [[ -n "$host" ]] && _hostname_valid "$host" || return 1
+  fi
+  if (( has_port )); then
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+  fi
+  return 0
+}
+
 # ------------------------------------------------------- managed blocks -----
 
 # Insert or replace a delimited block in a system config file. Content on stdin.

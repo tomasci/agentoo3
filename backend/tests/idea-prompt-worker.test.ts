@@ -5,9 +5,10 @@
 // run, not just this file, and why the db and queue fakes below only ever
 // answer the shapes this code path actually builds.
 
-import { afterAll, afterEach, expect, mock, test } from 'bun:test'
+import { afterEach, expect, mock, test } from 'bun:test'
 import { getTableName } from 'drizzle-orm'
 import './setup-env'
+import { setClaudeCredential } from './claude-credential'
 
 const B = new URL('../src', import.meta.url).pathname
 
@@ -96,27 +97,18 @@ mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   },
 }))
 
-// `hasClaudeCredential` is toggled per test by re-registering this mock, not
-// by mutating a captured variable a getter reads — a getter's return value is
-// read once, when the factory runs, and frozen from then on (verified against
-// bun's actual mock.module behaviour, not assumed); re-calling `mock.module`
-// with a new factory is what actually changes what every binding to this
-// module — including the one prompt-service.ts already holds — sees next.
-// `env` itself (the parsed object) is forwarded unchanged throughout, since
-// features/ideas/prompt-service.ts and library/idea-prompt.ts both read real
-// fields off it (LIBRARY_DIR, IDEA_PROMPT_MAX_BUDGET_USD, ...) that have
-// nothing to do with what this file is testing.
+// Whether there is a Claude credential is read from the process environment by
+// lib/credentials.ts, so a test that wants none removes the variables (see
+// claude-credential.ts). The real `env` is only read here, for the limits this
+// file's expectations are written in terms of.
 const realEnv = (await import(`${B}/env.ts`)) as {
   env: {
     IDEA_PROMPT_MAX_TURNS: number
     IDEA_PROMPT_MAX_BUDGET_USD: number
     IDEA_PROMPT_TIMEOUT_MS: number
   }
-  hasClaudeCredential: boolean
 }
-function setCredential(has: boolean) {
-  mock.module(`${B}/env.ts`, () => ({ ...realEnv, hasClaudeCredential: has }))
-}
+const setCredential = setClaudeCredential
 setCredential(true)
 
 const { runIdeaPrompt } = await import(`${B}/features/ideas/prompt-service.ts`)
@@ -128,12 +120,6 @@ afterEach(() => {
   queryCalls = []
   turnBehaviour = () => empty()
   setCredential(true)
-})
-
-// Restores the real module for whatever test file runs after this one — see
-// the note above the mock.module call above for why this can otherwise leak.
-afterAll(() => {
-  mock.module(`${B}/env.ts`, () => realEnv)
 })
 
 const validAnswer = {

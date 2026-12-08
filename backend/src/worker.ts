@@ -108,7 +108,7 @@ await enqueueEditorReap({ kind: 'reap', reason: 'boot' }).catch((error) => {
 // was only just installed, gets one now rather than up to a day later. Always
 // enqueued; the job itself skips when the newest backup is under 24h old,
 // checked under the backup lock so two workers booting at once write one
-// dump between them (see SKIP_IF_NEWER_THAN_MS in features/backups/service.ts).
+// dump between them (see SKIP_IF_NEWER_THAN_MS in features/backups/core.ts).
 if (env.BACKUPS_ENABLED) {
   await enqueueDbBackup({ reason: 'boot' }).catch((error) => {
     logger.error(

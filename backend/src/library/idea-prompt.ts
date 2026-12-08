@@ -1,9 +1,9 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import matter from 'gray-matter'
 import { z } from 'zod'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
+import { parseFrontmatter } from './frontmatter'
 
 // The operator-editable instruction that turns a serialized idea (see
 // features/ideas/serialize.ts) into a single development prompt for an
@@ -102,7 +102,7 @@ export async function loadIdeaPromptInstruction(): Promise<string> {
   try {
     // Tolerate frontmatter, same as loadOrchestratorMethod, so the file can
     // carry metadata later without it leaking into what the model reads.
-    content = matter(await readFile(path, 'utf8')).content.trim()
+    content = parseFrontmatter(await readFile(path, 'utf8')).content.trim()
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     logger.warn(`Could not read ${path}: ${reason} — using the built-in default`)

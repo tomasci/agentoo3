@@ -14,7 +14,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import { messageFiles, messages, projects, sessionFiles, sessions } from '@/db/schema'
-import { env, hasClaudeCredential } from '@/env'
+import { env } from '@/env'
 import { announcementFor } from '@/features/attachments/manifest'
 import { toManifestFile } from '@/features/attachments/service'
 import { resolveAutoMode } from '@/features/sessions/auto-mode'
@@ -30,6 +30,7 @@ import {
   turnModeOf,
   withCompactedContext,
 } from '@/features/sessions/turn-mode'
+import { hasClaudeCredential } from '@/lib/credentials'
 import { publishSessionEvent, subscribeControl, type TurnOutcome } from '@/lib/events'
 import { logger } from '@/lib/logger'
 import { sessionUploadsDir } from '@/lib/paths'
@@ -1096,7 +1097,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     return
   }
 
-  if (!hasClaudeCredential) {
+  if (!hasClaudeCredential()) {
     await setStatus(
       sessionId,
       'failed',

@@ -581,7 +581,7 @@ export async function ensureEditorReapSchedule() {
  * A job on the database-backup queue: `'scheduled'` from the daily job
  * scheduler below, `'boot'` from the worker's start-up catch-up (src/
  * worker.ts). The reason is what decides whether a run may skip itself — see
- * SKIP_IF_NEWER_THAN_MS in features/backups/service.ts.
+ * SKIP_IF_NEWER_THAN_MS in features/backups/core.ts.
  */
 export interface DbBackupJob {
   reason: 'scheduled' | 'boot'
