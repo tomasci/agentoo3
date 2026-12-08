@@ -1,8 +1,81 @@
-import ReactMarkdown, { type Components } from 'react-markdown'
+import { type ComponentProps, createContext, useContext } from 'react'
+import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
+import { nodeText } from '@/shared/lib/node-text'
 import { cn } from '@/shared/lib/utils'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
+import { InlineCodeWithCopy } from './code'
+import { CodeCopyButton } from './copy-button'
+
+/**
+ * react-markdown renders inline code and a fenced block's body through the
+ * same `code` override and gives it nothing to tell them apart by — a fence
+ * without a language has no class either — so `MarkdownPre` says so through
+ * context instead.
+ */
+const InsideFence = createContext(false)
+
+/**
+ * Inline code, and the body of a fenced block. Only the inline kind gets the
+ * pill and its own copy icon; inside a fence, `MarkdownPre` resets the pill's
+ * classes (the same cascade trick the old CSS module used) and owns the icon.
+ */
+function MarkdownCode({
+  children,
+  node: _node,
+  className,
+  ...props
+}: ComponentProps<'code'> & ExtraProps) {
+  const inFence = useContext(InsideFence)
+  const value = inFence ? '' : nodeText(children)
+  return (
+    <code
+      {...props}
+      className={cn(
+        'rounded border bg-muted px-1.5 py-0.5 font-mono text-sm',
+        value && 'pr-0.5',
+        className,
+      )}
+    >
+      {value ? <InlineCodeWithCopy value={value}>{children}</InlineCodeWithCopy> : children}
+    </code>
+  )
+}
+
+/**
+ * A fenced block, with its copy icon in the corner. The icon is a sibling of
+ * the `<pre>`, not inside it, so it stays put while a long block scrolls —
+ * which also means the block's margin moves to the wrapper, the element the
+ * root's `[&>*:last-child]:mb-0` actually sees.
+ *
+ * mdast-util-to-hast ends every fence's text with a newline the source never
+ * had; it is dropped from what gets copied, so pasting a one-line command
+ * into a terminal does not also run it.
+ */
+function MarkdownPre({
+  children,
+  node: _node,
+  className,
+  ...props
+}: ComponentProps<'pre'> & ExtraProps) {
+  const value = nodeText(children).replace(/\n$/, '')
+  return (
+    <div className="relative mb-3 min-w-0">
+      <pre
+        {...props}
+        className={cn(
+          'max-h-[30rem] overflow-x-auto rounded-md border bg-muted p-3 font-mono text-sm leading-relaxed [&_code]:border-0 [&_code]:bg-transparent [&_code]:p-0',
+          value && 'pr-10',
+          className,
+        )}
+      >
+        <InsideFence.Provider value={true}>{children}</InsideFence.Provider>
+      </pre>
+      {value && <CodeCopyButton value={value} className="absolute top-2 right-2" />}
+    </div>
+  )
+}
 
 /**
  * One `components` map, hand-written rather than pulled in from
@@ -92,27 +165,8 @@ const components: Components = {
   hr: ({ node: _node, className, ...props }) => (
     <hr {...props} className={cn('my-5 border-border', className)} />
   ),
-  // Inline code. `pre`'s own override resets these classes on a fenced
-  // block's nested `code`, the same cascade trick the old CSS module used.
-  code: ({ children, node: _node, className, ...props }) => (
-    <code
-      {...props}
-      className={cn('rounded border bg-muted px-1.5 py-0.5 font-mono text-sm', className)}
-    >
-      {children}
-    </code>
-  ),
-  pre: ({ children, node: _node, className, ...props }) => (
-    <pre
-      {...props}
-      className={cn(
-        'mb-3 max-h-[30rem] overflow-x-auto rounded-md border bg-muted p-3 font-mono text-sm leading-relaxed [&_code]:border-0 [&_code]:bg-transparent [&_code]:p-0',
-        className,
-      )}
-    >
-      {children}
-    </pre>
-  ),
+  code: MarkdownCode,
+  pre: MarkdownPre,
   // Wrap wide tables rather than letting them push the page sideways, and
   // route the rest of the GFM table through the same parts every other table
   // in the app uses. `wrap-break-word` resets the root's inherited

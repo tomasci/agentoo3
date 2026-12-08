@@ -80,7 +80,7 @@ export function LibraryPage() {
       agentColumn.accessor('model', {
         header: () => t('library.table.model'),
         meta: { role: 'meta', label: t('library.table.model') },
-        cell: (info) => <Code>{info.getValue() ?? '—'}</Code>,
+        cell: (info) => <Code copyable={info.getValue() != null}>{info.getValue() ?? '—'}</Code>,
       }),
       agentColumn.accessor('usedByProjects', {
         header: () => t('library.table.usedBy'),
@@ -143,8 +143,9 @@ export function LibraryPage() {
       skillColumn.accessor('extraFiles', {
         header: () => t('library.table.files'),
         meta: { role: 'meta', label: t('library.table.files') },
+        // A count dressed as code, not anything to paste somewhere.
         cell: (info) => (
-          <Code>
+          <Code copyable={false}>
             {info.getValue().length > 0
               ? t('library.bundledCount', { count: info.getValue().length })
               : '—'}

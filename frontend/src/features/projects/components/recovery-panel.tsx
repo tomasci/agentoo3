@@ -203,8 +203,9 @@ export function RecoveryPanel({ project }: { project: Project }) {
             explain={t('projects.recovery.manualExplain')}
           >
             <div className="flex flex-col items-start gap-2">
+              {/* "Copy commands" right below is the copy here. */}
               {commands.length > 0 && (
-                <Code block wrap>
+                <Code block wrap copyable={false}>
                   {commands.join('\n')}
                 </Code>
               )}

@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.188 — 2026-12-08
+
+### New
+- Every code area now has a small copy icon: code blocks and inline code in agent replies, commands and tool output in the transcript, branch, commit and worktree in session details, paths in tables, and Docker and editor logs. A short commit copies as the full hash, and a shortened tool result copies in full.
+
 ## 1.5.187 — 2026-12-07
 
 ### New
