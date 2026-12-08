@@ -102,6 +102,275 @@ files deep inside it root-owned. Run `sudo chown -R agentoo:agentoo
 /opt/agentoo` first, then switch branches again. `install.sh` repairs this
 itself on its next run.
 
+## Updating
+
+The web UI has **Check for updates** and **Update now**. Both do the same thing a
+terminal run would, as root, and neither can be made to do anything else.
+
+```
+sudo systemctl start agentoo-update-check.service   # the same as "Check for updates"
+sudo systemctl start agentoo-update.service         # the same as "Update now"; waits until it finishes
+```
+
+An hourly check also runs on its own, about ten minutes after boot and every
+hour after that (each with up to ten minutes of random delay), and writes what it
+found where the UI reads it.
+
+### What "Update now" does
+
+1. **Checks** that it may run. It takes the install lock (waiting for a manual
+   install, or another run, to finish; see "The install lock" below), reads
+   `/etc/agentoo/update.conf` (it refuses one that anyone but root could have
+   written), and refuses a checkout whose `.git` is not a plain directory.
+2. **Pins the commit.** Root fetches the branch named in `update.conf` from the
+   repository into a mirror that only root can write
+   (`/var/lib/agentoo/update/mirror.git`), with nothing the service account can
+   write in the way (see "What the button can be trusted with"). The tip of the
+   branch in the mirror is the commit to install, whatever the checkout's git
+   configuration says, and the version, date and subject shown for it are read
+   from the mirror. The service account then copies that commit's objects from
+   the mirror into the checkout. If the checkout has local changes to tracked
+   files, is on another branch, or has commits that are not on the branch, it
+   stops here and changes nothing; the UI says which.
+3. **Drains the node**: no new agent turn starts and the running ones finish,
+   up to 30 minutes (see below).
+4. **Fast-forwards the checkout** (`/opt/agentoo`) to the pinned commit, and
+   to nothing else.
+5. **Checks the files.** As root, immediately before the installer, it compares
+   every tracked file in the checkout with the mirror's listing of the pinned
+   commit: the bytes must hash to the commit's blob, the executable bit must
+   match, and no directory above a file may be a symlink. Anything else, such as
+   a forged object, a git filter, or a directory swapped for a symlink, ends the
+   run as **refused** (`content_mismatch`) before anything runs: the installer
+   is not started, the running services are not touched, the node resumes, and
+   the checkout is left as it is (its content cannot be trusted, so it is not
+   rolled back through it). Update checks again the next time, and a check
+   reports `install_incomplete` until it passes. An install that never finished
+   gets the same look before it runs again.
+6. **Runs `install.sh --yes --skip upgrade`**, non-interactively: dependencies,
+   migrations, the three services restarted (the worker only once it is idle),
+   the frontend rebuilt.
+7. **Verifies**: the API answers with the new version and `agentoo-api`,
+   `-worker` and `-telegram` are active; only then is the install recorded.
+8. **Resumes** the node, and the queued turns run.
+
+The mirror holds one full copy of the repository's history (on the order of the
+size of `/opt/agentoo/.git`, a few megabytes to a few tens of them) and is
+refreshed incrementally. It is rebuilt by the next run if you delete it
+(`sudo rm -rf /var/lib/agentoo/update/mirror.git`). Everything that arrives in it
+is checked by git (`transfer.fsckObjects`), so a repository whose history git
+considers malformed (for example commits with a bad date) cannot be mirrored and
+the update stops with `fetch_failed`.
+
+What it does **not** do: the `apt` full-upgrade is skipped, so OS updates stay
+yours to run (`sudo /opt/agentoo/install.sh --only upgrade`); it never asks a
+question, so the optional HTTPS question is only ever asked on a terminal; it
+never reboots; and it never takes a repository, branch or option from the
+request, because the request is an **empty file** (see "How the UI asks" below).
+"Update" always means the tip of the stored branch with this box's stored
+settings.
+
+If something fails **before the database migration starts**, the checkout is put
+back to where it was and the old services, which were never restarted, carry on
+as they were (the UI says "rolled back"). Once migrations have started that is no
+longer safe, because only the new code understands the new schema: the checkout
+stays on the new version, the UI says the update failed, and running **Update
+now** again, or `sudo /opt/agentoo/install.sh`, finishes it. Either way the node
+resumes.
+
+### The node drain, and its 30-minute limit
+
+An agent turn can run for minutes, and restarting the worker used to end it
+mid-sentence. While an update runs, the node is **drained**: turns, idea prompts
+and project setup that are queued wait instead of starting, and new compactions,
+Docker actions and editor starts are refused with a `503` whose `code` is
+`node_draining` (try again in a few minutes). Running turns finish, and the
+updater waits for that for up to `NODE_DRAIN_TIMEOUT` seconds, **1800 by
+default**. When the time is up it restarts anyway; a turn that was still running
+is cut short and the worker recovers it on its next start, as it always could.
+
+```
+NODE_DRAIN_TIMEOUT=600 sudo /opt/agentoo/install.sh     # a manual run: wait 10 minutes at most
+NODE_DRAIN=0 sudo /opt/agentoo/install.sh               # a manual run: restart at once, as before
+```
+
+The updater takes both from its own environment, so to change them for the UI's
+button, add `Environment=NODE_DRAIN=0` (or `NODE_DRAIN_TIMEOUT=600`) with
+`sudo systemctl edit agentoo-update.service`. A manual `install.sh` drains too,
+and releases the drain however it ends, even when a step fails. If agents ever
+stay paused, `backend/README.md` ("Node drain") says how to look and how to
+release it.
+
+### The install lock
+
+An install and an update never run at once: both hold
+`/run/agentoo/install.lock`, a file only root can open, in a directory only root
+can write (`/run` is memory, so whichever of `install.sh` and the updater runs
+first creates both again after a reboot). The lock used to be in `/run/lock`,
+where any user could create the file first, or hold the lock for good, and the
+updater would stop without a word.
+
+While a manual `install.sh` (or another run) holds it, **Update now** waits, and
+the UI shows the run as **waiting for the lock**: `status.json` says state
+`running`, phase `waiting_for_lock`. It waits up to 30 minutes
+(`AGENTOO_UPDATE_LOCK_TIMEOUT`, in seconds; set it with
+`sudo systemctl edit agentoo-update.service` like `NODE_DRAIN`). After that the
+run ends as **refused** with the code `locked`, saying how long it waited, and
+nothing has been changed: run it again when the other one has finished. A check
+never waits; it is skipped while the lock is held. A manual `install.sh`
+waits for 30 minutes too (`INSTALL_LOCK_TIMEOUT=<seconds>` changes that) and
+needs `sudo` (or to be run as root) to take the lock at all; without root it
+warns that it is not serialising.
+
+### Private repositories
+
+For a repository that needs a token (https on github.com), store one once:
+
+```
+UPDATE_GITHUB_TOKEN=github_pat_... sudo /opt/agentoo/install.sh --only update
+```
+
+It goes to `/etc/agentoo/update.env`, owned by root, mode 0600, and nowhere else:
+not `settings.env`, not the checkout's git config, not a log, not a command
+line. The updater hands it to `git` for the one fetch, as an environment
+variable, and only for `https://github.com/` repositories. A token you gave
+`bootstrap.sh` as `GITHUB_TOKEN` is for cloning only and is not carried over.
+Remove the file to stop using one: `sudo rm /etc/agentoo/update.env`.
+
+For a repository reached over **ssh** (`git@github.com:you/agentoo3.git`,
+`ssh://...`) with a deploy key, root has to be able to reach it as well: it
+fetches the branch itself, as root, with git's own configuration switched off, so
+neither the service account's `~/.gitconfig` nor the checkout's `core.sshCommand`
+is there to tell it which key to use. (ssh
+itself reads `~/.ssh` from the account's entry in `/etc/passwd`, not from
+`$HOME`, so root's own `/root/.ssh` is what it finds.) Give it the command that
+works:
+
+```
+UPDATE_GIT_SSH_COMMAND='ssh -i /home/agentoo/.ssh/deploy_key -o IdentitiesOnly=yes' \
+  sudo /opt/agentoo/install.sh --only update
+```
+
+It is stored as `GIT_SSH_COMMAND=` in `/etc/agentoo/update.env` (root, 0600, next
+to the token if there is one) and used for root's fetch; the service account
+only ever copies from the mirror, a local path, and gets neither the token nor
+this. It may hold letters, digits, spaces and `. _ / @ : = , ~ + % -`
+and nothing else (no quotes, no shell syntax, so no path with a space in it),
+because git runs it through a shell, as root. When `update.conf` is first derived
+from an ssh origin, the installer copies the checkout's own `core.sshCommand`
+there for you, if it has one; it never does that during an update run, and not
+when `update.conf` already exists. Root also needs the host's key in its own
+`known_hosts`, or `-o UserKnownHostsFile=<file>` in the command: nothing can
+answer ssh's "are you sure" question when the updater runs.
+
+### Where updates come from
+
+`/etc/agentoo/update.conf` (root-owned, shell `KEY=VALUE`: `REPO_URL`, `BRANCH`,
+`CHECKOUT`, `APP_USER`) is written the first time the installer runs, from the
+checkout's `origin` (credentials removed) and its current branch. After that the
+installer leaves it alone, and says so if the checkout now disagrees with it.
+`bootstrap.sh` states the repository and branch it installed from, so
+`--branch dev` moves updates to `dev`. To change it by hand:
+
+```
+UPDATE_REPO_URL=https://github.com/you/agentoo3.git UPDATE_BRANCH=main sudo /opt/agentoo/install.sh --only update
+```
+
+Updates follow a **branch**, not a tag. `UPDATE_ENABLE=0` (remembered, like the
+other switches) stops the box acting on requests and stops the hourly check, by
+disabling `agentoo-update.path`, `agentoo-update-check.path` and
+`agentoo-update-check.timer`, and it removes the trigger directory
+(`/var/lib/agentoo/update/trigger/`, with any request still waiting in it).
+Nothing else under `/var/lib/agentoo/update` is touched: `status.json`,
+`check.json`, `installed.json` and the logs stay. The units and the updater are
+still installed. With the trigger directory gone, the API reports that in-app
+updates are turned off on this install (or that the updater is not installed)
+and how to turn them on, instead of leaving buttons that nothing would pick up:
+
+```
+UPDATE_ENABLE=1 sudo /opt/agentoo/install.sh --only update
+```
+
+That recreates the trigger directory (owned by the service account, mode 0755)
+and enables the units again.
+
+### How the UI asks
+
+The API is a service with `NoNewPrivileges=true`: it cannot `sudo`, and it never
+starts a process. Its only way to ask is to create an empty file,
+`update` or `check`, in `/var/lib/agentoo/update/trigger/`, the one directory it
+may write. A root `.path` unit notices the file and starts a root oneshot that
+removes it and runs `/usr/local/libexec/agentoo/agentoo-update`. That script
+takes no argument but `check` or `run`, never opens the trigger, reads
+`update.conf` as data (and only if root owns it and nobody else can write it),
+and discards any environment that could point it at another repository. Git runs
+as the service account with hooks disabled. An install and an update never run
+at once: both hold `/run/agentoo/install.lock` (see "The install lock").
+
+### What the button can be trusted with
+
+The updater installs exactly the commit the configured repository advertises for
+the configured branch, and refuses anything else. It does so in two steps, and
+neither takes the checkout's word for anything.
+
+*Which commit.* Root fetches the branch into its own mirror, in an empty
+environment with no system or global git configuration, and the tip there is the
+commit. A `url.<other>.insteadOf` in the checkout's `.git/config`, in the service
+account's `~/.gitconfig` or under its `XDG_CONFIG_HOME` cannot make "the tip of
+the branch" some other repository, and what is reported about the commit
+(version, date, subject, how far behind the checkout is) comes from the mirror,
+not from the checkout's object store, where the service account can make one
+commit read as another (replace refs) or plant any content under any object id.
+The service account's own git copies the commit in from the mirror, ignores those
+configuration files too (through a scratch repository, so even `.git/config` is
+not read), names the checkout's git directory and work tree explicitly (so a
+`core.worktree` decoy cannot hide an edited file from the "local changes" check),
+and is refused outright if `.git` is a symlink or a gitfile.
+
+*What it contains.* Git writes the work tree from the checkout's object store,
+through filters from `.git/config`, so the files are checked too: immediately
+before the installer runs, as root, the updater verifies file by file that the
+checkout matches the commit root fetched into its own mirror (see step 5 above),
+and stops if anything differs. The mirror, its directory and everything in it
+are owned by root and nobody else's to write; the updater refuses one that is
+not (a symlink, an `objects/info/alternates`, a file the service account could
+write).
+
+What it does **not** do is protect root from the service account. The updater
+then runs the checkout's `install.sh` as root; the service account owns that
+checkout, can still change files *while* the installer runs (the check is of the
+moment before it starts), and is in the `docker` group, which is already
+root-equivalent on this machine. So the check is not a boundary and the button
+adds no new privilege boundary: none should be assumed. Whoever can act as
+`agentoo` could already become root without it. What the check does give is that
+the commit shown, recorded and installed is the commit the repository advertised,
+and not one that something in the service account's own files made look like it.
+Only tracked files are checked (not `.env`, `node_modules` or other untracked
+files), and a repository that uses `.gitattributes` end-of-line conversion or
+filters writes files whose bytes differ from the commit's, which the check
+refuses.
+
+### Logs, state, and doing it from a terminal
+
+```
+sudo ls -t /var/log/agentoo/update | head        # one <runId>.log per run, the newest 10 kept
+sudo journalctl -u agentoo-update -n 100         # and the journal
+sudo jq . /var/lib/agentoo/update/status.json    # the latest run: state, phase, error, rollback
+sudo jq . /var/lib/agentoo/update/check.json     # the last check
+sudo jq . /var/lib/agentoo/update/installed.json # the commit last installed in full
+```
+
+The log files are readable by the service account too, which is how the UI
+shows them. If the UI's button is unavailable, or the updater itself is what is
+broken, the same update by hand is:
+
+```
+sudo -u agentoo git -C /opt/agentoo pull --ff-only
+sudo /opt/agentoo/install.sh --skip upgrade
+```
+
+or re-run the one-command install above, which does both.
+
 ## Layout
 
 ```
@@ -126,8 +395,10 @@ scripts/
   66-install-nginx.sh   nginx on the tailnet (+ tailscale serve for HTTPS)
   68-setup-backend.sh   bun install, OpenAPI spec, migrations, API + worker + Telegram bot
   70-setup-frontend.sh  bun install, generate API client, build, service
+  75-setup-updater.sh   one-click updates: the root updater, update.conf and its systemd units
   80-configure-ufw.sh   firewall — runs last, once all ports are known
   90-summary.sh         verify everything and report
+  update/agentoo-update the updater itself (installed to /usr/local/libexec/agentoo/)
 backend/                Hono API + worker + Telegram bot driving the Claude Agent SDK
 frontend/               React + Vite SPA, served by Bun — see frontend/README.md
 docker/                 dev/test compose stack for this repo — see docker/README.md
@@ -168,12 +439,18 @@ Claude sessions). Restarting the API never kills a running agent. The third,
 `agentoo-telegram`, is the optional Telegram bot (see "Telegram" below); it runs
 from the start, and does nothing until you configure it in the UI.
 
-Re-running the installer restarts *all three* unconditionally, though —
-including the worker, which does end whatever turn happens to be running when
-it stops. `turn-reconcile.worker.ts` notices the interruption on the worker's
-next start and recovers it, but the turn itself is cut short rather than
-finishing; there is no drain-first option today. Something to know before
-re-running the installer against a box mid-session, not a reason to avoid it.
+Re-running the installer restarts all three, but it no longer cuts a running
+turn short to do it. Before it migrates the database and restarts the worker
+(the one service that runs agent turns), it **drains** the node: no new agent
+turn, idea prompt or project setup starts, and the ones already running finish.
+It waits up to `NODE_DRAIN_TIMEOUT` seconds for that (1800, thirty minutes); if
+a turn is still running then, it restarts anyway, and `turn-reconcile.worker.ts`
+recovers whatever was cut short on the worker's next start. Queued work waits
+and resumes when the API is answering again. `NODE_DRAIN=0` goes back to
+restarting at once. A box with no worker yet (a first install) has nothing to
+drain, and a checkout too old to have the drain command is restarted as it
+always was, with a warning. See "Updating" for the details, and
+`backend/README.md` ("Node drain") for how it works.
 
 Right after migrations, this step also records the install for the frontend's
 "What's new" screen (`bun run mark-install`, `GET`/`POST /api/whats-new`) —
@@ -917,6 +1194,16 @@ WORKER_CONCURRENCY=6 /opt/agentoo/install.sh --only backend
 # soft memory ceiling for the worker and everything its agents run
 WORKER_MEMORY_HIGH=3G /opt/agentoo/install.sh --only backend
 
+# restarts: wait for running turns (30 minutes by default), or don't wait at all
+NODE_DRAIN_TIMEOUT=900 /opt/agentoo/install.sh
+NODE_DRAIN=0 /opt/agentoo/install.sh
+
+# one-click updates (see "Updating"): where from, a token or an ssh key for a private repo, off
+UPDATE_BRANCH=main UPDATE_REPO_URL=https://github.com/you/agentoo3.git /opt/agentoo/install.sh --only update
+UPDATE_GITHUB_TOKEN=github_pat_... /opt/agentoo/install.sh --only update
+UPDATE_GIT_SSH_COMMAND='ssh -i /home/agentoo/.ssh/deploy_key' /opt/agentoo/install.sh --only update
+UPDATE_ENABLE=0 /opt/agentoo/install.sh --only update
+
 # your own domain over HTTPS (see "Your own domain (optional)" above)
 HTTPS_DOMAIN=ai.example.com /opt/agentoo/install.sh --only https
 HTTPS_EMAIL=you@example.com /opt/agentoo/install.sh --only https
@@ -939,6 +1226,12 @@ systemd unit, once the backend exists.
   to `.env` (mode 0600, owned by the invoking user, gitignored). Re-running a
   step reuses the existing value, so the app never breaks underneath itself.
   Roles are `CREATE`d or `ALTER`ed to match, so `.env` is always authoritative.
+- **Restarts.** Re-running a step restarts a service only when it must: Redis
+  only when its managed config block changed, a password was just generated or
+  it was not running (a restart drops every connection the API, the worker and
+  the job queue hold); the worker only after the node has drained; and during
+  an update the Docker step leaves the backend services to the backend step,
+  which restarts them once, later in the same run.
 - **Reboots.** A `full-upgrade` can require one. The installer never reboots by
   itself; it reports it and `90-summary.sh` reminds you.
 - **PEP 668.** Ubuntu 24.04+ marks the system Python as externally managed, so

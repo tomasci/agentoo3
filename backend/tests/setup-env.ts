@@ -38,7 +38,16 @@ function reserveFreePort(): number {
 export const FAKE_REDIS_PORT = reserveFreePort()
 
 process.env.REDIS_URL = `redis://127.0.0.1:${FAKE_REDIS_PORT}`
-process.env.DATABASE_URL = 'postgres://u:p@127.0.0.1:5432/db'
+
+// A port nothing listens on, not Postgres's well-known 5432. This used to be
+// 'postgres://u:p@127.0.0.1:5432/db', which on a box that runs agentoo IS the
+// live database's address: harmless while no test in the shared process queried
+// it, but the node drain gate (node/drain-gate.ts) now reads the database from
+// the docker, editor and compaction services, whose tests mostly run with no
+// database of their own. Pointed at a dead port, that read fails at once
+// instead of knocking on a real server with a made-up login.
+export const FAKE_DATABASE_PORT = reserveFreePort()
+process.env.DATABASE_URL = `postgres://u:p@127.0.0.1:${FAKE_DATABASE_PORT}/db`
 
 // Deliberately a path that does not exist: it exercises the disk fallback in
 // the system stats, which is the state of a freshly installed box.
@@ -69,3 +78,19 @@ process.env.ATTACHMENTS_DIR = TEST_ATTACHMENTS_DIR
 // should ever reach that default, so this makes sure it cannot.
 export const TEST_BACKUPS_DIR = `/tmp/agentoo-test-backups-${process.pid}`
 process.env.BACKUPS_DIR = TEST_BACKUPS_DIR
+
+// Scratch update directories, per process, for the same reason as BACKUPS_DIR:
+// `@/env` defaults these to /var/lib/agentoo/update, /var/log/agentoo/update and
+// /etc/agentoo/update.conf, which on a deployed box are the live updater's state.
+// The update API creates files in the first (its trigger directory), and a trigger
+// created there would start a real update. Nothing in the shared process should
+// ever reach those defaults, so this makes sure it cannot. The directories are
+// not created here: a test that wants a supported install lays one out, and every
+// other test sees an unsupported one, which is what a fresh checkout is.
+export const TEST_UPDATE_ROOT = `/tmp/agentoo-test-update-${process.pid}`
+export const TEST_UPDATE_STATE_DIR = `${TEST_UPDATE_ROOT}/state`
+export const TEST_UPDATE_LOG_DIR = `${TEST_UPDATE_ROOT}/log`
+export const TEST_UPDATE_CONF_FILE = `${TEST_UPDATE_ROOT}/etc/update.conf`
+process.env.UPDATE_STATE_DIR = TEST_UPDATE_STATE_DIR
+process.env.UPDATE_LOG_DIR = TEST_UPDATE_LOG_DIR
+process.env.UPDATE_CONF_FILE = TEST_UPDATE_CONF_FILE

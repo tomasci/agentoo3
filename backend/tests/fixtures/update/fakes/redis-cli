@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake redis-cli: answers PING with PONG when a password is given, and refuses
+# an unauthenticated one the way a protected Redis does.
+. "$(dirname "$0")/_lib.sh"
+_fake_log redis-cli "$@"
+if [[ -n "${REDISCLI_AUTH:-}" ]]; then echo PONG; else echo "NOAUTH Authentication required."; fi

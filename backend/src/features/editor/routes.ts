@@ -87,7 +87,11 @@ editorRouter.openapi(
 const mutationResponses = {
   ...statusResponses,
   403: json(errorSchema, 'The editor is disabled (DOCKER_ENABLED or EDITOR_ENABLED is false)'),
-  503: json(errorSchema, 'docker (or the daemon) is unavailable'),
+  503: json(
+    errorSchema,
+    'docker (or the daemon) is unavailable, or (on start) this node is draining for an update ' +
+      'and is starting no new editors (`code: node_draining`; try again in a few minutes)',
+  ),
 }
 
 editorRouter.openapi(

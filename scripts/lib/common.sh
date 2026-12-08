@@ -118,6 +118,15 @@ require_root() {
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# dir_private_to_uid DIR UID — DIR is owned by UID and neither its group nor
+# anyone else can write it: a directory whose entries only UID can create,
+# replace or lock. Used for the install lock's, where UID is root.
+dir_private_to_uid() {
+  local owner mode
+  read -r owner mode < <(stat -c '%u %a' -- "$1" 2>/dev/null) || return 1
+  [[ "$owner" == "$2" ]] && (( (8#$mode & 8#022) == 0 ))
+}
+
 # A whole number, or the fallback — with a warning when the value was not empty.
 #
 # Guards arithmetic. `set -u` is on, and inside (( )) bash resolves a bare word
@@ -442,12 +451,20 @@ sticky_recall() {
 #   managed_block /etc/redis/redis.conf 0640 <<'EOF'
 #   requirepass secret
 #   EOF
+#
+# Sets MANAGED_BLOCK_CHANGED (1 only when the file's bytes actually changed,
+# else 0, and always 0 under --dry-run) so a caller can restart a service only
+# when its configuration really moved. That means calling this in the current
+# shell: as the right-hand side of a pipe it runs in a subshell and the flag is
+# lost. An unchanged file is left alone (inode, owner and all) apart from its
+# mode, which is still enforced.
 managed_block() {
   local file="$1" mode="${2:-0644}"
   local tag="${MANAGED_TAG:-$APP_NAME}"
   local begin="# >>> ${tag} managed >>>"
   local end="# <<< ${tag} managed <<<"
   local content tmp
+  MANAGED_BLOCK_CHANGED=0
   content="$(cat)"
 
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
@@ -476,9 +493,15 @@ managed_block() {
     printf '%s\n' "$end"
   } >>"$tmp"
 
-  run ${SU[@]+"${SU[@]}"} install -m "$mode" "$tmp" "$file"
+  if ${SU[@]+"${SU[@]}"} test -f "$file" && ${SU[@]+"${SU[@]}"} cmp -s "$tmp" "$file"; then
+    run ${SU[@]+"${SU[@]}"} chmod "$mode" "$file"
+  else
+    run ${SU[@]+"${SU[@]}"} install -m "$mode" "$tmp" "$file"
+    MANAGED_BLOCK_CHANGED=1
+  fi
   rm -f "$tmp"
 }
+MANAGED_BLOCK_CHANGED=0
 
 # ----------------------------------------------------------- pg_hba.conf -----
 
@@ -740,8 +763,9 @@ tailscale_url() {
 # ------------------------------------------------------------- services -----
 
 # systemd is absent in most containers; degrade to a warning rather than dying,
-# so the rest of the install still completes.
-has_systemd() { [[ -d /run/systemd/system ]]; }
+# so the rest of the install still completes. SYSTEMD_PROBE_DIR is a test seam:
+# without it a test's answer would depend on the machine it happens to run on.
+has_systemd() { [[ -d "${SYSTEMD_PROBE_DIR:-/run/systemd/system}" ]]; }
 
 svc_is_active()  { has_systemd && systemctl is-active  --quiet "$1"; }
 svc_is_enabled() { has_systemd && systemctl is-enabled --quiet "$1" 2>/dev/null; }
@@ -771,6 +795,265 @@ svc_reload() {
   local svc="$1"
   has_systemd || { log_warn "systemd unavailable; cannot reload '$svc'."; return 0; }
   as_root systemctl reload "$svc"
+}
+
+# ------------------------------------------------------- update bookkeeping --
+#
+# The updater (scripts/update/agentoo-update) runs this installer and watches
+# it through two small files. status.json is the live record the web UI polls;
+# installed.json says which commit was last installed in full. Both live in
+# $UPDATE_STATE_DIR and are written atomically (temp file + rename) so a reader
+# never sees half a document.
+
+# update_status JQ_FILTER [jq args...]
+#
+# Patches status.json, and only when the updater asked for it by setting
+# AGENTOO_UPDATE_STATUS: a manual install and --dry-run never touch it. The
+# filter runs as `jq [args] FILTER`, so values go in with --arg/--argjson and
+# are never spliced into the filter text:
+#
+#   update_status '.phase = $p' --arg p migrating
+#
+# heartbeatAt is refreshed too. The read-modify-write is serialised with the
+# updater's own heartbeat loop on <status>.lock, because without it one of the
+# two would silently overwrite the other's change. A failure is reported and
+# swallowed: losing a progress marker must never fail an install.
+update_status() {
+  local status="${AGENTOO_UPDATE_STATUS:-}"
+  [[ -n "$status" ]] || return 0
+  [[ "${DRY_RUN:-0}" == "1" ]] && return 0
+  [[ -f "$status" ]] || { log_debug "update_status: $status does not exist"; return 0; }
+  have jq || { log_debug "update_status: jq not installed"; return 0; }
+  local filter="$1" tmp now
+  shift
+  now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  tmp="$(mktemp "${status}.XXXXXX")" || { log_warn "Could not write next to $status (not fatal)."; return 0; }
+  if ! (
+        trap - ERR
+        flock -w 10 8 || exit 1
+        jq --arg _now "$now" "$@" "($filter) | .heartbeatAt = \$_now" "$status" >"$tmp" \
+          && chmod 0644 "$tmp" \
+          && mv -f "$tmp" "$status"
+      ) 8>"${status}.lock" 2>/dev/null; then
+    rm -f "$tmp"
+    log_warn "Could not update $status (not fatal)."
+  fi
+  return 0
+}
+
+# major.minor.build from a version.json on stdin; non-zero unless all three are
+# whole numbers. The numbers end up in a status file the UI compares against
+# the running version, so a malformed one must not become a version string.
+version_string() {
+  jq -er 'select([.major, .minor, .build] | all(type == "number" and . >= 0 and . == floor))
+          | "\(.major).\(.minor).\(.build)"' 2>/dev/null
+}
+
+# record_installed BY — writes installed.json for the checkout's HEAD, BY being
+# "install" (a manual run) or "update" (the updater writes its own; this is for
+# install.sh). Read through git as the service account, which owns the checkout
+# (root would trip git's dubious-ownership check), and refused for a checkout
+# with local changes: HEAD is then not what was installed, and recording it
+# would make the update check call a modified tree "up to date".
+record_installed() {
+  local by="$1" dir="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}" sha version tmp
+  [[ "${DRY_RUN:-0}" == "1" ]] && return 0
+  have jq || { log_warn "jq is not installed; not recording this install."; return 0; }
+  have git || { log_warn "git is not installed; not recording this install."; return 0; }
+
+  sha="$(as_user "$APP_USER" git -C "$REPO_ROOT" rev-parse --verify -q HEAD 2>/dev/null || true)"
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    log_warn "$REPO_ROOT is not a git checkout readable by $APP_USER; not recording this install."
+    return 0
+  fi
+  if [[ -n "$(as_user "$APP_USER" git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2>/dev/null || true)" ]]; then
+    log_info "The checkout has local changes; not recording $sha as installed."
+    return 0
+  fi
+  version="$(as_user "$APP_USER" git -C "$REPO_ROOT" show HEAD:version.json 2>/dev/null | version_string)" || {
+    log_warn "version.json at $sha is missing or malformed; not recording this install."
+    return 0
+  }
+
+  tmp="$(mktemp)"
+  jq -n --arg sha "$sha" --arg v "$version" --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg by "$by" \
+    '{schema: 1, sha: $sha, version: $v, installedAt: $at, by: $by}' >"$tmp"
+  if as_root install -d -m 0755 "$dir" \
+     && as_root install -m 0644 "$tmp" "$dir/.installed.json.new" \
+     && as_root mv -f "$dir/.installed.json.new" "$dir/installed.json"; then
+    log_ok "Recorded $version ($sha) as installed"
+  else
+    log_warn "Could not write $dir/installed.json (not fatal; the next update check will call this install incomplete)."
+  fi
+  rm -f "$tmp"
+}
+
+# -------------------------------------------------------------- node drain ---
+#
+# A drained node starts no new agent turns while the running ones finish, so
+# the worker restart that follows does not cut a turn short. The state lives in
+# the backend (`bun run node:drain`, backend/README.md "Node drain"); this is
+# the installer's side of it.
+#
+# Every helper degrades to "do nothing": under --dry-run, with NODE_DRAIN=0,
+# when the worker unit is not installed (a first install has nothing to
+# protect), or when this checkout predates the CLI (warned once: the restart
+# then cuts turns short as it always did). A drain is a courtesy to running
+# turns, never a precondition for an update, so no helper fails the install and
+# each returns 0, which also keeps it safe under `set -e`.
+
+_NODE_DRAIN_BEGUN=0     # this process began the drain, so it must not begin it twice
+_NODE_DRAIN_WARNED=0
+
+# Who owns a drain this run begins. The updater hands its own owner down in
+# AGENTOO_DRAIN_OWNER and ends that drain itself. A manual run is
+# install-<pid of install.sh> (install.sh exports it, so every step agrees even
+# though each is its own process); the backend ends an install-<pid> drain on
+# its own once that pid is gone, which is the net under a run killed outright.
+node_drain_owner() { printf '%s' "${AGENTOO_DRAIN_OWNER:-install-${AGENTOO_INSTALL_PID:-$$}}"; }
+
+# A drain begun by a manual run is noted here so install.sh's exit trap, which
+# cannot see inside a step's process, knows there is something to release
+# without starting bun on every exit of every run.
+_node_drain_marker() { printf '%s/node-drain.owner' "${STATE_DIR:-$REPO_ROOT/.state}"; }
+
+_node_drain_usable() {
+  [[ "${DRY_RUN:-0}" == "1" ]] && return 1
+  if [[ "${NODE_DRAIN:-1}" == "0" ]]; then
+    log_debug "node drain: off (NODE_DRAIN=0)"
+    return 1
+  fi
+  if ! has_systemd || [[ ! -f "${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/${APP_NAME}-worker.service" ]]; then
+    log_debug "node drain: no ${APP_NAME}-worker unit installed, nothing to protect"
+    return 1
+  fi
+  if ! grep -q '"node:drain"' "${BACKEND_DIR:-$REPO_ROOT/backend}/package.json" 2>/dev/null || ! have bun; then
+    if (( ! _NODE_DRAIN_WARNED )); then
+      _NODE_DRAIN_WARNED=1
+      log_warn "No node:drain command in ${BACKEND_DIR:-$REPO_ROOT/backend} (or no bun); restarting without draining, so a running turn may be cut short."
+    fi
+    return 1
+  fi
+  return 0
+}
+
+# Runs `bun run node:drain ARGS` in the backend as the service account, with
+# the install's DATABASE_URL and REDIS_URL set. .env is not readable by that
+# account on every box (root-owned when the installer ran as root), so it is
+# read here and handed over on stdin: not on argv, where any local user could
+# read the Redis password, and not in a command line `run` logs under -v. Not
+# through the environment either, because `sudo -u` drops it. No `--` between
+# the script name and its arguments: bun hands everything after the script name
+# to the script, and not every bun release strips a `--` before doing so.
+_node_drain_cli() {
+  local home bun_bin db redis
+  home="$(getent passwd "$APP_USER" 2>/dev/null | cut -d: -f6 || true)"
+  [[ -n "$home" ]] || home="/home/$APP_USER"
+  bun_bin="$(command -v bun)"
+  db="$(env_get "$ENV_FILE" DATABASE_URL || true)"
+  redis="$(env_get "$ENV_FILE" REDIS_URL || true)"
+  # shellcheck disable=SC2016  # the single-quoted program runs in the child shell
+  printf 'export DATABASE_URL=%q REDIS_URL=%q\n' "$db" "$redis" \
+    | as_user "$APP_USER" env HOME="$home" PATH="/usr/local/bin:/usr/bin:/bin" \
+        bash -c 'eval "$(cat)"; dir="$1"; shift; cd "$dir" && exec "$@"' _ \
+        "${BACKEND_DIR:-$REPO_ROOT/backend}" "$bun_bin" run node:drain "$@"
+}
+
+# node_drain_begin [update|install|manual]
+node_drain_begin() {
+  local reason="${1:-}" owner rc=0
+  if [[ -z "$reason" ]]; then
+    if [[ "${AGENTOO_UPDATE_RUN:-0}" == "1" ]]; then reason=update; else reason=install; fi
+  fi
+  _node_drain_usable || return 0
+  (( _NODE_DRAIN_BEGUN )) && return 0
+  owner="$(node_drain_owner)"
+  log_info "Draining the node (owner $owner): no new agent turn starts until it is released"
+  _node_drain_cli begin --owner "$owner" --reason "$reason" >&2 || rc=$?
+  if (( rc == 0 )); then
+    _NODE_DRAIN_BEGUN=1
+    if [[ -z "${AGENTOO_DRAIN_OWNER:-}" ]]; then
+      printf '%s\n' "$owner" >"$(_node_drain_marker)" 2>/dev/null || true
+    fi
+  else
+    log_warn "Could not begin the node drain (exit $rc); continuing, so a running turn may be cut short."
+  fi
+  return 0
+}
+
+# Shows the CLI's JSON progress lines (one per ~5 s) as they arrive, and mirrors
+# them into status.json. Only changes are logged, so a 30-minute wait is not
+# 360 identical lines.
+_node_drain_progress() {
+  local deadline="$1" line running waiting last=""
+  while IFS= read -r line; do
+    [[ "$line" == "{"* ]] || { log_debug "node:drain: $line"; continue; }
+    have jq || continue
+    running="$(jq -r '.running // empty' <<<"$line" 2>/dev/null || true)"
+    waiting="$(jq -r '.waiting // empty' <<<"$line" 2>/dev/null || true)"
+    [[ "$running" =~ ^[0-9]+$ && "$waiting" =~ ^[0-9]+$ ]] || continue
+    [[ "$running/$waiting" == "$last" ]] && continue
+    last="$running/$waiting"
+    log_info "Waiting for turns to finish: $running running, $waiting waiting"
+    update_status '.phase = "waiting_for_turns" | .drain = {running: $r, waiting: $w, deadline: $d}' \
+      --argjson r "$running" --argjson w "$waiting" --arg d "$deadline"
+  done
+}
+
+# Waits, up to NODE_DRAIN_TIMEOUT seconds, for the running turns to finish. On
+# timeout it warns and carries on: restarting anyway is the agreed behaviour,
+# and a turn that is cut short is recovered by the worker's turn-reconcile pass
+# on its next start.
+node_drain_wait() {
+  _node_drain_usable || return 0
+  local timeout deadline rc=0
+  timeout="$(num_or NODE_DRAIN_TIMEOUT "${NODE_DRAIN_TIMEOUT:-}" 1800)"
+  deadline="$(date -u -d "+${timeout} seconds" '+%Y-%m-%dT%H:%M:%SZ')"
+  log_info "Waiting up to ${timeout}s for running turns to finish (NODE_DRAIN_TIMEOUT)"
+  _node_drain_cli wait --timeout "$timeout" --json | _node_drain_progress "$deadline" \
+    || rc=${PIPESTATUS[0]}
+  update_status '.drain = null'
+  case "$rc" in
+    0) log_ok "No turn is running; safe to restart" ;;
+    3) log_warn "Turns were still running after ${timeout}s; restarting anyway. They are cut short and recovered by the worker." ;;
+    *) log_warn "node:drain wait failed (exit $rc); continuing without waiting." ;;
+  esac
+  return 0
+}
+
+# Releases a drain this run began. A drain whose owner was handed down in
+# AGENTOO_DRAIN_OWNER is the updater's to release, so that case does nothing;
+# so does a run that never began one (no marker). Exit 4 means "not the owner",
+# i.e. someone already released it, which is the outcome we wanted.
+node_drain_end() {
+  [[ -z "${AGENTOO_DRAIN_OWNER:-}" ]] || return 0
+  local marker owner rc=0
+  marker="$(_node_drain_marker)"
+  [[ -f "$marker" ]] || return 0
+  owner="$(node_drain_owner)"
+  if [[ "$(cat "$marker" 2>/dev/null || true)" != "$owner" ]]; then
+    rm -f "$marker"      # an earlier run's: its pid is gone, so the backend releases it
+    return 0
+  fi
+  _node_drain_usable || return 0
+  log_info "Releasing the node drain (owner $owner)"
+  _node_drain_cli end --owner "$owner" >&2 || rc=$?
+  case "$rc" in
+    0) log_ok "Node drain released; queued turns resume"; rm -f "$marker" ;;
+    4) log_debug "node drain was already released"; rm -f "$marker" ;;
+    *) log_warn "Could not release the node drain (exit $rc). Agents stay paused until it is: see 'Node drain' in backend/README.md." ;;
+  esac
+  return 0
+}
+
+# Restart a unit that runs agent turns once the node has drained. Begins the
+# drain if this process has not, so it also works from a step that runs before
+# the backend step; whoever began it releases it (see node_drain_end).
+svc_restart_drained() {
+  local svc="$1"
+  node_drain_begin
+  node_drain_wait
+  svc_restart "$svc"
 }
 
 # -------------------------------------------------------------- tracing -----

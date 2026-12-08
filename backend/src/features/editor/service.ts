@@ -21,6 +21,7 @@ import { type EditorScopeRef, editorContainerName } from '@/features/docker/name
 import { resolveDockerScope } from '@/features/docker/scope'
 import { conflict, forbidden, serviceUnavailable } from '@/lib/errors'
 import { editorSocketPath } from '@/lib/paths'
+import { assertNotDraining } from '@/node/drain-gate'
 import { enqueueEditorStart } from '@/queue'
 import {
   countRunningEditorContainers,
@@ -163,6 +164,12 @@ export async function requestEditorStart(
   if (!editorEnabled) {
     throw forbidden('The editor is disabled (DOCKER_ENABLED or EDITOR_ENABLED is false)')
   }
+
+  // Not one of the design doc's numbered steps: a node being updated starts no
+  // new editor (a start is a docker run on a queue a drain does not pause), and
+  // nothing below is worth doing for a request that is going to be refused —
+  // see node/drain-gate.ts. Stop is not gated; stopping is what a drain wants.
+  await assertNotDraining()
 
   // Step 2.
   const scope = await resolveDockerScope(projectId, sessionId) // 400/404/409

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Fake git. Logs fetch/merge/reset (with the GIT_CONFIG_* a token would arrive in,
+# and the environment git was started with) and can make a call fail with a
+# message of the test's choosing. Everything else, and a call that is allowed to
+# work, goes to the real git.
+#
+# Two kinds of `fetch` reach it. Root's, into the mirror, comes from the network
+# (the configured repository) and is logged as `git-fetch`. The service account's,
+# from the mirror into the checkout, runs with GIT_OBJECT_DIRECTORY set and is
+# logged as `git-fetch-checkout`.
+#
+# Knobs, as files in $FAKE_DIR:
+#   git-fetch-fail          the network `fetch` prints this and exits 128
+#   git-fetch-sleep         the network `fetch` sleeps this many seconds first
+#   git-fetch-sleep-second  the same, but only from the second network `fetch` on
+#   git-fetch-noop          the checkout's `fetch` exits 0 without fetching anything
+#   after-merge             a shell script run in the work tree after `merge` has worked
+#   git-log-fail            `log` prints this and exits 128
+. "$(dirname "$0")/_lib.sh"
+args=("$@"); i=0; sub=""
+while (( i < ${#args[@]} )); do
+  case "${args[i]}" in
+    -C|-c) i=$(( i + 2 )) ;;
+    -*) i=$(( i + 1 )) ;;
+    *) sub="${args[i]}"; break ;;
+  esac
+done
+kind=""
+if [[ "$sub" == "fetch" ]]; then
+  if [[ -n "${GIT_OBJECT_DIRECTORY:-}" ]]; then kind="-checkout"; fi
+fi
+cfg="config_count=${GIT_CONFIG_COUNT:-} key0=${GIT_CONFIG_KEY_0:-} value0=${GIT_CONFIG_VALUE_0:-}"
+seen="home=${HOME:-} xdg=${XDG_CONFIG_HOME:-} global=${GIT_CONFIG_GLOBAL:-} nosystem=${GIT_CONFIG_NOSYSTEM:-} noreplace=${GIT_NO_REPLACE_OBJECTS:-} ssh=${GIT_SSH_COMMAND:-} objdir=${GIT_OBJECT_DIRECTORY:-} cwd=$PWD uid=$(id -u)"
+case "$sub" in
+  fetch) _fake_log "git-fetch$kind" "$* | $cfg $seen env_names=$(env | cut -d= -f1 | sort | tr '\n' ' ')" ;;
+  merge|reset) _fake_log "git-$sub" "$* | $cfg $seen" ;;
+esac
+if [[ "$sub" == "log" && -f "$FAKE_DIR/git-log-fail" ]]; then
+  cat "$FAKE_DIR/git-log-fail" >&2
+  exit 128
+fi
+if [[ "$sub" == "fetch" && -z "$kind" ]]; then
+  if [[ -f "$FAKE_DIR/git-fetch-sleep" ]]; then sleep "$(cat "$FAKE_DIR/git-fetch-sleep")"; fi
+  # only from the second network fetch of a test on: the refresh of check.json after an update
+  if [[ -f "$FAKE_DIR/git-fetch-sleep-second" ]] \
+     && (( $(grep -c $'\tgit-fetch\t' "$FAKE_DIR/calls.log") >= 2 )); then
+    sleep "$(cat "$FAKE_DIR/git-fetch-sleep-second")"
+  fi
+  if [[ -f "$FAKE_DIR/git-fetch-fail" ]]; then
+    cat "$FAKE_DIR/git-fetch-fail" >&2
+    exit 128
+  fi
+  # Never the network: a fetch from anything that is not a path on this disk fails.
+  url=""; past=0
+  for a in "${args[@]}"; do
+    if [[ "$a" == -- ]]; then past=1; continue; fi
+    if (( past )) && [[ -z "$url" ]]; then url="$a"; fi
+  done
+  case "$url" in
+    /*|file://*) ;;
+    *) echo "fatal: unable to access '$url': Could not resolve host (the fake git has no network)" >&2; exit 128 ;;
+  esac
+fi
+if [[ "$sub" == "fetch" && -n "$kind" && -f "$FAKE_DIR/git-fetch-noop" ]]; then
+  exit 0
+fi
+if [[ "$sub" == "merge" && -f "$FAKE_DIR/after-merge" ]]; then
+  # The service account changing the tree after the merge, where the dirty check has
+  # already looked: the script runs in the work tree once the real merge is done.
+  "$FAKE_REAL_GIT" "$@"; rc=$?
+  work=""
+  for a in "${args[@]}"; do [[ "$a" == --work-tree=* ]] && work="${a#--work-tree=}"; done
+  ( cd "$work" && bash "$FAKE_DIR/after-merge" ) >/dev/null 2>&1
+  exit "$rc"
+fi
+exec "$FAKE_REAL_GIT" "$@"

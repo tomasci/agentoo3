@@ -216,7 +216,11 @@ const operationResponses = {
     "Another operation is already running for this scope, or the session's worktree is no " +
       'longer on disk',
   ),
-  503: json(errorSchema, 'docker (or the daemon) is unavailable'),
+  503: json(
+    errorSchema,
+    'docker (or the daemon) is unavailable, or this node is draining for an update and is ' +
+      'starting no new operations (`code: node_draining`; try again in a few minutes)',
+  ),
 }
 
 dockerRouter.openapi(

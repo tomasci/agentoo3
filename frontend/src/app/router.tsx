@@ -16,6 +16,7 @@ import { SshKeysPage } from '@/features/ssh-keys'
 import { StoragePage } from '@/features/storage'
 import { PortsPage, UsagePage } from '@/features/system'
 import { TelegramPage } from '@/features/telegram'
+import { UpdatesPage } from '@/features/updates'
 import { SYSTEM_HOME } from '@/shared/store/tabs'
 import { buttonVariants } from '@/shared/ui/button'
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/shared/ui/empty'
@@ -349,6 +350,16 @@ const telegramRoute = createRoute({
   component: TelegramPage,
 })
 
+// The System tab's Updates page: whether a newer release is out, Update now,
+// and the live progress of one. The "update available" toast
+// (features/updates) links here. System-tab for the same reason as every page
+// above: it is about the installation, not any one project.
+const updatesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/updates',
+  component: UpdatesPage,
+})
+
 // The prompt editor's old address, before it moved under /library. Kept as a
 // redirect, not deleted: a tab's path persists in localStorage
 // (shared/store/tabs.ts), so a tab or bookmark saved under the old URL still
@@ -401,6 +412,7 @@ export const routeTree = rootRoute.addChildren([
   portsRoute,
   usageRoute,
   telegramRoute,
+  updatesRoute,
   legacyPromptRoute,
 ])
 

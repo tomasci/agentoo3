@@ -339,7 +339,11 @@ sessionsRouter.openapi(
       202: json(sessionCompactionSchema, 'Accepted: the compaction to poll'),
       404: json(errorSchema, 'Not found'),
       409: json(errorSchema, 'The session is running, or its project is not ready'),
-      503: json(errorSchema, 'The compaction could not be queued'),
+      503: json(
+        errorSchema,
+        'The compaction could not be queued, or this node is draining for an update and is ' +
+          'starting no new compactions (`code: node_draining`; try again in a few minutes)',
+      ),
     },
   }),
   async (c) => c.json(await createSessionCompaction(c.req.valid('param').id), 202),

@@ -35,6 +35,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { GetApiSessionsOverviewStatus200 as Overview } from '../src/shared/api/generated/types/GetApiSessionsOverview'
 import type { OverviewSession } from '../src/shared/api/generated/types/OverviewSession'
 import { mockModule } from './mock-module'
+import { makeState } from './update-state-fixtures'
 
 const OVERVIEW_CLIENT = '@/shared/api/generated/clients/getApiSessionsOverview'
 const SESSION_CLIENT = '@/shared/api/generated/clients/getApiSessionsId'
@@ -122,6 +123,13 @@ const realEventSource = (globalThis as { EventSource?: unknown }).EventSource
 afterAll(() => {
   ;(globalThis as { EventSource?: unknown }).EventSource = realEventSource
 })
+
+// The shell mounts the update-available check (features/updates), which reads
+// the server's update state five seconds after mount; this file runs longer
+// than that and must not reach a real server for it.
+await mockModule('@/shared/api/generated/clients/getApiSystemUpdate', () => ({
+  getApiSystemUpdate: async () => ({ data: makeState() }),
+}))
 
 const { routeTree } = await import('../src/app/router')
 const { formatDateTime } = await import('../src/features/sessions/lib/format')
@@ -324,6 +332,7 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
     '/ports',
     '/usage',
     '/telegram',
+    '/updates',
     '/settings',
   ])
 })

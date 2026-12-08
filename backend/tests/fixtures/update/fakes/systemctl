@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fake systemctl. `is-active` and `is-enabled` say yes unless $FAKE_DIR/inactive-<unit> exists;
+# a `restart` of that unit "starts" it, which removes the file.
+. "$(dirname "$0")/_lib.sh"
+_fake_log systemctl "$@"
+case "$1" in
+  is-active|is-enabled)
+    unit="${*: -1}"
+    [[ -e "$FAKE_DIR/inactive-$unit" ]] && exit 3
+    exit 0 ;;
+  restart)
+    rm -f "$FAKE_DIR/inactive-${*: -1}" ;;
+esac
+exit 0

@@ -20,6 +20,7 @@ import { getProject, listProjects } from '@/features/projects/service'
 import { badRequest, conflict, forbidden, notFound, serviceUnavailable } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import { assertInsideProjects, projectRepo } from '@/lib/paths'
+import { assertNotDraining } from '@/node/drain-gate'
 import { type DockerOpJob, enqueueDockerOp } from '@/queue'
 import type { ComposeFiles } from './args'
 import { type DockerCli, realDockerCli } from './cli'
@@ -332,6 +333,11 @@ async function requestOperation(
   // Cheapest check first: a disabled feature answers 403 before this project
   // (or session) is even looked up.
   if (!env.DOCKER_ENABLED) throw forbidden(DOCKER_DISABLED_MESSAGE)
+
+  // Next cheapest, and before any lookup: a node being updated starts no new
+  // docker operation (the docker-op queue is not paused, so a request that got
+  // through would run into the restart) — see node/drain-gate.ts.
+  await assertNotDraining()
 
   const scope = await resolveDockerScope(projectId, sessionId) // 404s / 400s / 409s
   const detection = await detectProjectDocker(scope.path)

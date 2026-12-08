@@ -1,0 +1,4 @@
+{
+  "name": "fake-backend",
+  "scripts": { "node:drain": "bun src/cli/node-drain.ts" }
+}

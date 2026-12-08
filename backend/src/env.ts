@@ -1,6 +1,15 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 
+/** An absolute path with a default; a blank value (what `NAME=` in .env parses
+ * to) means the default rather than the empty path. */
+const absolutePathOr = (fallback: string, name: string) =>
+  z
+    .string()
+    .default(fallback)
+    .transform((v) => (v === '' ? fallback : v))
+    .refine((v) => isAbsolute(v), `${name} must be an absolute path`)
+
 // Parsed once at boot: a missing DATABASE_URL should stop the process here with
 // a clear message, not surface as `undefined` on the first query.
 const schema = z.object({
@@ -305,6 +314,23 @@ const schema = z.object({
   // reads the whole transcript, and exists to stop a runaway rather than to be
   // brushed against.
   SESSION_COMPACTION_MAX_BUDGET_USD: z.coerce.number().positive().default(25),
+
+  // In-app updates (features/updates/): "Update now" is a root systemd oneshot
+  // that this API only asks, by creating an empty file in <state>/trigger/ —
+  // it has no sudo (NoNewPrivileges=true) and never starts a process itself.
+  // The three paths are where the two meet, and the installer writes them; the
+  // defaults are what it uses. Absolute only, for the reason EDITOR_SETTINGS_FILE
+  // gives: a relative path would name a different place depending on where the
+  // process was started. Blank means the default, as a blank line in .env parses.
+  //
+  // status.json, check.json, installed.json (root writes, anyone reads) and
+  // trigger/ (the app user owns it).
+  UPDATE_STATE_DIR: absolutePathOr('/var/lib/agentoo/update', 'UPDATE_STATE_DIR'),
+  // <runId>.log, one per run.
+  UPDATE_LOG_DIR: absolutePathOr('/var/log/agentoo/update', 'UPDATE_LOG_DIR'),
+  // Root-owned shell KEY=VALUE lines (REPO_URL, BRANCH, CHECKOUT, APP_USER). Read
+  // only to decide whether updates are supported here and to show where from.
+  UPDATE_CONF_FILE: absolutePathOr('/etc/agentoo/update.conf', 'UPDATE_CONF_FILE'),
 
   // Auto mode (backend/README.md's "Agent modes"): the one-shot call that
   // decides whether a message sent as 'auto' runs as Code or Talk, made when

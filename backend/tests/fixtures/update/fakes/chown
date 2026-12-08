@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake chown: an unprivileged test cannot give files to anyone else, and the
+# steps only ever do it to paths inside the sandbox. Records the call.
+. "$(dirname "$0")/_lib.sh"
+_fake_log chown "$@"
+exit 0

@@ -186,8 +186,7 @@ function Shell() {
       <WhatsNewScreen />
 
       {/* Same reasoning: the bare launcher route must not run the hourly
-          check for a newer release (features/updates), and its drawer has
-          no business there either. */}
+          check for a newer release (features/updates). */}
       <UpdateCheck />
     </SidebarProvider>
   )

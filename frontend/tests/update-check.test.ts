@@ -1,11 +1,12 @@
 // features/updates/lib: the pure half of the "update available" notice —
-// fetching version.json from GitHub, deciding whether to notify, and the
-// once-per-version memory in localStorage['agentoo:update-notified-version'].
+// reading the server's verdict, deciding whether to notify, and the
+// once-per-commit memory in localStorage['agentoo:update-notified-sha'].
 //
-// Every fetch here is an injected fake built on the global `Response`, so
-// nothing touches the network. `logger.warn` is spied (and silenced) because
-// the spec says every failure is a warn line rather than a throw — the spy is
-// how that is asserted. localStorage is cleared around every test.
+// There is no network here at all: `runUpdateCheck` takes the function that
+// fetches the state, and every test hands it a fake. `logger.warn` is spied
+// (and silenced) because the spec says every failure is a warn line rather
+// than a throw — the spy is how that is asserted. localStorage is cleared
+// around every test.
 //
 // The storage-throws cases swap the `localStorage` global itself for a stub
 // rather than spying on `Storage.prototype`: happy-dom binds Storage methods
@@ -16,20 +17,30 @@
 
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from 'bun:test'
 import {
-  readNotifiedVersion,
-  writeNotifiedVersion,
-} from '../src/features/updates/lib/notified-version'
+  readNotifiedSha,
+  writeNotifiedSha,
+} from '../src/features/updates/lib/notified-sha'
 import {
+  availableUpdate,
   CHECK_INTERVAL_MS,
-  fetchLatestVersion,
   INITIAL_CHECK_DELAY_MS,
   runUpdateCheck,
   shouldNotify,
-  VERSION_URL,
 } from '../src/features/updates/lib/update-check'
+import type { UpdateState } from '../src/features/updates/model/types'
 import { logger } from '../src/shared/lib/logger'
+import {
+  availableCheck,
+  makeCheck,
+  makeRun,
+  makeState,
+  responseError,
+  SHA_CURRENT,
+  SHA_LATEST,
+  SHA_NEWER,
+} from './update-state-fixtures'
 
-const STORAGE_KEY = 'agentoo:update-notified-version'
+const STORAGE_KEY = 'agentoo:update-notified-sha'
 
 let warn: Mock<typeof logger.warn>
 /** consola's LogFn also carries `.raw`; a bare `() => {}` does not type as one. */
@@ -45,139 +56,135 @@ afterEach(() => {
   localStorage.clear()
 })
 
-type Call = { url: string; init: RequestInit | undefined }
-
-/** A fake `fetch` that answers every request with `respond()` and records
- *  what it was asked for. */
-function fakeFetch(respond: () => Response | Promise<Response>) {
-  const calls: Call[] = []
-  const fn = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), init })
-    return respond()
-  }) as typeof fetch
-  return { fn, calls }
-}
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-
-const remote = (major: number, minor: number, build: number) =>
-  fakeFetch(() => json({ major, minor, build }))
+const available = (sha = SHA_LATEST, version: string | null = '1.5.190') =>
+  makeState({
+    check: availableCheck({
+      latest: { sha, version, committedAt: '2026-12-07T12:00:00.000Z', subject: 'a change' },
+    }),
+  })
 
 // --- constants -------------------------------------------------------------------
 
-test('the URL, delay and interval are the ones the spec names', () => {
-  expect(VERSION_URL).toBe(
-    'https://raw.githubusercontent.com/tomasci/agentoo3/refs/heads/main/version.json',
-  )
+test('the delay and interval are the ones the spec names', () => {
   expect(INITIAL_CHECK_DELAY_MS).toBe(5_000)
   expect(CHECK_INTERVAL_MS).toBe(3_600_000)
 })
 
-// --- shouldNotify ----------------------------------------------------------------
+// --- nothing in the source may ask GitHub ------------------------------------------
 
-const truthTable: [string, string, string | undefined, string | undefined, boolean][] = [
-  ['remote newer, never notified', '1.5.186', '1.5.187', undefined, true],
-  ['remote newer by minor', '1.5.186', '1.6.0', undefined, true],
-  ['remote newer by major', '1.5.186', '2.0.0', undefined, true],
-  ['remote numerically newer (9 → 10)', '1.5.9', '1.5.10', undefined, true],
-  ['remote equal to current', '1.5.186', '1.5.186', undefined, false],
-  ['remote older than current', '1.5.186', '1.5.185', undefined, false],
-  ['remote lexically larger but numerically older', '1.5.10', '1.5.9', undefined, false],
-  ['current unparseable (dev)', 'dev', '1.5.187', undefined, false],
-  ['current empty', '', '1.5.187', undefined, false],
-  ['latest undefined (fetch failed)', '1.5.186', undefined, undefined, false],
-  ['latest unparseable', '1.5.186', 'v1.5.187', undefined, false],
-  ['already notified about this exact version', '1.5.186', '1.5.187', '1.5.187', false],
-  ['notified about an older release, this one is newer', '1.5.186', '1.5.188', '1.5.187', true],
+test('no file under src mentions raw.githubusercontent.com or VERSION_URL', async () => {
+  const root = new URL('../src/', import.meta.url).pathname
+  const hits: string[] = []
+  for await (const rel of new Bun.Glob('**/*.{ts,tsx}').scan({ cwd: root })) {
+    if (rel.startsWith('shared/api/generated/')) continue
+    const text = await Bun.file(`${root}${rel}`).text()
+    if (/raw\.githubusercontent|VERSION_URL/.test(text)) hits.push(rel)
+  }
+  expect(hits).toEqual([])
+})
+
+// --- availableUpdate ---------------------------------------------------------------
+
+test('an available check yields the commit, the version to show and the running version', () => {
+  expect(availableUpdate(available())).toEqual({
+    sha: SHA_LATEST,
+    version: '1.5.190',
+    current: '1.5.187',
+  })
+})
+
+test('a latest commit with no version falls back to the short sha', () => {
+  expect(availableUpdate(available(SHA_LATEST, null))?.version).toBe(SHA_LATEST.slice(0, 7))
+})
+
+const notNews: [string, UpdateState][] = [
+  ['no check yet', makeState({ check: null })],
+  ['up to date', makeState({ check: makeCheck({ state: 'up_to_date' }) })],
+  ['install incomplete', makeState({ check: makeCheck({ state: 'install_incomplete' }) })],
+  ['diverged', makeState({ check: makeCheck({ state: 'diverged' }) })],
+  ['dirty', makeState({ check: makeCheck({ state: 'dirty' }) })],
+  ['wrong branch', makeState({ check: makeCheck({ state: 'wrong_branch' }) })],
   [
-    'notified about a NEWER release than remote (e.g. remote rolled back)',
-    '1.5.186',
-    '1.5.187',
-    '1.5.190',
-    false,
+    'error',
+    makeState({
+      check: makeCheck({ state: 'error', error: { code: 'fetch_failed', message: 'no route' } }),
+    }),
   ],
-  ['lastNotified older than current', '1.5.186', '1.5.187', '1.5.100', true],
-  ['lastNotified garbage reads as never notified', '1.5.186', '1.5.187', 'garbage', true],
-  ['lastNotified empty reads as never notified', '1.5.186', '1.5.187', '', true],
+  ['the first-check placeholder', makeState({
+    check: makeCheck({
+      state: 'error',
+      inProgress: true,
+      error: { code: 'no_previous_check', message: 'No check has completed yet.' },
+    }),
+  })],
+  ['available but with no latest commit', makeState({ check: availableCheck({ latest: null }) })],
+  [
+    'available, but the commit is the one already installed',
+    makeState({
+      current: { version: '1.5.190', sha: SHA_LATEST },
+      check: availableCheck(),
+    }),
+  ],
+  [
+    'available while an update is running',
+    makeState({ check: availableCheck(), run: makeRun({ state: 'running' }) }),
+  ],
+  [
+    'available while an update is waiting to be picked up',
+    makeState({ check: availableCheck(), runRequested: true, runRequestedAt: new Date().toISOString() }),
+  ],
 ]
-for (const [name, current, latest, lastNotified, expected] of truthTable) {
-  test(`shouldNotify: ${name} → ${expected}`, () => {
-    expect(shouldNotify(current, latest, lastNotified)).toBe(expected)
+for (const [name, state] of notNews) {
+  test(`no notice for: ${name}`, () => {
+    expect(availableUpdate(state)).toBeNull()
   })
 }
 
-// --- fetchLatestVersion ----------------------------------------------------------
-
-test('an ok version.json body comes back as "major.minor.build"', async () => {
-  const { fn, calls } = remote(1, 5, 190)
-  expect(await fetchLatestVersion(fn)).toBe('1.5.190')
-  expect(calls).toHaveLength(1)
-  expect(calls[0]?.url).toBe(VERSION_URL)
-  expect(warn).not.toHaveBeenCalled()
+test('a stale run (the updater died) does not hold the notice back', () => {
+  const state = makeState({ check: availableCheck(), run: makeRun({ state: 'running', stale: true }) })
+  expect(availableUpdate(state)).not.toBeNull()
 })
 
-test('the abort signal is handed to fetch, so an unmount can cancel the request', async () => {
-  const { fn, calls } = remote(1, 5, 190)
-  const controller = new AbortController()
-  await fetchLatestVersion(fn, controller.signal)
-  expect(calls[0]?.init?.signal).toBe(controller.signal)
+test('a finished earlier run does not hold the notice back', () => {
+  const state = makeState({
+    check: availableCheck(),
+    run: makeRun({ state: 'failed', finishedAt: new Date().toISOString() }),
+  })
+  expect(availableUpdate(state)).not.toBeNull()
 })
 
-for (const status of [404, 500, 503]) {
-  test(`HTTP ${status} → undefined and a warn, not a throw`, async () => {
-    // A body that *would* parse, so only the status can be what rejects it.
-    const { fn } = fakeFetch(() => json({ major: 9, minor: 9, build: 9 }, status))
-    expect(await fetchLatestVersion(fn)).toBeUndefined()
-    expect(warn).toHaveBeenCalledTimes(1)
+// --- shouldNotify ------------------------------------------------------------------
+
+const update = { sha: SHA_LATEST, version: '1.5.190', current: '1.5.187' }
+
+test('shouldNotify: never notified, a different commit, the same commit', () => {
+  expect(shouldNotify(update, undefined)).toBe(true)
+  expect(shouldNotify(update, SHA_CURRENT)).toBe(true)
+  expect(shouldNotify(update, SHA_LATEST)).toBe(false)
+})
+
+// --- notified-sha storage ----------------------------------------------------------
+
+test('writeNotifiedSha persists under the sha key, readNotifiedSha reads it back', () => {
+  expect(readNotifiedSha()).toBeUndefined()
+  writeNotifiedSha(SHA_LATEST)
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(SHA_LATEST)
+  expect(readNotifiedSha()).toBe(SHA_LATEST)
+})
+
+test('the old version-keyed memory is neither read nor written', () => {
+  localStorage.setItem('agentoo:update-notified-version', '1.5.190')
+  expect(readNotifiedSha()).toBeUndefined()
+  writeNotifiedSha(SHA_LATEST)
+  expect(localStorage.getItem('agentoo:update-notified-version')).toBe('1.5.190')
+})
+
+for (const garbage of ['not-a-sha', '1.5.190', 'D'.repeat(40), 'd'.repeat(39), '']) {
+  test(`a stored value that is not a commit sha reads as never notified: "${garbage}"`, () => {
+    localStorage.setItem(STORAGE_KEY, garbage)
+    expect(readNotifiedSha()).toBeUndefined()
   })
 }
-
-test('fetch rejecting (offline) → undefined and a warn, not a throw', async () => {
-  const { fn } = fakeFetch(() => Promise.reject(new TypeError('Failed to fetch')))
-  expect(await fetchLatestVersion(fn)).toBeUndefined()
-  expect(warn).toHaveBeenCalledTimes(1)
-})
-
-test('malformed JSON (response.json() rejects) → undefined and a warn', async () => {
-  const { fn } = fakeFetch(() => new Response('{"major": 1, "minor":', { status: 200 }))
-  expect(await fetchLatestVersion(fn)).toBeUndefined()
-  expect(warn).toHaveBeenCalledTimes(1)
-})
-
-const wrongShapes: [string, unknown][] = [
-  ['string fields', { major: '1', minor: '5', build: '190' }],
-  ['missing build', { major: 1, minor: 5 }],
-  ['negative number', { major: 1, minor: -5, build: 190 }],
-  ['float', { major: 1, minor: 5, build: 190.5 }],
-  ['null build', { major: 1, minor: 5, build: null }],
-  ['NaN-ish string', { major: 1, minor: 5, build: 'NaN' }],
-  ['a version string instead of an object', '1.5.190'],
-  ['an array', [1, 5, 190]],
-  ['null', null],
-  ['empty object', {}],
-]
-for (const [name, body] of wrongShapes) {
-  test(`wrong shape (${name}) → undefined and a warn`, async () => {
-    const { fn } = fakeFetch(() => json(body))
-    expect(await fetchLatestVersion(fn)).toBeUndefined()
-    expect(warn).toHaveBeenCalledTimes(1)
-  })
-}
-
-// --- notified-version storage ----------------------------------------------------
-
-test('writeNotifiedVersion persists under the spec key, readNotifiedVersion reads it back', () => {
-  expect(readNotifiedVersion()).toBeUndefined()
-  writeNotifiedVersion('1.5.190')
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.190')
-  expect(readNotifiedVersion()).toBe('1.5.190')
-})
-
-test('a stored value that is not major.minor.build reads as never notified', () => {
-  localStorage.setItem(STORAGE_KEY, 'not-a-version')
-  expect(readNotifiedVersion()).toBeUndefined()
-})
 
 /** Make every access to `localStorage` throw, the way a browser with storage
  *  blocked does, for the duration of `body`. */
@@ -199,175 +206,176 @@ async function withBlockedStorage(body: () => unknown) {
 
 test('blocked storage: read is "never notified", write is a warn, neither throws', async () => {
   await withBlockedStorage(() => {
-    expect(() => readNotifiedVersion()).not.toThrow()
-    expect(readNotifiedVersion()).toBeUndefined()
-    expect(() => writeNotifiedVersion('1.5.190')).not.toThrow()
+    expect(() => readNotifiedSha()).not.toThrow()
+    expect(readNotifiedSha()).toBeUndefined()
+    expect(() => writeNotifiedSha(SHA_LATEST)).not.toThrow()
   })
   expect(warn).toHaveBeenCalledTimes(1)
 })
 
-// --- runUpdateCheck: notify once per version -------------------------------------
+// --- runUpdateCheck: notify once per commit ----------------------------------------
 
 function notifier() {
-  const versions: string[] = []
-  return { versions, notify: (v: string) => void versions.push(v) }
+  const updates: { sha: string; version: string; current: string }[] = []
+  return { updates, notify: (u: (typeof updates)[number]) => void updates.push(u) }
 }
 
-test('first newer remote notifies once and persists; same remote again is silent; a later one notifies', async () => {
+const serving = (state: UpdateState) => async () => state
+
+test('a first available commit notifies once and persists; the same one again is silent; a later one notifies', async () => {
   const n = notifier()
 
-  await runUpdateCheck({ current: '1.5.186', fetchFn: remote(1, 5, 187).fn, notify: n.notify })
-  expect(n.versions).toEqual(['1.5.187'])
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.187')
+  await runUpdateCheck({ fetchState: serving(available()), notify: n.notify })
+  expect(n.updates.map((u) => u.sha)).toEqual([SHA_LATEST])
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(SHA_LATEST)
 
   // The next hourly check — or a reload, which is the same thing to this code
-  // since it reads storage fresh each time — with GitHub unchanged.
-  await runUpdateCheck({ current: '1.5.186', fetchFn: remote(1, 5, 187).fn, notify: n.notify })
-  expect(n.versions).toEqual(['1.5.187'])
+  // since it reads storage fresh each time — with the server unchanged.
+  await runUpdateCheck({ fetchState: serving(available()), notify: n.notify })
+  expect(n.updates).toHaveLength(1)
 
-  await runUpdateCheck({ current: '1.5.186', fetchFn: remote(1, 5, 188).fn, notify: n.notify })
-  expect(n.versions).toEqual(['1.5.187', '1.5.188'])
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.188')
+  await runUpdateCheck({ fetchState: serving(available(SHA_NEWER, '1.5.191')), notify: n.notify })
+  expect(n.updates.map((u) => u.version)).toEqual(['1.5.190', '1.5.191'])
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(SHA_NEWER)
 })
 
-test('a version notified before the reload (already in storage) does not notify again', async () => {
-  localStorage.setItem(STORAGE_KEY, '1.5.187')
+test('a commit notified before the reload (already in storage) does not notify again', async () => {
+  localStorage.setItem(STORAGE_KEY, SHA_LATEST)
   const n = notifier()
-  await runUpdateCheck({ current: '1.5.186', fetchFn: remote(1, 5, 187).fn, notify: n.notify })
-  expect(n.versions).toEqual([])
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.187')
+  await runUpdateCheck({ fetchState: serving(available()), notify: n.notify })
+  expect(n.updates).toEqual([])
 })
 
-for (const [name, r] of [
-  ['equal', [1, 5, 186]],
-  ['older', [1, 5, 185]],
-  ['older by major', [0, 99, 999]],
-] as const) {
-  test(`an ${name} remote never notifies and writes nothing`, async () => {
+for (const [name, state] of notNews) {
+  test(`a state that is not news (${name}) never notifies and writes nothing`, async () => {
     const n = notifier()
-    await runUpdateCheck({
-      current: '1.5.186',
-      fetchFn: remote(r[0], r[1], r[2]).fn,
-      notify: n.notify,
-    })
-    await runUpdateCheck({
-      current: '1.5.186',
-      fetchFn: remote(r[0], r[1], r[2]).fn,
-      notify: n.notify,
-    })
-    expect(n.versions).toEqual([])
+    await runUpdateCheck({ fetchState: serving(state), notify: n.notify })
+    expect(n.updates).toEqual([])
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
   })
 }
 
-test('a dev build (current "dev") never notifies, even for a real release', async () => {
+test('a running update does not spend the once-per-commit notice', async () => {
   const n = notifier()
-  await runUpdateCheck({ current: 'dev', fetchFn: remote(9, 0, 0).fn, notify: n.notify })
-  expect(n.versions).toEqual([])
+  const running = makeState({ check: availableCheck(), run: makeRun({ state: 'running' }) })
+  await runUpdateCheck({ fetchState: serving(running), notify: n.notify })
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+
+  // …so once it is over and the check still says available, the notice is there.
+  await runUpdateCheck({ fetchState: serving(available()), notify: n.notify })
+  expect(n.updates).toHaveLength(1)
 })
 
-for (const [name, respond] of [
-  ['network error', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ['500', () => json({ major: 9, minor: 9, build: 9 }, 500)],
-  ['malformed JSON', () => new Response('<html>rate limited</html>', { status: 200 })],
-  ['wrong shape', () => json({ major: '9', minor: 9, build: 9 })],
+for (const [name, fail] of [
+  ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a 503', () => Promise.reject(responseError(503, { error: 'redis is down' }))],
+  ['a 500', () => Promise.reject(responseError(500))],
 ] as const) {
-  test(`a failed fetch (${name}) resolves quietly: no notify, no write, one warn`, async () => {
+  test(`a failed read (${name}) resolves quietly: no notify, no write, one warn`, async () => {
     const n = notifier()
-    await expect(
-      runUpdateCheck({ current: '1.5.186', fetchFn: fakeFetch(respond).fn, notify: n.notify }),
-    ).resolves.toBeUndefined()
-    expect(n.versions).toEqual([])
+    await expect(runUpdateCheck({ fetchState: fail, notify: n.notify })).resolves.toBeUndefined()
+    expect(n.updates).toEqual([])
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
   })
 }
 
-/** A fetch whose answer is held until the test releases it. */
-function heldFetch() {
-  let release: (r: Response) => void = () => {}
-  const pending = new Promise<Response>((resolve) => {
+/** A read whose answer is held until the test releases it. */
+function heldRead() {
+  let release: (s: UpdateState) => void = () => {}
+  const pending = new Promise<UpdateState>((resolve) => {
     release = resolve
   })
-  const fake = fakeFetch(() => pending)
-  return { ...fake, release: (r: Response) => release(r) }
+  const signals: (AbortSignal | undefined)[] = []
+  return {
+    fetchState: (signal?: AbortSignal) => {
+      signals.push(signal)
+      return pending
+    },
+    release: (s: UpdateState) => release(s),
+    signals,
+  }
 }
 
-test('aborted while in flight, fetch still resolving afterwards: no notify, no write', async () => {
-  // The worst case: a fetch that ignores the signal and answers anyway with a
+test('the abort signal is handed to the read, so an unmount can cancel the request', async () => {
+  const held = heldRead()
+  const controller = new AbortController()
+  const run = runUpdateCheck({
+    fetchState: held.fetchState,
+    signal: controller.signal,
+    notify: () => {},
+  })
+  expect(held.signals[0]).toBe(controller.signal)
+  held.release(makeState())
+  await run
+})
+
+test('aborted while in flight, the read still resolving afterwards: no notify, no write', async () => {
+  // The worst case: a read that ignores the signal and answers anyway with a
   // newer release. The check must still drop it.
-  const held = heldFetch()
+  const held = heldRead()
   const controller = new AbortController()
   const n = notifier()
   const run = runUpdateCheck({
-    current: '1.5.186',
-    fetchFn: held.fn,
+    fetchState: held.fetchState,
     signal: controller.signal,
     notify: n.notify,
   })
-  expect(held.calls).toHaveLength(1)
   controller.abort()
-  held.release(json({ major: 1, minor: 5, build: 190 }))
+  held.release(available())
   await run
-  expect(n.versions).toEqual([])
+  expect(n.updates).toEqual([])
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
 })
 
-test('aborted while in flight, fetch rejecting with AbortError (real fetch): no notify, no write, no warn', async () => {
+test('aborted while in flight, the read rejecting with AbortError: no notify, no write, no warn', async () => {
   const controller = new AbortController()
-  const fn = ((_: RequestInfo | URL, init?: RequestInit) =>
-    new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () =>
+  const fetchState = (signal?: AbortSignal) =>
+    new Promise<UpdateState>((_resolve, reject) => {
+      signal?.addEventListener('abort', () =>
         reject(new DOMException('The operation was aborted.', 'AbortError')),
       )
-    })) as typeof fetch
+    })
   const n = notifier()
-  const run = runUpdateCheck({
-    current: '1.5.186',
-    fetchFn: fn,
-    signal: controller.signal,
-    notify: n.notify,
-  })
+  const run = runUpdateCheck({ fetchState, signal: controller.signal, notify: n.notify })
   controller.abort()
   await expect(run).resolves.toBeUndefined()
-  expect(n.versions).toEqual([])
+  expect(n.updates).toEqual([])
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
   // An abort is the component unmounting — expected, not a failure to log.
   expect(warn).not.toHaveBeenCalled()
 })
 
-test('two checks in flight at once for the same release notify only once', async () => {
-  // The second call arriving before the first one finished: both see the
-  // release, but only one may spend the notice.
-  const a = heldFetch()
-  const b = heldFetch()
+test('two checks in flight at once for the same commit notify only once', async () => {
+  // The second call arriving before the first finished: both see the release,
+  // but only one may spend the notice.
+  const a = heldRead()
+  const b = heldRead()
   const n = notifier()
-  const runA = runUpdateCheck({ current: '1.5.186', fetchFn: a.fn, notify: n.notify })
-  const runB = runUpdateCheck({ current: '1.5.186', fetchFn: b.fn, notify: n.notify })
-  a.release(json({ major: 1, minor: 5, build: 187 }))
-  b.release(json({ major: 1, minor: 5, build: 187 }))
+  const runA = runUpdateCheck({ fetchState: a.fetchState, notify: n.notify })
+  const runB = runUpdateCheck({ fetchState: b.fetchState, notify: n.notify })
+  a.release(available())
+  b.release(available())
   await Promise.all([runA, runB])
-  expect(n.versions).toEqual(['1.5.187'])
+  expect(n.updates).toHaveLength(1)
 })
 
-test('a notify that throws does not make the check throw, and the version is still spent', async () => {
+test('a notify that throws does not make the check throw, and the commit is still spent', async () => {
   const run = runUpdateCheck({
-    current: '1.5.186',
-    fetchFn: remote(1, 5, 187).fn,
+    fetchState: serving(available()),
     notify: () => {
       throw new Error('toast manager exploded')
     },
   })
   await expect(run).resolves.toBeUndefined()
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.187')
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(SHA_LATEST)
   expect(warn).toHaveBeenCalled()
 })
 
-test('blocked storage: a newer release still notifies (once per check), and nothing throws', async () => {
+test('blocked storage: an available commit still notifies, and nothing throws', async () => {
   const n = notifier()
   await withBlockedStorage(() =>
-    runUpdateCheck({ current: '1.5.186', fetchFn: remote(1, 5, 187).fn, notify: n.notify }),
+    runUpdateCheck({ fetchState: serving(available()), notify: n.notify }),
   )
-  expect(n.versions).toEqual(['1.5.187'])
+  expect(n.updates).toHaveLength(1)
 })

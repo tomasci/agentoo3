@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fake runuser: record who, drop the options, run the rest as ourselves.
+. "$(dirname "$0")/_lib.sh"
+user=""
+while (( $# )); do
+  case "$1" in
+    -u) user="$2"; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+printf '%s\trunuser\t%s\n' "-" "$user" >>"$FAKE_DIR/runuser.log"
+exec "$@"

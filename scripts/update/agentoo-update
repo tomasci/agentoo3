@@ -1,0 +1,1530 @@
+#!/usr/bin/env bash
+#
+#   agentoo-update — the root half of one-click updates.
+#
+#   agentoo-update check     fetch, compare with this checkout, write check.json
+#   agentoo-update run       fast-forward to the tip of the configured branch,
+#                            drain the node, run install.sh, verify, resume
+#
+# Installed by scripts/75-setup-updater.sh to /usr/local/libexec/agentoo/ and
+# started by systemd: a .path unit when the web UI drops an empty file into the
+# trigger directory, a .timer for the hourly check. The API that drops that file
+# is a non-root service with NoNewPrivileges=true, so this is the only place an
+# update can happen, and it is deliberately dumb about who asked:
+#
+#   * It takes no argument but the subcommand and never opens the trigger file.
+#     "Update" always means the tip of BRANCH in update.conf, nothing else.
+#   * update.conf is read, not sourced, and only if root owns it and nobody else
+#     can write it (nor its directory). update.env, which holds a GitHub token,
+#     must also be root-only.
+#   * Environment that could aim it at another repository or branch (REPO_URL,
+#     BRANCH, CHECKOUT, GITHUB_TOKEN, GIT_*, ...) is discarded at start. What is
+#     honoured is paths (UPDATE_CONF_FILE, UPDATE_STATE_DIR, ...), which exist
+#     for tests; a systemd service starts with a clean environment.
+#   * "Update" means the commit the configured repository advertises for BRANCH.
+#     Root fetches it, as root, with a scrubbed environment and no configuration
+#     a user can write, into a mirror only root can write ($UPDATE_STATE_DIR/
+#     mirror.git), and the tip of the branch in the mirror is the pin
+#     (pin_release): nothing the service account can edit decides which commit is
+#     installed, and everything reported about it (version, date, subject, whether
+#     the checkout is behind) is read from the mirror, never from the checkout's
+#     object store, which the service account can forge (replace refs, planted
+#     objects, alternates).
+#   * The service account's git, which owns the checkout, only copies that
+#     commit's objects in from the mirror and moves the branch to it. It runs with
+#     hooks disabled and replace refs off, ignores system, global and XDG
+#     configuration, names its git dir and work tree explicitly (so a
+#     core.worktree decoy cannot hide an edit from the dirty check) and fetches
+#     through a scratch repository (so the checkout's own .git/config is never read).
+#   * What git put in the work tree is not taken on trust either. Immediately
+#     before install.sh runs, as root, every tracked file is compared with the
+#     mirror's listing of the pinned commit (verify_checkout_content): its bytes
+#     hash to the blob id, the executable bit matches, no directory above it is a
+#     symlink. Anything else (a forged object, a smudge filter, a swapped
+#     directory) ends the run `refused`/`content_mismatch` before anything runs.
+#   * Trust, plainly: the updater then runs the checkout's install.sh as root. The
+#     service account owns that checkout and can change files while the installer
+#     runs; it is in the docker group, which is root-equivalent on this host. So
+#     this is not a root boundary against that account and does not pretend to be.
+#     It guarantees what it says: the commit installed is the one the configured
+#     repository advertises, the files it ran are that commit's files as of the
+#     moment before it started, the dirty check looks at the real checkout, stray
+#     git configuration changes none of that, and a refusal is always written down
+#     where the UI reads it.
+#
+# status.json is the live record of a run (schema in backend/README.md, "Updates"),
+# check.json the result of the last check, installed.json the commit last
+# installed in full. All are written atomically. The install lock lives in a
+# root-only directory (INSTALL_LOCK_FILE, /run/agentoo/install.lock): a lock in
+# the world-writable /run/lock can be held, or squatted on, by any user.
+#
+# The whole body is functions, called on the last line. bash reads a script as it
+# runs it, so a file that is replaced mid-run, or truncated, must not execute a
+# half of anything: step 75 renames a new copy over this one, and a download that
+# stops short reaches the end without ever calling main.
+
+set -Eeuo pipefail
+
+# ------------------------------------------------------------------ helpers ---
+
+now_iso() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+
+# Everything goes to stdout (the journal), and into the run's log when there is one.
+say() {
+  local line
+  line="$(now_iso) $*"
+  printf '%s\n' "$line"
+  if [[ -n "${RUN_LOG:-}" ]]; then printf '%s\n' "$line" >>"$RUN_LOG" 2>/dev/null || true; fi
+}
+
+# Before there is any state to report to.
+fatal() { printf 'agentoo-update: %s\n' "$*" >&2; exit 1; }
+
+# Never let a token reach a log or a status file. The same patterns for text that
+# is read whole (redact) and for a stream that must show up in the log as it is
+# written, because the UI tails it during a run (redact_stream).
+redact_patterns() {
+  printf '%s' 's#(://)[^@/[:space:]]+@#\1***@#g;
+    s#(Authorization: *(Basic|Bearer) )[A-Za-z0-9+/=._-]+#\1***#g;
+    s#(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+#\1_***#g'
+}
+redact() {
+  local text
+  text="$(cat)"
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then text="${text//"$GITHUB_TOKEN"/***}"; fi
+  sed -E "$(redact_patterns)" <<<"$text"
+}
+redact_stream() { sed -u -E "$(redact_patterns)"; }
+
+# A short, single-line, printable excerpt of command output for a message.
+excerpt() {
+  local text
+  text="$(redact | tail -n 3 | tr '\n\t' '  ' | tr -d '[:cntrl:]')"
+  printf '%s' "${text:0:400}"
+}
+
+is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+
+# Environment that could redirect this script, dropped before anything reads it.
+# Exported variables only: that is all a parent can hand down.
+scrub_env() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      GIT_*|REPO_URL|BRANCH|CHECKOUT|GITHUB_TOKEN|APP_USER|UPDATE_REPO_URL|UPDATE_BRANCH \
+      |UPDATE_GITHUB_TOKEN|UPDATE_GIT_SSH_COMMAND|AGENTOO_DRAIN_OWNER|AGENTOO_UPDATE_RUN \
+      |AGENTOO_UPDATE_STATUS|AGENTOO_UPDATE_PROTOCOL|AGENTOO_REPO_ROOT|AGENTOO_INSTALL_PID)
+        unset "$name" ;;
+    esac
+  done < <(compgen -e)
+}
+
+init_env() {
+  scrub_env
+  APP_NAME="${APP_NAME:-agentoo}"
+  [[ "$APP_NAME" =~ ^[a-z][a-z0-9_-]*$ ]] || fatal "APP_NAME '$APP_NAME' is not a plain name."
+
+  UPDATE_CONF_FILE="${UPDATE_CONF_FILE:-/etc/${APP_NAME}/update.conf}"
+  UPDATE_ENV_FILE="${UPDATE_ENV_FILE:-/etc/${APP_NAME}/update.env}"
+  UPDATE_STATE_DIR="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}"
+  UPDATE_LOG_DIR="${UPDATE_LOG_DIR:-/var/log/${APP_NAME}/update}"
+  INSTALL_LOCK_FILE="${INSTALL_LOCK_FILE:-/run/${APP_NAME}/install.lock}"
+  SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+  STATUS_FILE="$UPDATE_STATE_DIR/status.json"
+  CHECK_FILE="$UPDATE_STATE_DIR/check.json"
+  INSTALLED_FILE="$UPDATE_STATE_DIR/installed.json"
+  # An empty directory root owns, used as HOME by every git this runs: root's
+  # (pin_release) and the service account's (app_git). Nobody but root can put a
+  # .gitconfig in it, and it is not the service account's real home.
+  GIT_HOME="$UPDATE_STATE_DIR/git-home"
+  # A full copy of the configured branch's history that only root can write, and
+  # the only place the updater believes what a commit contains (see pin_release).
+  # The environment can move it for a test, like the other paths.
+  MIRROR="${UPDATE_MIRROR_DIR:-$UPDATE_STATE_DIR/mirror.git}"
+
+  # The uid that must own the configuration, and that this must run as. Root.
+  # A test runs unprivileged and says so here.
+  TRUSTED_UID="${AGENTOO_UPDATE_TRUSTED_UID:-0}"
+  is_uint "$TRUSTED_UID" || fatal "AGENTOO_UPDATE_TRUSTED_UID must be a number."
+  [[ "$(id -u)" == "$TRUSTED_UID" ]] || fatal "must run as uid $TRUSTED_UID (root)."
+
+  HEARTBEAT_SEC="${AGENTOO_UPDATE_HEARTBEAT_SEC:-30}"
+  STALE_SEC="${AGENTOO_UPDATE_STALE_SEC:-300}"
+  VERIFY_TIMEOUT="${AGENTOO_UPDATE_VERIFY_TIMEOUT:-120}"
+  LOCK_TIMEOUT="${AGENTOO_UPDATE_LOCK_TIMEOUT:-1800}"
+  FETCH_TIMEOUT="${AGENTOO_UPDATE_FETCH_TIMEOUT:-600}"
+  local v
+  for v in "$HEARTBEAT_SEC" "$STALE_SEC" "$VERIFY_TIMEOUT" "$LOCK_TIMEOUT" "$FETCH_TIMEOUT"; do
+    is_uint "$v" || fatal "AGENTOO_UPDATE_* timings must be whole numbers of seconds."
+  done
+  KEEP_LOGS=10
+  # How long a check can legitimately take: the fetch into the mirror has
+  # FETCH_TIMEOUT (twice that is generous), plus the local git work. An
+  # in-progress marker older than this was left by a check that no longer exists.
+  CHECK_STALE_SEC=$(( 2 * FETCH_TIMEOUT + 300 ))
+  # What the service account's own commands see. The one place a test can put a
+  # fake git or bun.
+  APP_PATH="${AGENTOO_UPDATE_APP_PATH:-/usr/local/bin:/usr/bin:/bin}"
+
+  local tool
+  for tool in jq flock git runuser timeout curl systemctl base64; do
+    command -v "$tool" >/dev/null 2>&1 || fatal "$tool is required but not installed."
+  done
+
+  # Per-run state, so `set -u` never trips on a code path that skipped a phase.
+  RUN_ID="" RUN_LOG="" STARTED_AT=""
+  CONF_REPO_URL="" CONF_BRANCH="" CONF_CHECKOUT="" CONF_APP_USER="" GITHUB_TOKEN=""
+  GIT_SSH_CMD="" AUTH_PAYLOAD=""
+  CONF_ERR_CODE="" CONF_ERR_MSG="" LOCK_ERR_CODE="" LOCK_ERR_MSG=""
+  APP_USER="" APP_HOME="" APP_GROUP="" CHECKOUT="" ENV_FILE_PATH=""
+  APP_RUNNER=() APP_GIT_ENV=() MISMATCH=() LISTING_FILE=""
+  PIN_SHA=""
+  # What every git root runs sees: nothing but this. No inherited variable, no
+  # system or global configuration, a HOME root owns, and no replace refs.
+  ROOT_GIT_ENV=(PATH="$PATH" HOME="$GIT_HOME" LC_ALL=C GIT_CONFIG_NOSYSTEM=1
+    GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1)
+  FROM_SHA="" FROM_VERSION="" TARGET_SHA="" TARGET_VERSION=""
+  CUR_SHA="" CUR_VERSION="" CUR_BRANCH="" DIRTY=0
+  LATEST_SHA="" LATEST_VERSION="" LATEST_AT="" LATEST_SUBJECT="" BEHIND=""
+  INSTALLED_SHA=""
+  FETCH_CODE="" FETCH_MSG=""
+  FINAL_STATE="" FINAL_CODE="" FINAL_MSG="" FINAL_DETAIL=""
+  ROLLBACK_JSON="null"
+  CHECKOUT_MOVED=0 DRAIN_BEGUN=0 CHECK_IN_PROGRESS=0 OWN_STATUS=0
+  HEARTBEAT_PID="" GOT_SIGNAL="" CRASH_LINE="" CRASH_CMD=""
+}
+
+# ---------------------------------------------------------------- JSON files ---
+
+# atomic_write DEST — content on stdin. A temp file beside DEST, renamed over it.
+atomic_write() {
+  local dest="$1" tmp
+  tmp="$(mktemp "$(dirname -- "$dest")/.$(basename -- "$dest").XXXXXX")" || return 1
+  if cat >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$dest"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
+# write_json DEST JSON — refuses to write anything that is not valid JSON.
+write_json() {
+  local dest="$1" json="$2"
+  jq -e . <<<"$json" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$json" | atomic_write "$dest"
+}
+
+# status_patch FILTER [jq args...] — read-modify-write of status.json, serialised
+# with the installer's own update_status (scripts/lib/common.sh) and with the
+# heartbeat on <status>.lock: without that, one of them would overwrite the
+# other's change. heartbeatAt is refreshed by every patch. A filter that calls
+# error() leaves the file as it was and makes this return non-zero.
+status_patch() {
+  local filter="$1" now
+  shift
+  now="$(now_iso)"
+  [[ -f "$STATUS_FILE" ]] || return 1
+  (
+    trap - ERR
+    flock -w 10 8 || exit 1
+    tmp="$(mktemp "$STATUS_FILE.XXXXXX")" || exit 1
+    if jq --arg _now "$now" "$@" "($filter) | .heartbeatAt = \$_now" "$STATUS_FILE" >"$tmp" \
+       && chmod 0644 "$tmp" && mv -f "$tmp" "$STATUS_FILE"; then
+      exit 0
+    fi
+    rm -f "$tmp"
+    exit 1
+  ) 8>"$STATUS_FILE.lock"
+}
+
+# status_replace JSON — a whole new status.json, under the same lock.
+status_replace() {
+  local json="$1"
+  (
+    trap - ERR
+    flock -w 10 8 || exit 1
+    write_json "$STATUS_FILE" "$json"
+  ) 8>"$STATUS_FILE.lock"
+}
+
+# A complete status document from the run's globals.
+# status_json STATE PHASE [ERROR_CODE ERROR_MESSAGE FINISHED(0|1)]
+status_json() {
+  jq -n \
+    --arg runId "$RUN_ID" --arg state "$1" --arg phase "$2" \
+    --arg ecode "${3:-}" --arg emsg "${4:-}" --argjson finished "${5:-0}" \
+    --arg fsha "${FROM_SHA:-0000000000000000000000000000000000000000}" --arg fver "${FROM_VERSION:-0.0.0}" \
+    --arg tsha "$TARGET_SHA" --arg tver "$TARGET_VERSION" \
+    --arg repo "$(strip_credentials "$CONF_REPO_URL")" --arg branch "$CONF_BRANCH" \
+    --arg started "${STARTED_AT:-$(now_iso)}" --arg now "$(now_iso)" --arg log "${RUN_ID:+$RUN_ID.log}" '
+    {schema: 1, runId: $runId, state: $state, phase: $phase, step: null, detail: null,
+     drain: null, pastMigration: false,
+     from: {sha: $fsha, version: $fver},
+     to: (if $tsha == "" then null else {sha: $tsha, version: $tver} end),
+     source: {repo: $repo, branch: $branch},
+     startedAt: $started, heartbeatAt: $now,
+     finishedAt: (if $finished == 1 then $now else null end),
+     error: (if $ecode == "" then null else {code: $ecode, message: $emsg} end),
+     rollback: null, logFile: $log}'
+}
+
+set_phase() {
+  local phase="$1" detail="${2:-}"
+  say "== $phase${detail:+: $detail}"
+  status_patch '.phase = $p | .detail = (if $d == "" then null else $d end)' \
+    --arg p "$phase" --arg d "$detail" || true
+}
+
+# https://user:secret@host/x -> https://host/x
+strip_credentials() { sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]+@#\1#' <<<"$1"; }
+
+# ------------------------------------------------------------ configuration ---
+
+# Owned by TRUSTED_UID, not a symlink, and none of the permission bits in MASK
+# (octal) set. Mask 022 means "nobody but the owner can write it".
+file_trusted() {
+  local path="$1" mask="$2" uid mode
+  [[ ! -L "$path" ]] || return 1
+  read -r uid mode < <(stat -c '%u %a' -- "$path" 2>/dev/null) || return 1
+  [[ "$uid" == "$TRUSTED_UID" ]] || return 1
+  (( (8#$mode & 8#$mask) == 0 ))
+}
+dir_trusted() {
+  local uid mode
+  read -r uid mode < <(stat -c '%u %a' -- "$1" 2>/dev/null) || return 1
+  [[ "$uid" == "$TRUSTED_UID" ]] || return 1
+  (( (8#$mode & 8#022) == 0 ))
+}
+
+# Held to a plain character set: these are written bare by the installer and
+# read back here without a shell, so nothing in them can be anything but data.
+repo_url_ok() {
+  local u="$1"
+  [[ "$u" =~ ^[A-Za-z0-9._~:/@%+=,-]+$ ]] || return 1
+  [[ "$u" =~ ^(https?|ssh|git)://[^/] || "$u" == file:///* || "$u" =~ ^/[^/] \
+     || "$u" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+: ]]
+}
+branch_ok() {
+  local b="$1"
+  [[ "$b" =~ ^[A-Za-z0-9._/-]+$ && "$b" != -* ]] || return 1
+  git check-ref-format "refs/heads/$b" >/dev/null 2>&1
+}
+
+conf_value() { sed -n "s/^$1=//p" "$UPDATE_CONF_FILE" | tail -n 1; }
+
+# Reads and validates update.conf (and update.env). On trouble sets CONF_ERR_CODE
+# and CONF_ERR_MSG and returns non-zero, so the caller can record it in
+# status.json or check.json before it stops.
+load_conf() {
+  CONF_ERR_CODE="" CONF_ERR_MSG=""
+  local u="$UPDATE_CONF_FILE"
+  if [[ ! -e "$u" && ! -L "$u" ]]; then
+    CONF_ERR_CODE=no_config
+    CONF_ERR_MSG="$u does not exist, so there is nothing to update from. Run: sudo <install dir>/install.sh --only update"
+    return 1
+  fi
+  if ! file_trusted "$u" 022 || ! dir_trusted "$(dirname -- "$u")"; then
+    CONF_ERR_CODE=untrusted_config
+    CONF_ERR_MSG="$u (or its directory) is not owned by uid $TRUSTED_UID or can be written by someone else; refusing to act on it."
+    return 1
+  fi
+
+  CONF_REPO_URL="$(conf_value REPO_URL)"
+  CONF_BRANCH="$(conf_value BRANCH)"
+  CONF_CHECKOUT="$(conf_value CHECKOUT)"
+  CONF_APP_USER="$(conf_value APP_USER)"
+  local bad=""
+  repo_url_ok "$CONF_REPO_URL" || bad="REPO_URL"
+  branch_ok "$CONF_BRANCH" || bad="${bad:+$bad, }BRANCH"
+  [[ "$CONF_CHECKOUT" =~ ^/[A-Za-z0-9._/@+-]+$ && "$CONF_CHECKOUT" != *..* ]] || bad="${bad:+$bad, }CHECKOUT"
+  [[ "$CONF_APP_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || bad="${bad:+$bad, }APP_USER"
+  if [[ -n "$bad" ]]; then
+    CONF_ERR_CODE=untrusted_config
+    CONF_ERR_MSG="$u is missing or has an invalid value for: $bad."
+    return 1
+  fi
+  if ! id -u "$CONF_APP_USER" >/dev/null 2>&1 || [[ "$(id -u "$CONF_APP_USER")" == "0" ]]; then
+    CONF_ERR_CODE=untrusted_config
+    CONF_ERR_MSG="APP_USER '$CONF_APP_USER' in $u is not an existing, non-root account."
+    return 1
+  fi
+  if [[ ! -d "$CONF_CHECKOUT" ]]; then
+    CONF_ERR_CODE=no_config
+    CONF_ERR_MSG="CHECKOUT $CONF_CHECKOUT in $u is not a directory."
+    return 1
+  fi
+  # A gitfile ("gitdir: ...") or a symlink makes git read another repository's
+  # configuration, objects and refs while every path here still says CHECKOUT.
+  # A checkout with no .git at all is not refused here: it is reported as "not a
+  # git checkout" where the first git command fails.
+  if [[ -L "$CONF_CHECKOUT/.git" || ( -e "$CONF_CHECKOUT/.git" && ! -d "$CONF_CHECKOUT/.git" ) ]]; then
+    CONF_ERR_CODE=untrusted_config
+    CONF_ERR_MSG="$CONF_CHECKOUT/.git is a symlink or a gitfile, not a directory. That can point git at another repository, so the updater will not run git against it. Restore a real .git directory."
+    return 1
+  fi
+
+  GITHUB_TOKEN="" GIT_SSH_CMD=""
+  if [[ -e "$UPDATE_ENV_FILE" || -L "$UPDATE_ENV_FILE" ]]; then
+    # 077: a token others can read is as bad as one they can write.
+    if ! file_trusted "$UPDATE_ENV_FILE" 077; then
+      CONF_ERR_CODE=untrusted_config
+      CONF_ERR_MSG="$UPDATE_ENV_FILE holds a token but is not root-only (expected 0600, owned by uid $TRUSTED_UID)."
+      return 1
+    fi
+    GITHUB_TOKEN="$(sed -n 's/^GITHUB_TOKEN=//p' "$UPDATE_ENV_FILE" | tail -n 1)"
+    if [[ -n "$GITHUB_TOKEN" && ! "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_.~+/=-]+$ ]]; then
+      GITHUB_TOKEN=""
+      CONF_ERR_CODE=untrusted_config
+      CONF_ERR_MSG="$UPDATE_ENV_FILE does not hold a plausible GITHUB_TOKEN."
+      return 1
+    fi
+    # What git's ssh transport runs for root (see pin_release). Read as data, and
+    # held to the same plain character set the installer stores it in, so what
+    # reaches `sh -c` has no quoting, substitution or separator in it.
+    GIT_SSH_CMD="$(sed -n 's/^GIT_SSH_COMMAND=//p' "$UPDATE_ENV_FILE" | tail -n 1)"
+    if [[ -n "$GIT_SSH_CMD" && ! "$GIT_SSH_CMD" =~ ^[A-Za-z0-9\ ._/@:=,~+%-]+$ ]]; then
+      GIT_SSH_CMD=""
+      CONF_ERR_CODE=untrusted_config
+      CONF_ERR_MSG="$UPDATE_ENV_FILE does not hold a plausible GIT_SSH_COMMAND (letters, digits, spaces and . _ / @ : = , ~ + % - only)."
+      return 1
+    fi
+  fi
+
+  CHECKOUT="$CONF_CHECKOUT"
+  APP_USER="$CONF_APP_USER"
+  APP_GROUP="$(id -gn "$APP_USER")"
+  APP_HOME="${AGENTOO_UPDATE_APP_HOME:-$(getent passwd "$APP_USER" | cut -d: -f6)}"
+  ENV_FILE_PATH="${ENV_FILE:-$CHECKOUT/.env}"
+  APP_RUNNER=(runuser -u "$APP_USER" --)
+  # What the service account's git sees. HOME and XDG_CONFIG_HOME are neutral and
+  # GIT_CONFIG_GLOBAL/NOSYSTEM switch the global and system files off, so neither
+  # ~/.gitconfig nor $XDG_CONFIG_HOME/git/config (the service account can write
+  # both) is ever read. ssh does not look at $HOME: it takes ~ from the passwd
+  # entry, so the service account's ~/.ssh keeps working for an ssh remote.
+  APP_GIT_ENV=(HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME/xdg" PATH="$APP_PATH" LC_ALL=C
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0
+    GIT_NO_REPLACE_OBJECTS=1)
+  return 0
+}
+
+# ------------------------------------------------------------ the checkout ---
+# All git against the checkout, as the service account. Hooks off: a hook in the
+# checkout would otherwise be code the app user wrote, run by whoever invoked git.
+#
+# The git dir and the work tree are named on the command line, because the
+# checkout's own .git/config is the app user's to write and `core.worktree` there
+# would otherwise send `git status` (the dirty check) and `git merge` to a decoy
+# tree while root goes on to run $CHECKOUT/install.sh from the real one. The
+# command line beats core.worktree. core.fsmonitor is forced off for the same
+# reason: a hook that answers "nothing changed" is a way to hide an edit, and
+# replace refs (refs/replace/*) are off because they make a commit read as another.
+# None of this makes the checkout's object store trustworthy: what the updater
+# decides from is read from the mirror, and the files git writes are verified
+# against it (verify_checkout_content).
+# load_conf has already refused a .git that is not a plain directory. Descriptor 9
+# (the install lock) is closed: a helper that outlives git, such as an ssh
+# ControlPersist master, must not hold the lock.
+app_git() {
+  "${APP_RUNNER[@]}" env "${APP_GIT_ENV[@]}" \
+    git -C "$CHECKOUT" --git-dir="$CHECKOUT/.git" --work-tree="$CHECKOUT" \
+    -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never "$@" 9>&-
+}
+
+# major.minor.build from a version.json on stdin, or nothing if it is missing or
+# any part is not a whole number.
+version_from_json() {
+  jq -er 'select([.major, .minor, .build] | all(type == "number" and . >= 0 and . == floor))
+          | "\(.major).\(.minor).\(.build)"' 2>/dev/null || true
+}
+
+# That, for a commit in the checkout (what is on disk there) or in the mirror
+# (what the commit really holds).
+commit_version() {
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 0
+  app_git show "$1:version.json" 2>/dev/null | version_from_json || true
+}
+mirror_version() {
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 0
+  mirror_git show "$1:version.json" 2>/dev/null | version_from_json || true
+}
+
+iso_from_epoch() { date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'; }
+
+# HEAD, its branch, its version, and whether the working tree differs from it.
+collect_current() {
+  CUR_SHA="$(app_git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)"
+  CUR_BRANCH="$(app_git symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  CUR_VERSION="$(commit_version "$CUR_SHA")"
+  DIRTY=0
+  [[ "$CUR_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
+  if [[ -n "$(app_git status --porcelain --untracked-files=no 2>/dev/null || true)" ]]; then
+    DIRTY=1
+  fi
+  # `git update-index --assume-unchanged` / --skip-worktree hide an edit from
+  # status, and the file would then run as root. Treat a flagged file as dirty.
+  if [[ "$(app_git ls-files -v 2>/dev/null | grep -c '^[a-zS]' || true)" != "0" ]]; then
+    DIRTY=1
+  fi
+  return 0
+}
+
+# Whether a commit is in the mirror. The mirror holds the whole history of the
+# branch up to the pin, so a commit it does not hold is not an ancestor of the pin.
+in_mirror() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] && mirror_git cat-file -e "${1}^{commit}" 2>/dev/null; }
+
+# Whether COMMIT is an ancestor of the pin, decided in the mirror (the checkout's
+# object store, grafts and replace refs are the service account's to write).
+is_ancestor_of_pin() {
+  in_mirror "$1" && mirror_git merge-base --is-ancestor "$1" "$PIN_SHA" 2>/dev/null
+}
+
+# What a check reports of the pinned commit (PIN_SHA), read from the mirror as
+# root: its version.json, date and subject are what the commit holds, and the
+# service account cannot change them (its own object store could say anything
+# under the same id). Needs CUR_SHA, for how far behind the checkout is.
+#
+# Every field the API requires is read before anything is kept: LATEST_SHA stays
+# empty (the check reports `latest: null`) unless the commit, its date and its
+# subject all came out, so a null committedAt is never written. On failure sets
+# FETCH_CODE (always fetch_failed) and FETCH_MSG.
+collect_latest() {
+  FETCH_CODE="" FETCH_MSG=""
+  LATEST_SHA="" LATEST_VERSION="" LATEST_AT="" LATEST_SUBJECT="" BEHIND=""
+  local sha="$PIN_SHA" repo ct at subject subject_ok behind=""
+  repo="$(strip_credentials "$CONF_REPO_URL")"
+  if ! in_mirror "$sha"; then
+    FETCH_CODE=fetch_failed
+    FETCH_MSG="The mirror of $repo has no commit ${sha:-for $CONF_BRANCH}; nothing was installed. Run it again."
+    return 1
+  fi
+  ct="$(mirror_git log -1 --format=%ct "$sha" 2>/dev/null)" || ct=""
+  at=""
+  # 253402300799 is 9999-12-31T23:59:59Z: the last second an ISO date can say.
+  if is_uint "$ct" && (( ${#ct} <= 12 )) && (( ct <= 253402300799 )); then
+    at="$(iso_from_epoch "$ct" 2>/dev/null)" || at=""
+  fi
+  subject_ok=1
+  subject="$(mirror_git log -1 --format=%s "$sha" 2>/dev/null)" || subject_ok=0
+  if [[ -z "$at" ]] || (( ! subject_ok )); then
+    FETCH_CODE=fetch_failed
+    FETCH_MSG="Commit ${sha:0:12} from $repo has no readable committer date or subject (missing, malformed or out of range), so it cannot be reported or installed."
+    return 1
+  fi
+  subject="$(tr -d '[:cntrl:]' <<<"$subject")"
+  # How many commits of the pin the checkout lacks, counted in the mirror, from the
+  # newest commit of the checkout's history that the mirror also has (HEAD itself
+  # unless the checkout has commits of its own). Informational: a lie in the
+  # checkout's history can only make the number wrong.
+  local base=""
+  base="$(app_git rev-list --max-count=500 HEAD 2>/dev/null \
+    | mirror_git cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null \
+    | awk '$2 == "commit" { print $1; exit }' || true)"
+  if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+    behind="$(mirror_git rev-list --count "$sha" "^$base" 2>/dev/null)" || behind=""
+  fi
+  is_uint "$behind" || behind=""
+  LATEST_VERSION="$(mirror_version "$sha")"
+  LATEST_AT="$at"
+  LATEST_SUBJECT="${subject:0:300}"
+  BEHIND="$behind"
+  LATEST_SHA="$sha"
+  return 0
+}
+
+read_installed_sha() {
+  INSTALLED_SHA=""
+  [[ -f "$INSTALLED_FILE" ]] || return 0
+  INSTALLED_SHA="$(jq -r '.sha // empty' "$INSTALLED_FILE" 2>/dev/null || true)"
+  [[ "$INSTALLED_SHA" =~ ^[0-9a-f]{40}$ ]] || INSTALLED_SHA=""
+  return 0
+}
+
+# user@host:path or ssh://...: a remote that git reaches over ssh.
+url_is_ssh() {
+  [[ "$1" == ssh://* || "$1" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+: ]]
+}
+
+# The token, as the one line of shell the child of a git call evals from stdin:
+# it reaches git as GIT_CONFIG_* in its environment, never on a command line,
+# where any local user could read it, and never in .git/config. The header form
+# is the one bootstrap.sh uses, and it is only attached for github.com over https.
+# Sets AUTH_PAYLOAD (empty when there is nothing to hand over).
+auth_payload() {
+  AUTH_PAYLOAD=""
+  [[ -n "$GITHUB_TOKEN" && "$CONF_REPO_URL" == https://github.com/* ]] || return 0
+  local auth
+  auth="Authorization: Basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+  AUTH_PAYLOAD="$(printf 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%q GIT_CONFIG_VALUE_0=%q' \
+    'http.https://github.com/.extraheader' "$auth")"
+}
+
+# git_failure RC OUTPUT GERUND VERB — FETCH_CODE (auth_failed or fetch_failed) and
+# FETCH_MSG for a git command that talked to the repository and failed. GERUND and
+# VERB are the action in two grammatical forms ("Fetching" / "fetch").
+git_failure() {
+  local rc="$1" out="$2" gerund="$3" verb="$4" detail repo
+  detail="$(excerpt <<<"$out")"
+  repo="$(strip_credentials "$CONF_REPO_URL")"
+  if (( rc == 124 )); then
+    FETCH_CODE=fetch_failed
+    FETCH_MSG="$gerund $repo timed out after ${FETCH_TIMEOUT}s."
+  elif grep -qiE 'Authentication failed|could not read (Username|Password)|terminal prompts disabled|Invalid username or password|error: 40[13]|HTTP/[0-9.]+ 40[13]|Permission denied \(publickey|Repository not found' <<<"$out"; then
+    FETCH_CODE=auth_failed
+    if url_is_ssh "$CONF_REPO_URL"; then
+      FETCH_MSG="$repo refused access over ssh. Root fetches the branch (into its mirror), so root needs the key: UPDATE_GIT_SSH_COMMAND='ssh -i <key file>' sudo $CHECKOUT/install.sh --only update. ($detail)"
+    else
+      FETCH_MSG="$repo refused access. For a private repository store a token: UPDATE_GITHUB_TOKEN=... sudo <install dir>/install.sh --only update. ($detail)"
+    fi
+  else
+    FETCH_CODE=fetch_failed
+    FETCH_MSG="Could not $verb branch $CONF_BRANCH from $repo. ($detail)"
+  fi
+  return 1
+}
+
+# ------------------------------------------------------------------ the mirror ---
+# Root's git: / as the working directory, nothing in the environment but
+# ROOT_GIT_ENV, and descriptor 9 (the install lock) closed. root_git_plain takes
+# whatever arguments git does; mirror_git works on the mirror.
+root_git_plain() { ( cd / && exec env -i "${ROOT_GIT_ENV[@]}" git "$@" ) 9>&-; }
+mirror_git() {
+  root_git_plain --git-dir="$MIRROR" -c core.hooksPath=/dev/null -c protocol.ext.allow=never "$@"
+}
+
+mirror_fail() { FETCH_CODE="$1" FETCH_MSG="$2"; return 1; }
+
+# A bare repository, made beside its destination and renamed into place, so an
+# interrupted run never leaves half of one at the real name. Directories 0755 and
+# files 0644: the service account fetches from it, so it must read it, and cannot
+# write any of it. Its own configuration is clean: no hooks, and every object that
+# arrives is checked (transfer.fsckObjects).
+create_mirror() {
+  local tmp
+  tmp="$(mktemp -d "$UPDATE_STATE_DIR/.mirror.XXXXXX" 2>/dev/null)" \
+    || { mirror_fail fetch_failed "Cannot create the mirror: $UPDATE_STATE_DIR is not writable."; return 1; }
+  chmod 0755 -- "$tmp"
+  if ( umask 022
+       root_git_plain init -q --bare --template= "$tmp" \
+         && root_git_plain --git-dir="$tmp" config core.hooksPath /dev/null \
+         && root_git_plain --git-dir="$tmp" config transfer.fsckObjects true ) \
+     && mv -T -- "$tmp" "$MIRROR"; then
+    return 0
+  fi
+  rm -rf -- "${tmp:?}"
+  mirror_fail fetch_failed "Cannot create the mirror at $MIRROR."
+}
+
+# The mirror exists (created if it is missing) and nobody but root could have
+# written to it: a real directory owned by the trusted uid and not writable by
+# anyone else, with nothing inside it that is a symlink, owned by someone else or
+# writable by someone else, and no objects/info/alternates (which would make git
+# read objects from another repository). Otherwise untrusted_config.
+prepare_mirror() {
+  FETCH_CODE="" FETCH_MSG=""
+  if [[ ! -e "$MIRROR" && ! -L "$MIRROR" ]]; then create_mirror || return 1; fi
+  local why="" offender
+  if [[ -L "$MIRROR" || ! -d "$MIRROR" ]]; then
+    why="is not a plain directory"
+  elif ! dir_trusted "$MIRROR"; then
+    why="is not owned by uid $TRUSTED_UID, or can be written by someone else"
+  elif [[ -e "$MIRROR/objects/info/alternates" || -L "$MIRROR/objects/info/alternates" ]]; then
+    why="has objects/info/alternates, which makes git read objects from another repository"
+  else
+    offender="$(find "$MIRROR" \( -type l -o ! -uid "$TRUSTED_UID" -o -perm /022 \) -print -quit 2>/dev/null || true)"
+    if [[ -n "$offender" ]]; then
+      why="holds $offender, which is a symlink, owned by another user, or writable by someone else"
+    elif [[ "$(mirror_git rev-parse --is-bare-repository 2>/dev/null || true)" != "true" ]]; then
+      why="is not a bare git repository"
+    fi
+  fi
+  [[ -z "$why" ]] \
+    || mirror_fail untrusted_config "The mirror $MIRROR $why; refusing to use it. Remove it (the next run builds it again) and run again."
+}
+
+# The commit the configured repository advertises for BRANCH, into PIN_SHA. This
+# is the target of both `check` and `run`. Root fetches the branch into the mirror
+# and the pin is the mirror's own refs/heads/BRANCH: a commit whose objects were
+# hashed by git as they arrived (and fsck-checked), in a repository the service
+# account cannot touch. Nothing in the checkout takes part: its .git/config, the
+# app user's ~/.gitconfig or $XDG_CONFIG_HOME/git/config could say
+# `url.<other>.insteadOf` and its object store can hold any content under any id.
+#
+# So: root, in /, an empty environment (env -i) with only what git needs, no
+# system or global configuration, a HOME root owns and no replace refs. ssh does
+# not consult $HOME (it takes ~ from the passwd entry), so root's own ~/.ssh still
+# applies; the key for a deploy-key remote comes from GIT_SSH_COMMAND in
+# update.env. The first run fetches the whole history; later ones only what is
+# new. Fails with fetch_failed or auth_failed, or untrusted_config (the mirror).
+pin_release() {
+  PIN_SHA="" FETCH_CODE="" FETCH_MSG=""
+  prepare_mirror || return 1
+  local out rc=0 repo
+  local -a envv=("${ROOT_GIT_ENV[@]}")
+  [[ -z "$GIT_SSH_CMD" ]] || envv+=(GIT_SSH_COMMAND="$GIT_SSH_CMD")
+  repo="$(strip_credentials "$CONF_REPO_URL")"
+  auth_payload
+  # shellcheck disable=SC2016  # the single-quoted program runs in the child shell
+  out="$(printf '%s\n' "$AUTH_PAYLOAD" \
+    | ( umask 022; cd / && exec timeout "$FETCH_TIMEOUT" env -i "${envv[@]}" \
+          bash -c 'eval "$(cat)"; exec "$@"' _ \
+          git --git-dir="$MIRROR" -c core.hooksPath=/dev/null -c protocol.ext.allow=never \
+          -c transfer.fsckObjects=true -c gc.autoDetach=false -c maintenance.autoDetach=false \
+          fetch --no-tags --no-recurse-submodules -- "$CONF_REPO_URL" \
+          "+refs/heads/$CONF_BRANCH:refs/heads/$CONF_BRANCH" 9>&- ) 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    if grep -qi "couldn't find remote ref" <<<"$out"; then
+      mirror_fail fetch_failed "Branch $CONF_BRANCH does not exist on $repo."
+    else
+      git_failure "$rc" "$out" "Fetching" fetch
+    fi
+    return 1
+  fi
+  PIN_SHA="$(mirror_git rev-parse --verify -q "refs/heads/${CONF_BRANCH}^{commit}" 2>/dev/null)" || PIN_SHA=""
+  if [[ ! "$PIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    PIN_SHA=""
+    mirror_fail fetch_failed "$repo answered, but the mirror has no commit for refs/heads/$CONF_BRANCH."
+  fi
+}
+
+# The program the service account runs to copy the pinned commit from the mirror
+# into the checkout (git_fetch hands this function's text to a fresh bash with
+# `declare -f`; it is never run in the updater itself). It never reads the
+# checkout's .git/config: that file can say `url.<elsewhere>.insteadOf = <path>`
+# (or any prefix of it, even the empty one) and git applies such a rule to every
+# URL, a local path included, so a fetch run *in* the checkout can be sent to any
+# repository and report success. Instead the fetch runs in a throwaway bare
+# repository whose configuration is empty, with GIT_OBJECT_DIRECTORY pointing at
+# the checkout's object store, so the objects land where the merge will look for
+# them. The one ref in the scratch repository is the checkout's HEAD, so git
+# negotiates from it and sends only what is new instead of the whole history, and
+# its connectivity check stops there instead of walking every object. gc is off:
+# the scratch repository knows none of the checkout's other refs, and an automatic
+# prune there would see their objects as unreachable. safe.directory names the
+# mirror, which root owns. $scratch is global on purpose: the EXIT trap runs after
+# the function has returned.
+fetch_in_scratch() {
+  set -euo pipefail
+  local checkout="$1" have="$2" url="$3" branch="$4"
+  cd /
+  scratch="$(mktemp -d /tmp/agentoo-fetch.XXXXXX)"
+  trap 'rm -rf -- "$scratch"' EXIT
+  git init -q --bare --template= "$scratch"
+  export GIT_OBJECT_DIRECTORY="$checkout/.git/objects"
+  git --git-dir="$scratch" update-ref "refs/remotes/origin/$branch" "$have"
+  git --git-dir="$scratch" -c core.hooksPath=/dev/null -c protocol.ext.allow=never \
+    -c gc.auto=0 -c maintenance.auto=false -c safe.directory="$url" \
+    fetch --no-tags --no-recurse-submodules -- "$url" "+refs/heads/$branch:refs/remotes/origin/$branch"
+}
+
+# Copies the pinned commit's objects from the mirror into the checkout, as the
+# service account. Local, so it needs no credentials and the token never reaches
+# the service account. It does not move any branch (the merge does). Needs
+# CUR_SHA. On failure sets FETCH_CODE (fetch_failed) and FETCH_MSG.
+git_fetch() {
+  FETCH_CODE="" FETCH_MSG=""
+  local out rc=0
+  out="$( ( timeout "$FETCH_TIMEOUT" "${APP_RUNNER[@]}" env "${APP_GIT_ENV[@]}" \
+          bash -c "$(declare -f fetch_in_scratch); fetch_in_scratch \"\$@\"" _ \
+          "$CHECKOUT" "$CUR_SHA" "$MIRROR" "$CONF_BRANCH" 9>&- ) </dev/null 2>&1 )" || rc=$?
+  (( rc != 0 )) || return 0
+  FETCH_CODE=fetch_failed
+  if (( rc == 124 )); then
+    FETCH_MSG="Copying the new commit into $CHECKOUT timed out after ${FETCH_TIMEOUT}s."
+  else
+    FETCH_MSG="Could not copy the new commit from the mirror into $CHECKOUT. ($(excerpt <<<"$out"))"
+  fi
+  return 1
+}
+
+# The pinned commit is in the checkout's object store after git_fetch. (That says
+# nothing about what is in it under that id: see verify_checkout_content.)
+require_pin_in_checkout() {
+  FETCH_CODE="" FETCH_MSG=""
+  app_git cat-file -e "${PIN_SHA}^{commit}" 2>/dev/null && return 0
+  FETCH_CODE=fetch_failed
+  FETCH_MSG="The objects fetched into the checkout do not contain $PIN_SHA, the tip $(strip_credentials "$CONF_REPO_URL") advertises for $CONF_BRANCH, so nothing was installed. The branch may have been rewritten while this ran (run it again). The fetch does not read the checkout's own git configuration, so a url.*.insteadOf rule in .git/config cannot be the cause."
+  return 1
+}
+
+# ------------------------------------------------- the checkout's content ---
+# Run as root after the checkout has moved to the pin (or when it already was
+# there, for an install that never finished) and before install.sh runs: the
+# checkout's work tree is the service account's, git writes what its object store
+# says (which can hold anything under any id, and goes through filters from
+# .git/config), and root is about to run files from it.
+#
+# The listing of what the pinned commit contains comes from the mirror. For each
+# entry:
+#   100644/100755  a regular file, not a symlink, no symlink in any directory above
+#                  it (the path must resolve to itself under CHECKOUT), whose bytes
+#                  hash to the blob id with every filter off, run as root outside
+#                  any repository, and whose owner-execute bit matches the mode;
+#   120000         a symlink in such a directory whose text hashes to the blob id;
+#   anything else  (a submodule): refused, agentoo has none.
+# Fills MISMATCH with one line per problem and returns 1 if there is any, or if it
+# could not be checked at all (it fails closed). Tracked files only: untracked
+# ones (.env, node_modules) are not part of the commit. This is a check of the
+# moment before install.sh starts; the service account can still write to the
+# checkout while it runs, and that is a limit, not something this can close.
+verify_checkout_content() {
+  MISMATCH=()
+  local list real rec meta path mode type id i k p parent x h
+  local -a bpaths=() bids=() bmodes=() lpaths=() lids=() good=() gabs=() perms=() canon=() hashes=()
+  list="$(mktemp "$UPDATE_STATE_DIR/.listing.XXXXXX")" \
+    || { MISMATCH+=("(cannot create a temporary file in $UPDATE_STATE_DIR)"); return 1; }
+  LISTING_FILE="$list"   # on_run_exit removes it if a signal arrives before this does
+  if ! mirror_git ls-tree -r -z --full-tree "$TARGET_SHA" >"$list" 2>/dev/null || [[ ! -s "$list" ]]; then
+    rm -f -- "$list"
+    MISMATCH+=("(the mirror cannot list the files of ${TARGET_SHA:0:12})")
+    return 1
+  fi
+  real="$(readlink -e -- "$CHECKOUT" 2>/dev/null)" || real=""
+  if [[ -z "$real" ]]; then
+    rm -f -- "$list"
+    MISMATCH+=("($CHECKOUT cannot be resolved)")
+    return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    meta="${rec%%$'\t'*}"
+    path="${rec#*$'\t'}"
+    read -r mode type id <<<"$meta"
+    if [[ "$path" == *$'\n'* ]]; then
+      MISMATCH+=("a path with a newline in it (${path//$'\n'/ }), which this check cannot handle")
+      continue
+    fi
+    case "$mode" in
+      100644|100755) bpaths+=("$path"); bids+=("$id"); bmodes+=("$mode") ;;
+      120000) lpaths+=("$path"); lids+=("$id") ;;
+      *) MISMATCH+=("$path: a $type entry (mode $mode), which agentoo does not use") ;;
+    esac
+  done <"$list"
+  rm -f -- "$list"
+  LISTING_FILE=""
+
+  for i in "${!bpaths[@]}"; do
+    p="$real/${bpaths[i]}"
+    if [[ -L "$p" ]]; then
+      MISMATCH+=("${bpaths[i]}: is a symlink, the commit has a file")
+    elif [[ ! -f "$p" ]]; then
+      MISMATCH+=("${bpaths[i]}: is missing, or is not a regular file")
+    else
+      good+=("$i")
+      gabs+=("$p")
+    fi
+  done
+  if (( ${#good[@]} > 0 )); then
+    mapfile -t perms < <(printf '%s\0' "${gabs[@]}" | xargs -0 stat -c '%a' -- 2>/dev/null)
+    mapfile -d '' -t canon < <(printf '%s\0' "${gabs[@]}" | xargs -0 readlink -m -z -- 2>/dev/null)
+    mapfile -t hashes < <(printf '%s\n' "${gabs[@]}" \
+      | ( cd / && exec env -i "${ROOT_GIT_ENV[@]}" git hash-object --no-filters --stdin-paths ) 2>/dev/null)
+    if (( ${#perms[@]} != ${#good[@]} || ${#canon[@]} != ${#good[@]} || ${#hashes[@]} != ${#good[@]} )); then
+      MISMATCH+=("(the files could not all be read: ${#good[@]} expected, ${#hashes[@]} hashed)")
+      return 1
+    fi
+    for k in "${!good[@]}"; do
+      i="${good[k]}"
+      x=$(( 8#${perms[k]} & 8#100 ))
+      if [[ "${canon[k]}" != "${gabs[k]}" ]]; then
+        MISMATCH+=("${bpaths[i]}: is reached through a symlink (it resolves to ${canon[k]})")
+      elif [[ "${hashes[k]}" != "${bids[i]}" ]]; then
+        MISMATCH+=("${bpaths[i]}: its content is not the commit's")
+      elif { [[ "${bmodes[i]}" == 100755 ]] && (( x == 0 )); } || { [[ "${bmodes[i]}" == 100644 ]] && (( x != 0 )); }; then
+        MISMATCH+=("${bpaths[i]}: its executable bit is not the commit's")
+      fi
+    done
+  fi
+
+  for i in "${!lpaths[@]}"; do
+    p="$real/${lpaths[i]}"
+    parent="${p%/*}"
+    if [[ ! -L "$p" ]]; then
+      MISMATCH+=("${lpaths[i]}: is not a symlink, the commit has one")
+    elif [[ "$(readlink -m -- "$parent" 2>/dev/null)" != "$parent" ]]; then
+      MISMATCH+=("${lpaths[i]}: its directory is reached through a symlink")
+    else
+      h="$(readlink -n -- "$p" | ( cd / && exec env -i "${ROOT_GIT_ENV[@]}" git hash-object --no-filters --stdin ) 2>/dev/null)" || h=""
+      [[ "$h" == "${lids[i]}" ]] || MISMATCH+=("${lpaths[i]}: points somewhere other than the commit says")
+    fi
+  done
+  (( ${#MISMATCH[@]} == 0 ))
+}
+
+# The message of a content_mismatch: what, where, that nothing was run, and what
+# was left alone and why.
+content_mismatch_message() {
+  local n=${#MISMATCH[@]} shown="" i
+  for (( i = 0; i < n && i < 5; i++ )); do shown+="${shown:+; }${MISMATCH[i]}"; done
+  (( n <= 5 )) || shown+="; and $(( n - 5 )) more"
+  printf '%s' "The checkout at $CHECKOUT does not match commit ${TARGET_SHA:0:12}, the one root fetched into its own mirror ($n problem(s): $shown). The installer was not run and the running services were not touched. The checkout was left where it is, at ${TARGET_SHA:0:12}: its content cannot be trusted, so it was not rolled back through it. Restore it from a trusted copy (for example clone it again) and run Update again; until then a check reports install_incomplete."
+}
+
+# ------------------------------------------------------------------ locking ---
+# The install lock is a file in a directory only root can write (root:root 0755,
+# the file 0600), and this is what creates both when they are missing. It used to
+# be in /run/lock, which anyone can write to: any user could create the file
+# first, which root then cannot open (fs.protected_regular), or hold the lock
+# forever, and the updater would stop without a word. Both created here and in
+# install.sh, as root.
+#
+# Opens the lock on descriptor 9, or says why not: LOCK_ERR_CODE is
+# untrusted_config (somebody else could have written it) or lock_failed.
+open_lock() {
+  LOCK_ERR_CODE="" LOCK_ERR_MSG=""
+  local lock="$INSTALL_LOCK_FILE" dir uid
+  dir="$(dirname -- "$lock")"
+  [[ -e "$dir" ]] || install -d -m 0755 -- "$dir" 2>/dev/null || true
+  if [[ ! -d "$dir" ]]; then
+    LOCK_ERR_CODE=lock_failed
+    LOCK_ERR_MSG="The install lock directory $dir does not exist and could not be created."
+    return 1
+  fi
+  if ! dir_trusted "$dir" || [[ -L "$lock" ]]; then
+    LOCK_ERR_CODE=untrusted_config
+    LOCK_ERR_MSG="The install lock $lock is a symlink, or in a directory that is not owned by uid $TRUSTED_UID or that someone else can write; refusing to use it."
+    return 1
+  fi
+  if [[ ! -e "$lock" ]]; then ( umask 077; : >>"$lock" ) 2>/dev/null || true; fi
+  uid="$(stat -c %u -- "$lock" 2>/dev/null || true)"
+  if [[ "$uid" != "$TRUSTED_UID" ]]; then
+    LOCK_ERR_CODE=untrusted_config
+    LOCK_ERR_MSG="The install lock $lock is missing or not owned by uid $TRUSTED_UID; refusing to use it."
+    return 1
+  fi
+  chmod 0600 -- "$lock" 2>/dev/null || true
+  if ! { exec 9>>"$lock"; } 2>/dev/null; then
+    LOCK_ERR_CODE=lock_failed
+    LOCK_ERR_MSG="Cannot open the install lock $lock."
+    return 1
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------------ the drain ---
+# The node drain (bun run node:drain, backend/README.md "Node drain") with the
+# CLI of whichever release the checkout is at right now: the one that matches
+# the worker still running when a run begins, the new one after the fast-forward.
+# Every failure is a warning and the update goes on: a drain is a courtesy to
+# running turns, never a precondition.
+
+env_value() {
+  [[ -r "$ENV_FILE_PATH" ]] || return 0
+  sed -n "s/^$1=//p" "$ENV_FILE_PATH" | tail -n 1
+}
+
+drain_usable() {
+  [[ "${NODE_DRAIN:-1}" == "0" ]] && return 1
+  [[ -f "$SYSTEMD_UNIT_DIR/${APP_NAME}-worker.service" ]] || return 1
+  if ! grep -q '"node:drain"' "$CHECKOUT/backend/package.json" 2>/dev/null; then
+    say "WARN: no node:drain command in this checkout; not draining."
+    return 1
+  fi
+  return 0
+}
+
+# The install's DATABASE_URL and REDIS_URL, read here (root can read .env, the
+# service account may not) and handed to the CLI on stdin, not argv.
+drain_cli() {
+  local payload
+  payload="$(printf 'export DATABASE_URL=%q REDIS_URL=%q' "$(env_value DATABASE_URL)" "$(env_value REDIS_URL)")"
+  # shellcheck disable=SC2016  # the single-quoted program runs in the child shell
+  printf '%s\n' "$payload" \
+    | timeout 120 "${APP_RUNNER[@]}" env HOME="$APP_HOME" PATH="$APP_PATH" \
+        bash -c 'eval "$(cat)"; dir="$1"; shift; cd "$dir" && exec "$@"' _ \
+        "$CHECKOUT/backend" bun run node:drain "$@"
+}
+
+drain_begin() {
+  drain_usable || return 0
+  local owner="update-$RUN_ID" rc=0
+  say "Draining the node (owner $owner)"
+  # Set first: a begin that timed out may still have taken the drain, and an
+  # end that finds somebody else's is harmless (exit 4).
+  DRAIN_BEGUN=1
+  if ! drain_cli begin --owner "$owner" --reason update 2>&1 | redact >>"${RUN_LOG:-/dev/null}"; then
+    rc="${PIPESTATUS[0]}"
+  fi
+  if (( rc != 0 )); then say "WARN: could not begin the node drain (exit $rc); updating without it."; fi
+  return 0
+}
+
+drain_end() {
+  drain_usable || return 0
+  local owner="$1" rc=0
+  say "Releasing the node drain (owner $owner)"
+  if ! drain_cli end --owner "$owner" 2>&1 | redact >>"${RUN_LOG:-/dev/null}"; then
+    rc="${PIPESTATUS[0]}"
+  fi
+  if (( rc != 0 && rc != 4 )); then
+    say "WARN: could not release the node drain (exit $rc); agents stay paused until it is released (see 'Node drain' in backend/README.md)."
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------ check.json ---
+
+# write_check STATE [ERROR_CODE ERROR_MESSAGE]
+write_check() {
+  local json
+  json="$(jq -n \
+    --arg now "$(now_iso)" --arg state "$1" --arg ecode "${2:-}" --arg emsg "${3:-}" \
+    --arg repo "$(strip_credentials "$CONF_REPO_URL")" --arg branch "$CONF_BRANCH" \
+    --arg csha "$CUR_SHA" --arg cver "$CUR_VERSION" --arg cbranch "$CUR_BRANCH" \
+    --arg lsha "$LATEST_SHA" --arg lver "$LATEST_VERSION" --arg lat "$LATEST_AT" \
+    --arg lsub "$LATEST_SUBJECT" --arg behind "$BEHIND" '
+    def nn: if . == "" then null else . end;
+    {schema: 1, checkedAt: $now, inProgress: false, state: $state,
+     source: {repo: $repo, branch: $branch},
+     current: {sha: ($csha | nn), version: ($cver | nn), branch: ($cbranch | nn)},
+     latest: (if $lsha == "" or $lat == "" then null
+              else {sha: $lsha, version: ($lver | nn), committedAt: $lat, subject: $lsub} end),
+     behindBy: (if $behind == "" then null else ($behind | tonumber) end),
+     error: (if $ecode == "" then null else {code: $ecode, message: $emsg} end)}')"
+  write_json "$CHECK_FILE" "$json"
+  CHECK_IN_PROGRESS=0
+}
+
+# Flags the previous result as being refreshed, keeping its fields. On the very
+# first check there is no previous result, so there is a placeholder whose
+# `error` says so.
+check_mark_in_progress() {
+  local json
+  if [[ -f "$CHECK_FILE" ]] && jq -e 'type == "object"' "$CHECK_FILE" >/dev/null 2>&1; then
+    json="$(jq '.inProgress = true' "$CHECK_FILE")"
+  else
+    json="$(jq -n --arg now "$(now_iso)" --arg repo "$(strip_credentials "$CONF_REPO_URL")" --arg branch "$CONF_BRANCH" '
+      {schema: 1, checkedAt: $now, inProgress: true, state: "error",
+       source: {repo: $repo, branch: $branch},
+       current: {sha: null, version: null, branch: null}, latest: null, behindBy: null,
+       error: {code: "no_previous_check", message: "No check has completed yet."}}')"
+  fi
+  write_json "$CHECK_FILE" "$json" || true
+  CHECK_IN_PROGRESS=1
+}
+
+# Pin (fetch into the mirror, read the tip from it), compare, write check.json.
+# Nothing is copied into the checkout. Needs the conf loaded and the install lock.
+run_check_logic() {
+  CUR_SHA="" CUR_VERSION="" CUR_BRANCH="" LATEST_SHA="" LATEST_VERSION="" LATEST_AT=""
+  LATEST_SUBJECT="" BEHIND="" PIN_SHA=""
+  check_mark_in_progress
+  collect_current
+  if [[ ! "$CUR_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    write_check error no_config "$CHECKOUT is not a git checkout the service account can read."
+    return 0
+  fi
+  if ! pin_release || ! collect_latest; then
+    write_check error "$FETCH_CODE" "$FETCH_MSG"
+    return 0
+  fi
+  # The version of what is checked out, where the mirror knows the commit: the
+  # checkout's own copy of it is the service account's to forge.
+  if in_mirror "$CUR_SHA"; then CUR_VERSION="$(mirror_version "$CUR_SHA")"; fi
+  read_installed_sha
+
+  local state
+  if [[ -z "$CUR_BRANCH" || "$CUR_BRANCH" != "$CONF_BRANCH" ]]; then
+    state=wrong_branch
+  elif (( DIRTY )); then
+    state=dirty
+  elif [[ "$CUR_SHA" == "$LATEST_SHA" ]]; then
+    if [[ "$INSTALLED_SHA" == "$LATEST_SHA" ]]; then state=up_to_date; else state=install_incomplete; fi
+  elif is_ancestor_of_pin "$CUR_SHA"; then
+    state=available
+  else
+    state=diverged
+  fi
+  write_check "$state"
+  say "check: $state (behind by ${BEHIND:-?})"
+}
+
+# ------------------------------------------------------------- stale status ---
+
+# Seconds since the heartbeat of a status.json that says `running`; fails when it
+# says anything else, or there is no status.
+running_age() {
+  [[ -f "$STATUS_FILE" ]] || return 1
+  [[ "$(jq -r '.state // empty' "$STATUS_FILE" 2>/dev/null || true)" == "running" ]] || return 1
+  local hb hb_epoch=0
+  hb="$(jq -r '.heartbeatAt // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  if [[ -n "$hb" ]]; then hb_epoch="$(date -u -d "$hb" +%s 2>/dev/null || echo 0)"; fi
+  printf '%s' "$(( $(date -u +%s) - hb_epoch ))"
+}
+
+# A status that still says `running` while nothing holds the lock belongs to a
+# run that died (a crash, a reboot, a kill -9): nobody will ever finish it. Only
+# done once the heartbeat is old enough that it cannot be a run that has just
+# exited. Its drain is released too, or the node would stay paused for good.
+reap_stale_status() {
+  local run_id age
+  age="$(running_age)" || return 0
+  (( age > STALE_SEC )) || return 0
+  run_id="$(jq -r '.runId // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  say "A previous run ($run_id) stopped reporting ${age}s ago; marking it interrupted."
+  status_patch '.state = "interrupted" | .finishedAt = $now
+                | .error = {code: "interrupted", message: "The updater stopped without finishing this run (a crash or a reboot). Run Update again."}
+                | .drain = null' --arg now "$(now_iso)" || true
+  if [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$ ]]; then
+    drain_end "update-$run_id"
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------------ check ---
+
+# The previous check.json, no longer in progress, saying the check that was
+# writing it died. Nothing else about it changes: it is still the last real answer.
+check_mark_died() {
+  local json
+  json="$(jq '.inProgress = false | .state = "error"
+              | .error = {code: "check_failed", message: "The check stopped unexpectedly; see the journal."}' "$CHECK_FILE" 2>/dev/null)" || return 1
+  [[ -n "$json" ]] || return 1
+  write_json "$CHECK_FILE" "$json"
+}
+
+# Called when this process marked check.json in progress and is going away
+# without having written a result (any way out, a signal included).
+check_abandon() {
+  (( CHECK_IN_PROGRESS )) || return 0
+  CHECK_IN_PROGRESS=0
+  [[ -f "$CHECK_FILE" ]] || return 0
+  check_mark_died || true
+}
+
+on_check_exit() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  check_abandon
+  exit "$rc"
+}
+
+# check.json that says a check is running, with no check running: its writer was
+# killed outright (SIGKILL, the OOM killer, a power cut), which no trap survives.
+# Whoever next gets the lock overwrites it, but a long install can hold the lock
+# for hours, and the page would say "checking" the whole time. A check that is
+# alive refreshed the file when it started and finishes within two fetch timeouts,
+# so a marker older than CHECK_STALE_SEC cannot be one.
+check_unstick() {
+  [[ -f "$CHECK_FILE" ]] || return 0
+  jq -e '.inProgress == true' "$CHECK_FILE" >/dev/null 2>&1 || return 0
+  local mtime age
+  mtime="$(stat -c %Y -- "$CHECK_FILE" 2>/dev/null || echo 0)"
+  age=$(( $(date -u +%s) - mtime ))
+  (( age > CHECK_STALE_SEC )) || return 0
+  say "check.json has said a check is running for ${age}s and none is; marking it failed."
+  check_mark_died
+}
+
+cmd_check() {
+  mkdir -p -- "$UPDATE_STATE_DIR" "$GIT_HOME"
+  trap on_check_exit EXIT
+  if ! open_lock; then
+    say "check: $LOCK_ERR_CODE: $LOCK_ERR_MSG"
+    write_check error "$LOCK_ERR_CODE" "$LOCK_ERR_MSG"
+    return 1
+  fi
+  # Not while an install or update runs: the tree is changing under us, and the
+  # answer would be a false "dirty" or a fetch racing the update's own.
+  if ! flock -n 9; then
+    say "An install or update is running; skipping this check."
+    check_unstick || true
+    return 0
+  fi
+  if ! load_conf; then
+    say "check: $CONF_ERR_CODE: $CONF_ERR_MSG"
+    CONF_REPO_URL="" CONF_BRANCH=""
+    write_check error "$CONF_ERR_CODE" "$CONF_ERR_MSG"
+    return 1
+  fi
+  reap_stale_status
+  run_check_logic
+}
+
+# ------------------------------------------------------------------- run ---
+
+new_run_id() {
+  RUN_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  STARTED_AT="$(now_iso)"
+}
+
+start_heartbeat() {
+  [[ -z "$HEARTBEAT_PID" ]] || return 0
+  local parent=$$ id="$RUN_ID"
+  (
+    trap - ERR EXIT
+    exec 9>&-          # never hold the install lock
+    while kill -0 "$parent" 2>/dev/null; do
+      sleep "$HEARTBEAT_SEC"
+      status_patch 'if .runId == $id and .state == "running" then . else error("not running") end' \
+        --arg id "$id" || true
+    done
+  ) >/dev/null 2>&1 &
+  HEARTBEAT_PID=$!
+}
+
+stop_heartbeat() {
+  [[ -n "$HEARTBEAT_PID" ]] || return 0
+  kill "$HEARTBEAT_PID" 2>/dev/null || true
+  wait "$HEARTBEAT_PID" 2>/dev/null || true
+  HEARTBEAT_PID=""
+}
+
+# Keeps the newest KEEP_LOGS run logs. Run ids start with a UTC timestamp, so
+# name order is time order. Only files named like a run log are ever touched.
+prune_logs() {
+  local f n=0
+  while IFS= read -r f; do
+    n=$(( n + 1 ))
+    if (( n > KEEP_LOGS )); then rm -f -- "${UPDATE_LOG_DIR:?}/${f:?}"; fi
+  done < <(find "$UPDATE_LOG_DIR" -maxdepth 1 -type f -name '*.log' -printf '%f\n' 2>/dev/null \
+             | grep -E '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\.log$' | sort -r || true)
+  return 0
+}
+
+# Ends the run with a state. The EXIT trap does everything that follows, so
+# every way out (this, a signal, an unexpected error) goes through the same
+# cleanup.
+conclude() {
+  FINAL_STATE="$1" FINAL_CODE="${2:-}" FINAL_MSG="${3:-}" FINAL_DETAIL="${4:-}"
+  case "$FINAL_STATE" in succeeded|up_to_date) exit 0 ;; *) exit 1 ;; esac
+}
+
+# git reset --keep: moves the branch back to where the run started and refuses
+# rather than overwrite local changes. If the installer had got as far as the
+# backend step it may have touched node_modules, which belongs to the old
+# lockfile again now.
+do_rollback() {
+  local ok=true step
+  step="$(jq -r '.step // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  say "Rolling back the checkout to $FROM_SHA"
+  status_patch '.detail = "Rolling back the checkout"' || true
+  if ! app_git reset --keep "$FROM_SHA" 2>&1 | redact | { tee -a "${RUN_LOG:-/dev/null}" >/dev/null; }; then
+    ok=false
+  fi
+  if [[ "$ok" == true && "$step" == "backend" ]]; then
+    say "Restoring backend dependencies for the old lockfile"
+    # shellcheck disable=SC2016  # the single-quoted program runs in the child shell
+    if ! "${APP_RUNNER[@]}" env HOME="$APP_HOME" PATH="$APP_PATH" \
+         bash -c 'cd "$1" && bun install --frozen-lockfile' _ "$CHECKOUT/backend" 2>&1 \
+         | redact | { tee -a "${RUN_LOG:-/dev/null}" >/dev/null; }; then
+      ok=false
+    fi
+  fi
+  ROLLBACK_JSON="$(jq -cn --argjson ok "$ok" '{attempted: true, ok: $ok}')"
+  say "Rollback ok=$ok"
+}
+
+on_run_exit() {
+  local rc=$?
+  trap - EXIT ERR TERM INT HUP
+  set +e
+  stop_heartbeat
+  if [[ -n "$LISTING_FILE" ]]; then rm -f -- "$LISTING_FILE"; fi
+
+  if [[ -z "$FINAL_STATE" ]]; then
+    FINAL_STATE=interrupted FINAL_CODE=interrupted rc=1
+    if [[ -n "$GOT_SIGNAL" ]]; then
+      FINAL_MSG="The update was stopped by SIG$GOT_SIGNAL (the service was stopped, or it ran past its time limit)."
+    else
+      FINAL_MSG="The updater hit an unexpected error (line ${CRASH_LINE:-?}: $(redact <<<"${CRASH_CMD:-?}"))."
+    fi
+  fi
+
+  # Before the database was touched the old services are still running the old
+  # code on the old schema, so put the files back to match them. After that
+  # point the new schema may be in place and only the new code understands it:
+  # going back would make things worse, so the run reports itself as failed.
+  local past=false
+  if [[ -f "$STATUS_FILE" ]]; then
+    past="$(jq -r '.pastMigration // false' "$STATUS_FILE" 2>/dev/null || echo false)"
+  fi
+  if (( CHECKOUT_MOVED )) && [[ "$past" != "true" ]] \
+     && { [[ "$FINAL_CODE" == "install_failed" ]] || [[ "$FINAL_STATE" == "interrupted" ]]; }; then
+    do_rollback
+    if [[ "$FINAL_STATE" == "failed" ]]; then
+      FINAL_STATE=rolled_back
+      FINAL_MSG="$FINAL_MSG The checkout was rolled back to $FROM_VERSION and the running services were never restarted, so $FROM_VERSION is still what runs."
+    fi
+  elif (( CHECKOUT_MOVED )) \
+       && [[ "$FINAL_CODE" == "install_failed" || "$FINAL_CODE" == "verify_failed" || "$FINAL_STATE" == "interrupted" ]]; then
+    FINAL_MSG="$FINAL_MSG The database migration had already started, so this is not rolled back: run Update again, or run sudo $CHECKOUT/install.sh to finish. The node resumed on the services that were running."
+  fi
+
+  if (( DRAIN_BEGUN )); then
+    status_patch '.phase = "resuming" | .detail = null' || true
+    drain_end "update-$RUN_ID"
+  fi
+
+  if [[ -n "$RUN_ID" ]]; then
+    # Only a status this run wrote: when a live updater owned status.json while
+    # this one waited for the lock (announce_waiting), the outcome of this run is
+    # in the log and the exit status, and its record is not overwritten.
+    if (( OWN_STATUS )); then
+      if ! status_patch '.state = $state | .phase = "done" | .step = null | .drain = null
+                         | .detail = (if $detail == "" then null else $detail end)
+                         | .finishedAt = $now
+                         | .error = (if $ecode == "" then null else {code: $ecode, message: $emsg} end)
+                         | .rollback = $rollback
+                         | .to = (if $tsha == "" then .to else {sha: $tsha, version: $tver} end)' \
+           --arg state "$FINAL_STATE" --arg detail "$FINAL_DETAIL" --arg now "$(now_iso)" \
+           --arg ecode "$FINAL_CODE" --arg emsg "$(redact <<<"$FINAL_MSG")" \
+           --argjson rollback "$ROLLBACK_JSON" --arg tsha "$TARGET_SHA" --arg tver "$TARGET_VERSION"; then
+        # status.json is missing or unreadable: write the outcome from scratch
+        # rather than leave the UI with nothing.
+        status_replace "$(status_json "$FINAL_STATE" done "$FINAL_CODE" "$(redact <<<"$FINAL_MSG")" 1)"
+      fi
+    fi
+    say "Finished: $FINAL_STATE${FINAL_CODE:+ ($FINAL_CODE)}${FINAL_MSG:+ — $FINAL_MSG}"
+  fi
+
+  prune_logs
+
+  # A fresh result for the UI: the update just changed what a check would say.
+  if [[ "$FINAL_STATE" == "succeeded" || "$FINAL_STATE" == "up_to_date" ]]; then
+    # The run's own traps are gone by now; a stop request during this check must
+    # not leave check.json saying it is still running.
+    trap 'check_abandon; exit 1' TERM INT HUP
+    run_check_logic
+    check_abandon
+  fi
+  exit "$rc"
+}
+
+on_run_signal() { GOT_SIGNAL="$1"; exit $(( 128 + $2 )); }
+on_run_err() { CRASH_LINE="$1"; CRASH_CMD="$2"; }
+
+# The verification that makes "installed" mean it: the API answers with the
+# version that was just installed, and all three services are up.
+verify_install() {
+  local host port url deadline body version problem unit
+  host="$(env_value BACKEND_HOST)"; host="${host:-127.0.0.1}"
+  port="$(env_value BACKEND_PORT)"; port="${port:-8000}"
+  [[ "$host" =~ ^[A-Za-z0-9.:-]+$ ]] || host=127.0.0.1
+  is_uint "$port" || port=8000
+  [[ "$host" == *:* ]] && host="[$host]"
+  url="http://${host}:${port}/api/health"
+  deadline=$(( SECONDS + VERIFY_TIMEOUT ))
+  while :; do
+    problem=""
+    for unit in api worker telegram; do
+      if ! systemctl is-active --quiet "${APP_NAME}-${unit}"; then
+        problem="${APP_NAME}-${unit} is not active"
+      fi
+    done
+    if [[ -z "$problem" ]]; then
+      body="$(curl -fsS --max-time 3 "$url" 2>/dev/null || true)"
+      version="$(jq -r '.version // empty' <<<"$body" 2>/dev/null || true)"
+      if [[ -z "$body" ]]; then
+        problem="the API did not answer on $url"
+      elif [[ "$version" != "$TARGET_VERSION" ]]; then
+        problem="the API reports version '${version:-unknown}' but $TARGET_VERSION was installed"
+      fi
+    fi
+    [[ -z "$problem" ]] && return 0
+    if (( SECONDS >= deadline )); then
+      FINAL_MSG="Verification failed: $problem."
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+# status.json, written whole, and from here on this run's to finish.
+claim_status() {
+  status_replace "$1" || return 1
+  OWN_STATUS=1
+}
+
+# The lock is busy: a manual install.sh, or the check job (systemd never starts
+# two updaters). Say so in status.json, so the UI shows "waiting" rather than the
+# last run's result or nothing for as long as it lasts. The heartbeat starts now,
+# so a check that gets the lock meanwhile does not find a `running` status with an
+# old heartbeat and mark this run interrupted.
+#
+# Two cases are left alone. A `running` status with a fresh heartbeat is another
+# updater that is alive (a second one started by hand): that status is its own.
+# A stale one is a dead run's, and is reaped first: overwriting it would lose its
+# run id, and with that the node drain it began and nobody would end.
+announce_waiting() {
+  local age
+  if age="$(running_age)" && (( age <= STALE_SEC )); then
+    say "status.json belongs to a run that is still reporting (${age}s ago); waiting without touching it."
+    return 0
+  fi
+  reap_stale_status
+  collect_current
+  if [[ "$CUR_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    FROM_SHA="$CUR_SHA"
+    FROM_VERSION="${CUR_VERSION:-0.0.0}"
+  fi
+  # Phase and detail in the one write: a reader must not see the phase without it.
+  local detail="Another install or update is running; waiting"
+  claim_status "$(status_json running waiting_for_lock | jq -c --arg d "$detail" '.detail = $d')" || return 0
+  say "== waiting_for_lock: $detail"
+  start_heartbeat
+}
+
+# Holds the install lock when it returns, or ends the run (refused) with a status
+# that says why: it never dies silently.
+take_run_lock() {
+  if ! open_lock; then
+    claim_status "$(status_json refused starting "$LOCK_ERR_CODE" "$LOCK_ERR_MSG" 0)" || true
+    conclude refused "$LOCK_ERR_CODE" "$LOCK_ERR_MSG"
+  fi
+  if flock -n 9; then return 0; fi
+  say "Another install or update holds the lock; waiting up to ${LOCK_TIMEOUT}s."
+  announce_waiting
+  local t0=$SECONDS
+  if ! flock -w "$LOCK_TIMEOUT" 9; then
+    conclude refused locked "Another install or update kept the install lock for the ${LOCK_TIMEOUT}s this update was willing to wait (waited $(( SECONDS - t0 ))s), so it did not start. Nothing was changed. Run Update again when the other one has finished."
+  fi
+  say "Got the lock after $(( SECONDS - t0 ))s."
+}
+
+cmd_run() {
+  mkdir -p -- "$UPDATE_STATE_DIR" "$UPDATE_LOG_DIR" "$GIT_HOME"
+  new_run_id
+  RUN_LOG="$UPDATE_LOG_DIR/$RUN_ID.log"
+  : >"$RUN_LOG"
+  chmod 0640 "$RUN_LOG"
+
+  trap on_run_exit EXIT
+  trap 'on_run_signal TERM 15' TERM
+  trap 'on_run_signal INT 2' INT
+  trap 'on_run_signal HUP 1' HUP
+  trap 'on_run_err "$LINENO" "$BASH_COMMAND"' ERR
+
+  say "agentoo-update run $RUN_ID"
+
+  if ! load_conf; then
+    CONF_REPO_URL="" CONF_BRANCH=""
+    claim_status "$(status_json refused starting "$CONF_ERR_CODE" "$CONF_ERR_MSG" 0)" || true
+    conclude refused "$CONF_ERR_CODE" "$CONF_ERR_MSG"
+  fi
+  chgrp "$APP_GROUP" "$RUN_LOG" 2>/dev/null \
+    || say "WARN: could not give $RUN_LOG to group $APP_GROUP; the UI will not be able to show it."
+
+  take_run_lock
+  reap_stale_status
+
+  collect_current
+  if [[ ! "$CUR_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    claim_status "$(status_json refused starting no_config "$CHECKOUT is not a git checkout the service account can read." 0)" || true
+    conclude refused no_config "$CHECKOUT is not a git checkout the service account can read."
+  fi
+  FROM_SHA="$CUR_SHA"
+  FROM_VERSION="${CUR_VERSION:-0.0.0}"
+  claim_status "$(status_json running starting)" || fatal "cannot write $STATUS_FILE."
+  start_heartbeat
+
+  # --- pin the release, fetch it and decide ------------------------------------
+  # In this order: root fetches the branch into its mirror and the mirror's tip is
+  # the target (whatever the checkout's configuration says); what is reported of it
+  # is read from the mirror; the service account copies its objects into the
+  # checkout; and the objects are there.
+  set_phase fetching "Fetching $CONF_BRANCH from $(strip_credentials "$CONF_REPO_URL")"
+  if ! pin_release; then
+    if [[ "$FETCH_CODE" == untrusted_config ]]; then conclude refused "$FETCH_CODE" "$FETCH_MSG"; fi
+    conclude failed "$FETCH_CODE" "$FETCH_MSG"
+  fi
+  if ! collect_latest; then conclude failed "$FETCH_CODE" "$FETCH_MSG"; fi
+  if ! git_fetch; then conclude failed "$FETCH_CODE" "$FETCH_MSG"; fi
+  if ! require_pin_in_checkout; then conclude failed "$FETCH_CODE" "$FETCH_MSG"; fi
+  collect_current
+  read_installed_sha
+
+  if [[ -z "$CUR_BRANCH" || "$CUR_BRANCH" != "$CONF_BRANCH" ]]; then
+    conclude refused wrong_branch "The checkout is on '${CUR_BRANCH:-a detached HEAD}', not '$CONF_BRANCH', which updates follow. Switch it back (git switch $CONF_BRANCH) and run Update again."
+  fi
+  if (( DIRTY )); then
+    conclude refused dirty_checkout "The checkout at $CHECKOUT has local changes to tracked files. Commit or discard them (git -C $CHECKOUT status) and run Update again."
+  fi
+  TARGET_SHA="$LATEST_SHA"
+  TARGET_VERSION="$LATEST_VERSION"
+  if [[ -z "$TARGET_VERSION" ]]; then
+    conclude refused fetch_failed "version.json at ${TARGET_SHA:0:12} is missing or not a valid major.minor.build, so that release cannot be verified; not installing it."
+  fi
+  status_patch '.to = {sha: $s, version: $v}' --arg s "$TARGET_SHA" --arg v "$TARGET_VERSION" || true
+
+  if [[ "$CUR_SHA" == "$TARGET_SHA" ]]; then
+    if [[ "$INSTALLED_SHA" == "$TARGET_SHA" ]]; then
+      conclude up_to_date "" "" "Already at $TARGET_VERSION, nothing to do."
+    fi
+    say "The checkout is at $TARGET_VERSION but that install is not recorded as complete; running the installer again."
+  elif ! is_ancestor_of_pin "$CUR_SHA"; then
+    conclude refused not_fast_forward "origin/$CONF_BRANCH cannot be fast-forwarded to from ${CUR_SHA:0:12}: the checkout has commits that are not on it (or the branch was rewritten). Nothing was changed."
+  fi
+
+  # --- drain, then move the checkout -------------------------------------------
+  set_phase draining "Letting running agent turns finish"
+  drain_begin
+
+  set_phase checkout "Fast-forwarding to ${TARGET_SHA:0:12} ($TARGET_VERSION)"
+  if [[ "$CUR_SHA" != "$TARGET_SHA" ]]; then
+    local merge_out="" merge_rc=0
+    merge_out="$(app_git merge --ff-only "$TARGET_SHA" 2>&1)" || merge_rc=$?
+    printf '%s\n' "$merge_out" | redact >>"$RUN_LOG"
+    if [[ "$(app_git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)" == "$TARGET_SHA" ]]; then
+      CHECKOUT_MOVED=1
+    else
+      conclude refused dirty_checkout "git could not fast-forward the checkout (exit $merge_rc): $(excerpt <<<"$merge_out")"
+    fi
+  fi
+
+  # --- what is about to run as root is the commit's ----------------------------
+  # Also when the checkout was already at the pin: an install that never finished
+  # gets the same look before it runs again.
+  set_phase checkout "Checking the checkout's files against ${TARGET_SHA:0:12}"
+  if ! verify_checkout_content; then
+    conclude refused content_mismatch "$(content_mismatch_message)"
+  fi
+
+  # --- install -------------------------------------------------------------------
+  set_phase installing "Running install.sh"
+  local install_rc=0
+  # Closing fd 9 keeps the lock out of anything the installer leaves running.
+  # The installer sees the lock is ours (AGENTOO_UPDATE_RUN=1) and does not take
+  # it again, which would wait on us forever.
+  if env AGENTOO_UPDATE_PROTOCOL=1 AGENTOO_UPDATE_RUN=1 AGENTOO_UPDATE_STATUS="$STATUS_FILE" \
+         AGENTOO_DRAIN_OWNER="update-$RUN_ID" NODE_DRAIN="${NODE_DRAIN:-1}" \
+         APP_USER="$APP_USER" APP_NAME="$APP_NAME" NO_COLOR=1 \
+         "$CHECKOUT/install.sh" --yes --skip upgrade </dev/null 9>&- 2>&1 \
+       | redact_stream | tee -a "$RUN_LOG"; then
+    install_rc=0
+  else
+    install_rc="${PIPESTATUS[0]}"
+  fi
+  if (( install_rc != 0 )); then
+    conclude failed install_failed "install.sh exited with status $install_rc (last output: $(tail -n 3 "$RUN_LOG" | excerpt))."
+  fi
+
+  # --- verify --------------------------------------------------------------------
+  set_phase verifying "Checking the API and the services"
+  if ! verify_install; then
+    conclude failed verify_failed "$FINAL_MSG"
+  fi
+  write_json "$INSTALLED_FILE" "$(jq -n --arg sha "$TARGET_SHA" --arg v "$TARGET_VERSION" --arg at "$(now_iso)" \
+    '{schema: 1, sha: $sha, version: $v, installedAt: $at, by: "update"}')" \
+    || say "WARN: could not write $INSTALLED_FILE."
+
+  conclude succeeded "" "" "Updated $FROM_VERSION -> $TARGET_VERSION."
+}
+
+usage() {
+  printf 'usage: agentoo-update check|run\n' >&2
+  exit 2
+}
+
+main() {
+  # Exactly one argument, the subcommand. Nothing else can steer a run.
+  [[ $# -eq 1 ]] || usage
+  case "$1" in
+    check|run) ;;
+    *) usage ;;
+  esac
+  init_env
+  case "$1" in
+    check) cmd_check ;;
+    run)   cmd_run ;;
+  esac
+}
+
+main "$@"

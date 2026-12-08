@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fake bun. Records the call, the directory and whether the database settings
+# arrived in the environment (not their values: a test asserts they never
+# appear on a command line). `run node:drain <sub>` behaves as the files in
+# $FAKE_DIR say; wait prints progress lines like the real CLI.
+. "$(dirname "$0")/_lib.sh"
+env_seen="db=${DATABASE_URL:+set} redis=${REDIS_URL:+set} token=${GITHUB_TOKEN:+LEAKED}"
+if [[ "${1:-}" == "run" && "${2:-}" == "node:drain" ]]; then
+  sub="${3:-}"
+  _fake_log "bun" "node:drain $* cwd=$PWD $env_seen"
+  _fake_snapshot "drain-$sub"
+  case "$sub" in
+    begin)
+      [[ -f "$FAKE_DIR/rc-begin" ]] && exit "$(cat "$FAKE_DIR/rc-begin")"
+      exit 0 ;;
+    end)
+      [[ -f "$FAKE_DIR/rc-end" ]] && exit "$(cat "$FAKE_DIR/rc-end")"
+      exit 0 ;;
+    wait)
+      if [[ -f "$FAKE_DIR/wait-lines" ]]; then
+        while IFS= read -r line; do printf '%s\n' "$line"; sleep "${FAKE_WAIT_PAUSE:-0}"; done <"$FAKE_DIR/wait-lines"
+      else
+        printf '{"running":0,"waiting":0,"ready":true}\n'
+      fi
+      [[ -f "$FAKE_DIR/rc-wait" ]] && exit "$(cat "$FAKE_DIR/rc-wait")"
+      exit 0 ;;
+  esac
+  exit 0
+fi
+_fake_log "bun" "$* cwd=$PWD $env_seen"
+# what this call is: `bun run <script>` is the script, `bun install` is install
+verb="${1:-}"; [[ "$verb" == "run" ]] && verb="${2:-}"
+_fake_snapshot "bun-$verb"
+# The backend step renders the OpenAPI document and insists it exists.
+if [[ "${1:-}" == "run" && "${2:-}" == "openapi" ]]; then echo '{"paths":{}}' >openapi.json; fi
+if [[ -f "$FAKE_DIR/rc-bun-$verb" ]]; then exit "$(cat "$FAKE_DIR/rc-bun-$verb")"; fi
+exit 0

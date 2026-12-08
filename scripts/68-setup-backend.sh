@@ -54,17 +54,20 @@ app_home="$(getent passwd "$APP_USER" 2>/dev/null | cut -d: -f6 || true)"
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
   log_info "[dry-run] would ensure the service account '$APP_USER' exists"
   log_info "[dry-run] would reassign $REPO_ROOT and the data directories to $APP_USER"
-  log_info "[dry-run] would run 'bun install' and migrations in $BACKEND_DIR"
+  log_info "[dry-run] would run 'bun install' in $BACKEND_DIR, drain the node (NODE_DRAIN), then run migrations"
   log_info "[dry-run] would record this install for the What's new screen"
   log_info "[dry-run] would create $PROJECTS_DIR, $SOURCES_DIR and $LIBRARY_DIR"
   log_info "[dry-run] would create $SSH_KEYS_DIR (0700) and adopt any keys from ~/.ssh/$APP_NAME"
   log_info "[dry-run] would create $ATTACHMENTS_DIR (0700) for session-scoped file attachments"
   log_info "[dry-run] would create $BACKUPS_DIR (0700) for the daily database backups"
   log_info "[dry-run] would install ${APP_NAME}-api, ${APP_NAME}-worker and ${APP_NAME}-telegram services"
+  log_info "[dry-run] would restart the worker only once running turns have finished (NODE_DRAIN_TIMEOUT)"
   exit 0
 fi
 
-run_as_app() { as_user "$APP_USER" env HOME="$app_home" PATH="/usr/local/bin:/usr/bin:/bin" "$@"; }
+# APP_RUN_PATH is a test seam: it is the one place a test can put a stand-in for
+# bun and git in front of the real ones.
+run_as_app() { as_user "$APP_USER" env HOME="$app_home" PATH="${APP_RUN_PATH:-/usr/local/bin:/usr/bin:/bin}" "$@"; }
 
 # --- ownership ----------------------------------------------------------------
 # Before anything runs as APP_USER. An install that previously ran as root left
@@ -314,6 +317,24 @@ if [[ -z "$db_url" ]]; then
   die "No DATABASE_URL in $ENV_FILE. Run: $INSTALL_SH --only postgres"
 fi
 
+# --- drain --------------------------------------------------------------------
+# Everything above only prepared files and left the running services alone.
+# From here the install changes what they run on, so stop the worker starting
+# new turns and let the running ones finish: the restart below then cuts
+# nothing short. Owner and reason are the updater's when it started this run
+# (it began the drain itself, and ends it), otherwise this run's own, which
+# install.sh's exit trap also releases if a later step dies. Bounded by
+# NODE_DRAIN_TIMEOUT: on expiry it restarts anyway. NODE_DRAIN=0 skips all of it.
+update_status '.phase = "waiting_for_turns"'
+node_drain_begin
+node_drain_wait
+
+# --- migrations ---------------------------------------------------------------
+# The point of no return for a rollback: the schema may change from here on, and
+# only the old code, which the checkout is about to stop being, understands the
+# old schema. The updater reads pastMigration to choose between rolling the
+# checkout back and reporting a failed update.
+update_status '.phase = "migrating" | .pastMigration = true'
 log_info "Applying database migrations"
 run_as_app bash -c "cd '$BACKEND_DIR' && DATABASE_URL='$db_url' bun run db:migrate" \
   || die "Migrations failed. Check: journalctl -u ${APP_NAME}-api -n 50"
@@ -342,7 +363,7 @@ fi
 
 write_unit() {
   local name="$1" description="$2" exec_cmd="$3" extra="${4:-}"
-  local unit="/etc/systemd/system/${name}.service"
+  local unit="${SYSTEMD_UNIT_DIR}/${name}.service"
   local tmp; tmp="$(mktemp)"
   cat >"$tmp" <<UNIT
 # Managed by ${APP_NAME}'s installer (scripts/68-setup-backend.sh).
@@ -435,12 +456,16 @@ write_unit "${APP_NAME}-worker" "${APP_NAME} worker (Claude sessions, project se
 write_unit "${APP_NAME}-telegram" "${APP_NAME} Telegram bot (long polling)" \
   "$bun_bin src/telegram.ts"
 
+update_status '.phase = "restarting"'
 as_root systemctl daemon-reload
 svc_enable_now "${APP_NAME}-api"
 svc_enable_now "${APP_NAME}-worker"
 svc_enable_now "${APP_NAME}-telegram"
 svc_restart "${APP_NAME}-api"
-svc_restart "${APP_NAME}-worker"
+# The only unit that runs agent turns. The drain above already emptied it, so
+# this is normally immediate; it waits again (and only up to the same limit) if
+# a turn started anyway, e.g. because the drain could not be begun.
+svc_restart_drained "${APP_NAME}-worker"
 svc_restart "${APP_NAME}-telegram"
 
 # --- verify -------------------------------------------------------------------
@@ -452,6 +477,10 @@ for _ in $(seq 1 25); do
       log_warn "No Claude credential yet — the API runs but agents cannot."
       log_warn "See 'Authenticating on a headless server' in the README."
     fi
+    update_status '.phase = "verifying"'
+    # Queued turns start on the new code now. A drain the updater began is the
+    # updater's to end; node_drain_end leaves that alone.
+    node_drain_end
     log_ok "Backend ready"
     exit 0
   fi

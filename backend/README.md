@@ -1627,6 +1627,312 @@ Per Telegram's Bot Developer Terms §6.2.6, enabling topics in private chats add
 15% fee on Telegram Stars purchases in that bot. This bot sells nothing, so it
 never applies here.
 
+## Node drain
+
+A node **drains** when it is asked to stop starting new work while the work it
+already has finishes. That is what lets the installer and the updater restart the
+worker without cutting an agent turn short (README.md, "Updating"). The
+implementation is `src/queue/drain.ts` (what drains), `src/node/drain-record.ts`
+(who asked), `src/node/drain-gate.ts` (the refusals below) and
+`src/node/drain-watch.ts` (the safety net).
+
+Three kinds of work, three behaviours:
+
+| Work | While draining |
+|---|---|
+| Session turns, idea prompts, project setup | **Paused.** Still accepted; a queued job waits and a running one finishes. The queue's `paused` flag lives in Redis and survives a worker restart. |
+| Session compaction, Docker operations, editor starts | **Refused.** The API answers `503` with `code: "node_draining"`; try again in a few minutes. Anything already running is waited for like a turn. |
+| Backups, sweeps, schedules | Untouched: short, idempotent, or both. |
+
+The record of *who* asked is one row in `system_settings` (key `node_drain`:
+`owner`, `reason` of `update`, `install` or `manual`, `startedAt`). It is the
+source of truth and the Redis flag follows it, so a Redis flush does not lose a
+drain: the watch in the API process (every 5 seconds) re-applies the pause when
+the record says draining and the queues are not paused, and resumes queues that
+are paused with no record. It also ends a drain **whose owner is gone**, judged by
+the owner's name:
+
+| Owner | Gone when |
+|---|---|
+| `update-<runId>` | status.json no longer shows that run `running` with a heartbeat under five minutes old |
+| `install-<pid>` | no process has that pid |
+| anything else (`manual`, a name a later version invents) | never: only a human, with `--force` |
+
+### The command
+
+```
+bun run node:drain begin  --owner <name> --reason update|install|manual
+bun run node:drain wait   --timeout <seconds> [--json]
+bun run node:drain end    --owner <name> [--force]
+bun run node:drain status [--json]
+```
+
+Output is for scripts: JSON on stdout (`status` without `--json` prints a few
+readable lines), anything for a human on stderr. `wait` prints one
+`{"running":n,"waiting":n,"ready":bool}` line every 5 seconds until `ready`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Done (`wait`: ready). |
+| 1 | Anything else went wrong. |
+| 2 | Usage error. |
+| 3 | `wait` timed out with work still running. |
+| 4 | Not the owner: `end` of somebody else's drain, or `begin` while somebody else holds one. Nothing is changed. |
+
+`begin` by the owner that already holds the drain succeeds again, so a caller may
+repeat it. It needs `DATABASE_URL` and `REDIS_URL` and nothing else. The install's
+`.env` is readable only by root on a box the installer ran as root on, so run it
+the way the README runs `bun run backup`:
+
+```
+sudo systemd-run --uid=agentoo --gid=agentoo --working-directory=/opt/agentoo/backend \
+  -p EnvironmentFile=/opt/agentoo/.env --wait --pipe --quiet bun run node:drain status
+```
+
+To release a drain nobody is going to end (the owner is `manual`, or the watch
+cannot tell): read the owner from `status`, then `end --owner <that>`, or
+`end --owner x --force` to take it whatever it says.
+
+### How the installer and the updater use it
+
+- **A manual `install.sh`** drains from the backend step (after `bun install`,
+  before migrations) under the owner `install-<pid of install.sh>`, waits up to
+  `NODE_DRAIN_TIMEOUT` seconds (default 1800), restarts the worker, and ends the
+  drain once the API answers. `install.sh` also ends it on any way out (a failing
+  step, a signal), so a drain begun by a run that then died does not stay. A
+  `SIGKILL` cannot be trapped, which is what the `install-<pid>` rule above is for.
+- **The updater** begins the drain itself, under `update-<runId>`, once it holds
+  the install lock (a run that is still `waiting_for_lock` has drained nothing)
+  and *before* it moves the checkout, using the CLI of the release that is still
+  checked out
+  (the one that matches the running worker), and ends it in its exit trap, using
+  whichever release is checked out by then. It hands the owner to `install.sh` in
+  `AGENTOO_DRAIN_OWNER`, so the installer uses that owner and leaves ending it to
+  the updater.
+- Every call degrades to a warning: a checkout with no `node:drain` script, a
+  missing `bun`, no worker unit installed (a first install), `NODE_DRAIN=0` or
+  `--dry-run` all mean "do not drain", and the install carries on. A timeout
+  restarts anyway.
+- The CLI receives `DATABASE_URL` and `REDIS_URL` on its standard input (`.env` is
+  read by root and handed over), never as a command-line argument.
+
+## Updates
+
+The in-app **Check for updates** and **Update now** (`src/features/updates/`). The
+API cannot do either itself: it runs as the service account with
+`NoNewPrivileges=true`, so it has no `sudo` and starts no process. It asks, by
+creating an **empty** file, and a root systemd unit does the work
+(`scripts/update/agentoo-update`, installed by `scripts/75-setup-updater.sh`;
+README.md, "Updating", has the operator's view).
+
+### Routes
+
+| Route | What it does |
+|---|---|
+| `GET /api/system/update` | Whether this install can update itself, the last check, the latest run, whether a request is waiting, and whether the node is draining. |
+| `POST /api/system/update/check` | Asks for a check: `202`, then read `check` from the `GET`. No body. |
+| `POST /api/system/update/run` | Asks for an update: `202`, then follow `run`. No body. `409 update_running` while a run is in progress or a request is waiting. |
+| `GET /api/system/update/log?runId=&lines=` | The tail of a run's log, with credentials masked. |
+
+`503` with `code: "update_unsupported"` means this install has no readable
+`update.conf` or no trigger directory it can write. A request body is never read:
+what is installed is decided by the root side alone, from `update.conf`. When the
+trigger directory is missing, `unsupportedReason` says it is either turned off
+(`UPDATE_ENABLE=0` removes it) or never installed, and gives the command that turns
+it on: `UPDATE_ENABLE=1 sudo /opt/agentoo/install.sh --only update`.
+
+`GET /api/system/update` reports a waiting request twice: `runRequested` and
+`checkRequested` are booleans, and `runRequestedAt` and `checkRequestedAt` are the
+same trigger file's modification time as an ISO string (`null` when there is no
+file). The updater deletes the file as it starts, so the UI treats a trigger older
+than about a minute as meaning the updater is not picking requests up, rather than
+as "queued".
+
+### The files
+
+Paths follow `APP_NAME` (`agentoo` by default); the installer creates them and
+`UPDATE_STATE_DIR`, `UPDATE_LOG_DIR` and `UPDATE_CONF_FILE` in `src/env.ts` name
+them.
+
+| Path | Owner, mode | Written by | What |
+|---|---|---|---|
+| `/etc/agentoo/update.conf` | root, 0644 | the installer's update step | shell `KEY=VALUE`: `REPO_URL` (no credentials), `BRANCH`, `CHECKOUT`, `APP_USER` |
+| `/etc/agentoo/update.env` | root, 0600, optional | the installer's update step | `GITHUB_TOKEN=` and `GIT_SSH_COMMAND=` (letters, digits, spaces and `. _ / @ : = , ~ + % -` only); never readable by the API |
+| `/var/lib/agentoo/update/` | root, 0755 | | |
+| `…/git-home/` | root, 0755, empty | the updater | `HOME` of every git the updater runs, root's and the service account's: nothing in it for git to read |
+| `…/mirror.git/` | root, directories 0755, files 0644 | the updater (root's `git fetch`), made on first use | a bare repository of the configured branch's whole history: the one place the updater believes what a commit contains. The service account can read it (it copies from it) and write none of it. Its own configuration: `core.hooksPath=/dev/null`, `transfer.fsckObjects=true`, no alternates. The updater refuses (`untrusted_config`) one that is a symlink, has `objects/info/alternates`, or holds anything not owned by root or writable by someone else. Delete it and the next run rebuilds it |
+| `…/status.json`, `check.json`, `installed.json` | root, 0644 | the updater and the installer | written atomically (temp file and rename) |
+| `…/trigger/` | the service account, 0755 | the API creates `update` or `check`, empty | the only directory the API writes |
+| `/var/log/agentoo/update/<runId>.log` | root:service account, 0640 | the updater | the newest 10 are kept |
+| `/run/agentoo/install.lock` | file root 0600, in a directory root:root 0755 | `install.sh` and the updater (`flock`), whichever runs first creates both | one install or update at a time. Not in `/run/lock`: that is writable by everyone, so any user could hold the lock or create the file first |
+
+`runId` is `YYYYMMDDTHHMMSSZ-<6 hex>`, UTC. The unit removes the trigger file when
+it starts, so a request made *during* a run is served by a second run afterwards,
+which finds nothing to do.
+
+### status.json (schema 1)
+
+```json
+{"schema":1,"runId":"20261207T101500Z-a1b2c3","state":"running","phase":"installing",
+ "step":"backend","detail":"Running install.sh","drain":null,"pastMigration":false,
+ "from":{"sha":"…40 hex…","version":"1.5.187"},"to":{"sha":"…40 hex…","version":"1.5.190"},
+ "source":{"repo":"https://github.com/tomasci/agentoo3.git","branch":"main"},
+ "startedAt":"…","heartbeatAt":"…","finishedAt":null,"error":null,"rollback":null,
+ "logFile":"20261207T101500Z-a1b2c3.log"}
+```
+
+- **`state`**: `running`; then one of `succeeded`, `up_to_date` (nothing to do,
+  no drain, no installer), `refused` (nothing was changed, and nothing was
+  attempted that could fail on the network: `dirty_checkout`, `wrong_branch`,
+  `not_fast_forward`, `no_config`, `untrusted_config` (a configuration, `.git`,
+  lock directory or mirror somebody else could have written, or a
+  `GIT_SSH_COMMAND` with shell syntax), `content_mismatch` (after the checkout was
+  fast-forwarded and before the installer: a tracked file does not match the
+  pinned commit; the installer did not run, the node resumed, and the checkout was
+  left where it is, `rollback` is `null`; the message names up to five paths and
+  says so), `lock_failed` (the install lock cannot be created or opened),
+  `locked` (the install lock stayed busy for the whole wait; the message says how
+  long it waited), or `fetch_failed` for a target whose `version.json` is missing
+  or not three whole numbers), `failed` (the network and the objects:
+  `fetch_failed` and `auth_failed` from fetching the repository into the mirror, a
+  timeout, a branch that is not there, objects copied into the checkout that do
+  not contain the pinned tip, or a pinned commit whose date or subject cannot be
+  read; then `verify_failed`, or `install_failed`
+  after migrations began), `rolled_back` (`install_failed` before migrations: the
+  checkout was put back), `interrupted` (`interrupted`: stopped by a signal, a
+  crash, or found dead). So `fetch_failed` is `failed` when git did not deliver
+  and `refused` when it delivered a release that cannot be installed.
+- **`phase`**, in order: `waiting_for_lock` (only when another install or update
+  holds the install lock: state `running`, `detail` says so, the heartbeat keeps
+  running, `from` is the checkout, `to` is `null`), `starting`, `fetching` (root
+  fetches the branch into the mirror, then the service account copies the pinned
+  commit from it), `draining`, `checkout` (the fast-forward, then the check of
+  the files against the mirror, whose `detail` says so), `installing` (all the
+  updater's), then the installer's
+  `waiting_for_turns`, `migrating`, `restarting` and `verifying`, then the
+  updater's `verifying`, `resuming` and `done`. **`step`** is the installer step
+  running (`backend`, `frontend`, …). **`drain`** is `{running, waiting, deadline}`
+  while it waits for turns, else `null`.
+- **`pastMigration`** turns `true` immediately before `db:migrate`. After it, a
+  failure is not rolled back, because only the new code understands the new
+  schema: the state is `failed`, the message says to run Update again or
+  `sudo /opt/agentoo/install.sh`, and the queues resume.
+- **`heartbeatAt`** is refreshed every 30 seconds and by every status write. A
+  `running` status whose heartbeat is over 5 minutes old, with nothing holding the
+  lock, belongs to a dead run: the next `check` or `run` marks it `interrupted`
+  and releases its drain, and `GET /system/update` reports it as `stale` meanwhile.
+- **`rollback`** is `{"attempted":true,"ok":…}` when a rollback was tried, else
+  `null`.
+- **`from` and `to` for a refusal that happens before the checkout is known**
+  (`no_config`, `untrusted_config`): `from` is forty zeros and version `0.0.0`,
+  `source` is two empty strings, `to` is `null`. They are placeholders of the right
+  type, not facts.
+- The `error.message` is for people and never contains a credential.
+
+### check.json (schema 1)
+
+`state` is one of `up_to_date`, `available`, `install_incomplete`, `diverged`,
+`dirty`, `wrong_branch` or `error`, decided in that order of precedence for the
+checkout's problems: `wrong_branch`, `dirty`, then by comparison with the tip of
+the configured branch: `up_to_date` (HEAD is the tip and `installed.json` says it
+was installed in full), `install_incomplete` (HEAD is the tip but `installed.json`
+differs or is missing), `available` (HEAD is an ancestor of the tip, and
+`behindBy` counts the commits), `diverged` (it is not). `dirty` includes a tracked
+file hidden with `git update-index --assume-unchanged`, because that file would
+run as root. `error` carries `error: {code, message}` with `fetch_failed`,
+`auth_failed`, `untrusted_config`, `lock_failed`, `no_config`, or `check_failed`
+(the check died), and still reports what it knows about the checkout in
+`current`. `latest` is `null` whenever the tip could not be read in full: its
+`committedAt` is never `null`, because a commit whose date or subject cannot be
+read is `fetch_failed`, not a half-filled `latest`.
+
+While a check runs, `inProgress` is `true` and every other field is the previous
+result. The very first check has no previous result, so it shows a placeholder:
+`state: "error"` with `error.code: "no_previous_check"`. A check is skipped while
+an install or update holds the lock, and `check.json` is left alone, with one
+exception: if it says `inProgress` and was written longer ago than a check can
+take (twice the fetch timeout and five minutes), its writer was killed outright,
+so it is rewritten as `state: "error"`, `error.code: "check_failed"` with
+everything else kept. A check that is stopped any other way clears `inProgress`
+itself on the way out.
+
+### installed.json
+
+`{"schema":1,"sha":"…","version":"1.5.190","installedAt":"…","by":"update"|"install"}`.
+Written by the updater after it has verified the result, and by `install.sh` after
+a **complete** run (not `--only`, `--from`, `--resume`, a skip of anything but
+`upgrade`, `--dry-run`, or a checkout with local changes). A version is
+`major.minor.build` from `version.json` at that commit, each part a whole number.
+
+### What the updater does and refuses to do
+
+`run` reads `update.conf` (refusing what somebody else could have written, and a
+`.git` that is not a plain directory); takes the install lock, announcing
+`waiting_for_lock` while it waits and ending `refused`/`locked` if it never gets
+it (a dead run's status is reaped, and its drain released, *before* the waiting
+status replaces it, and a status whose heartbeat is still fresh belongs to a live
+updater and is left alone); marks any dead run interrupted; **pins the release**:
+root, in `/`, under `env -i` (only `PATH`, `LC_ALL=C`, a `HOME` root owns,
+`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`,
+`GIT_NO_REPLACE_OBJECTS=1`, the token header and `GIT_SSH_COMMAND` from
+`update.env`) runs
+`git --git-dir=<mirror> fetch --no-tags -- <REPO_URL> +refs/heads/<BRANCH>:refs/heads/<BRANCH>`
+with `transfer.fsckObjects=true` (everything that arrives is hashed by index-pack
+and fsck-checked), into a mirror it first checks is root's alone (see the files
+table), and the mirror's `refs/heads/<BRANCH>` is the target of `check` and `run`
+alike, so `latest`, `to` and what gets merged are one commit; reads `version.json`,
+the commit date and subject (and the checked-out commit's version, and whether it
+is an ancestor of the pin) from the mirror as root, never from the checkout, whose
+object store the service account can forge; for `run`, copies the commit into the
+checkout as the service account (hooks off, replace refs off, from the mirror, a
+local path, through a scratch repository whose configuration is empty and whose
+objects go to the checkout's store, so `url.*.insteadOf` in `.git/config`,
+`~/.gitconfig` or `XDG_CONFIG_HOME` cannot send it elsewhere) and requires it
+among the objects, else `fetch_failed` (“the objects fetched into the checkout do
+not contain the tip <sha>”); refuses `wrong_branch`, `dirty_checkout` or
+`not_fast_forward`; drains; fast-forwards to the pinned sha; **verifies the
+checkout against the mirror** (also when nothing was merged, for an
+`install_incomplete`): as root, from `git ls-tree -r -z --full-tree <pin>` in the
+mirror, every blob (100644/100755) must be a regular file whose path resolves to
+itself under `$CHECKOUT` (no symlink in any directory above it), whose bytes
+`git hash-object --no-filters`, run as root outside any repository in a clean
+environment, hashes to the blob id, and whose owner-execute bit matches the mode;
+every 120000 entry must be a symlink whose text hashes to its id; a 160000
+(submodule) entry is refused. Any mismatch, or an inability to check, ends the run
+`refused`/`content_mismatch` with up to five paths and the count, before the
+installer: it is not started, the drain ends, and the checkout is left where it
+is because its content cannot be trusted to roll back through. Only then runs
+`install.sh --yes --skip upgrade` with `AGENTOO_UPDATE_RUN=1`, `AGENTOO_UPDATE_STATUS`, `AGENTOO_DRAIN_OWNER` and
+`AGENTOO_UPDATE_PROTOCOL=1`; verifies that `/api/health` reports the new `version`
+and that the api, worker and telegram units are active; writes `installed.json`.
+Whatever happens, an exit trap rolls back when it may, releases the drain, writes
+the final state, prunes logs and, on success, refreshes `check.json`. It exits 0
+for `succeeded` and `up_to_date` and 1 otherwise.
+
+Every git the service account runs ignores system, global and XDG configuration
+(`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a neutral `HOME` and
+`XDG_CONFIG_HOME`) and names `--git-dir=$CHECKOUT/.git --work-tree=$CHECKOUT`, so a
+`core.worktree` in `.git/config` cannot send the dirty check to a decoy tree. ssh
+does not read `$HOME`, so an ssh remote still finds the account's `~/.ssh`.
+
+It never reads the trigger file and takes no argument but `check` or `run`; it
+discards `REPO_URL`, `BRANCH`, `CHECKOUT`, `GITHUB_TOKEN`, `UPDATE_REPO_URL`,
+`UPDATE_BRANCH`, `UPDATE_GITHUB_TOKEN`, `UPDATE_GIT_SSH_COMMAND` and `GIT_*` from
+its environment; it will not act on an `update.conf` (or `update.env`) that is
+not owned by root and unwritable by anyone else, nor on an `APP_USER` of root.
+
+**What this is not.** The updater then runs the checkout's `install.sh` as root.
+The service account owns that checkout, can change files while the installer runs
+(the verification is of the moment before it starts), and is in the `docker`
+group, which is root-equivalent on this host, so none of the above is a boundary
+against that account, and none is claimed: it makes the updater do what it says
+(install the advertised commit, the files it runs being that commit's files as of
+the moment before it started, look at the real checkout, not be steered by stray
+git configuration, never fail silently), not more. Only tracked files are
+verified, and a repository whose `.gitattributes` converts line endings or runs
+filters writes files whose bytes differ from the commit's, which fails the
+verification (closed).
+
 ## Commands
 
 ```
@@ -1639,6 +1945,7 @@ bun run db:generate  # after editing src/db/schema.ts
 bun run db:migrate
 bun run db:studio
 bun run backup       # one database backup now, as the daily job takes it (README.md "Backups")
+bun run node:drain   # begin | wait | end | status: stop a node starting turns (see "Node drain")
 ```
 
 OpenAPI is served at `/api/openapi.json`; the frontend generates its client from

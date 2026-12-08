@@ -32,6 +32,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { GetApiDockerContainersStatus200 as SystemState } from '../src/shared/api/generated/types/GetApiDockerContainers'
 import type { GetApiProjectsIdDockerStatus200 as ProjectStatus } from '../src/shared/api/generated/types/GetApiProjectsIdDocker'
 import { mockModule } from './mock-module'
+import { makeState } from './update-state-fixtures'
 
 import '@/shared/i18n'
 
@@ -164,6 +165,13 @@ const realEventSource = (globalThis as { EventSource?: unknown }).EventSource
 afterAll(() => {
   ;(globalThis as { EventSource?: unknown }).EventSource = realEventSource
 })
+
+// The shell mounts the update-available check (features/updates), which reads
+// the server's update state five seconds after mount; this file runs longer
+// than that and must not reach a real server for it.
+await mockModule('@/shared/api/generated/clients/getApiSystemUpdate', () => ({
+  getApiSystemUpdate: async () => ({ data: makeState() }),
+}))
 
 const { routeTree } = await import('../src/app/router')
 const { Toaster, toast } = await import('../src/shared/ui/toast')

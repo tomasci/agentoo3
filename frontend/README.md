@@ -371,27 +371,72 @@ panel marks what it just showed as read there, not in `localStorage` or a
 Jotai atom, so it agrees with whatever else is reading the same feed rather
 than keeping its own second opinion.
 
-`features/updates` tells the reader a newer release is out. Once, five seconds
-after `Shell` mounts, and then every hour, the browser fetches the repo's
-`version.json` from `raw.githubusercontent.com` (`VERSION_URL` in
-`lib/update-check.ts` — a plain cross-origin `fetch`, no backend involved) and
-compares it, numerically major → minor → build (`shared/lib/version.ts`, the
-same comparison `features/health`'s version-skew banner uses), with
-`env.appVersion`. If it is newer, one toast appears through the same `toast` as
-everything else — `timeout: 0`, so a once-per-release notice is not lost —
-whose action button opens a bottom `Drawer` rendering the repo-root
-`README.md` through `Markdown`, where the update instructions live. The toast
-stays after the click, so the drawer can be reopened until the reader closes
-the toast with its own X. The newest version already announced is kept in
-`localStorage['agentoo:update-notified-version']` and read fresh on every
-check, so the same release never notifies twice — not on the next hour, not
-after a reload, not in a second open tab — while a later one still does. A
-failed request (offline, GitHub down, an unexpected body) is a log line and a
+`features/updates` is System → Updates (`/updates`) and the toast that points at
+it. The server does all the deciding — which repository and branch this install
+follows, whether a newer commit exists, whether it can update itself — and the
+browser only reads and asks (`GET /api/system/update`, `POST …/check`, `POST
+…/run`, `GET …/log`; the contract is `backend/README.md`, "Updates"). Nothing in
+`src` requests `raw.githubusercontent.com`, and `tests/update-check.test.ts`
+fails if anything starts to.
+
+*The toast.* Once, five seconds after `Shell` mounts, and then every hour,
+`UpdateCheck` reads the state (only reads: the updater runs its own hourly
+check). When `check.state` is `available` it raises one toast through the same
+`toast` as everything else — `timeout: 0`, so a once-per-release notice is not
+lost — whose action navigates to `/updates` and closes it. The commit already
+announced is kept in `localStorage['agentoo:update-notified-sha']`, read fresh
+on every check, so the same release never notifies twice — not on the next
+hour, not after a reload, not in a second open tab — while a later commit still
+does (the key is the commit, not the version: two commits can share a version
+number). Nothing is announced while an update is running or requested, because
+check.json is not refreshed until it ends. A failed read is a log line and a
 retry next hour, never an error on screen. `UpdateCheck` is mounted once in
 `Shell`, next to `WhatsNewScreen`, so the bare editor launcher never runs the
-check. The README text is not fetched or copied: `vite.config.ts` reads
-`../README.md` at config-load time and `define`s it as `__README__`, the same
-way `__CHANGELOG__` works (`tests/setup.ts` seeds it for `bun test`).
+check.
+
+*The page.* `UpdatesPage` is `useUpdates()` wired to `UpdatePanel`, which is the
+page's state laid out with no fetching of its own (so every state the server
+can report is renderable from a plain object in a test). It shows what is
+installed and where updates come from; the answer to "is there a newer version"
+for every `check.state`, with the terminal command for the three that need one
+(`dirty`, `diverged`, `wrong_branch`) and the installer as the fallback; the
+update in progress or how the last one ended, with the end of its log; and the
+README, in a bottom `Drawer`, as the instructions for updating by hand. The
+README text is not fetched or copied: `vite.config.ts` reads `../README.md` at
+config-load time and `define`s it as `__README__`, the same way `__CHANGELOG__`
+works (`tests/setup.ts` seeds it for `bun test`).
+
+*Waiting.* Both things the page can ask for are a `POST` that only records a
+request (202) followed by a state that changes later, so most of `useUpdates`
+is waiting correctly. It polls — one request at a time, every 2 s, backing off
+to 15 s while reads fail — only while something is in flight: a check the
+reader asked for, a request file the updater has not picked up, a run, a failed
+read. A check ends when `checkedAt` is newer than the click and the check has
+finished, or when nothing is pending any more (with one extra quiet read, since
+the updater deletes its request *before* it marks the check in progress), or
+after two minutes with "Check did not finish". Because the same gap exists for
+an update (request file gone, no status written yet), the page remembers that
+it just asked and shows "requested" rather than the previous run's outcome
+until a run with a new id appears or two minutes pass. While an update is in
+flight (the last state read was `running`, or one was just asked for), a read
+that fails with no response or a 502/503/504 is the update taking the API away
+on purpose, whatever phase was last seen — Redis restarts and nginx reloads
+during `installing`, and the API is restarted about a second after
+`restarting` is written, which a 2 s poll often never sees. It reads
+"Restarting…" once the restart is underway (phase `restarting` or later, or
+`pastMigration`) and "Reconnecting…" before that, never as an error; after five
+minutes of either the page says it is taking longer than expected and names the
+log on the server, and keeps polling at the slow end of the backoff. The
+destructive "Can't reach agentoo" alert is for an unreachable API with no
+update in flight, and for a failure that is the server answering (a 500).
+
+Two honest limits. A request file counts as stale at 60 s by comparing the
+server's modification time with the browser's clock, and the state carries no
+server "now", so a browser whose clock is more than a minute ahead sees the
+"updater isn't picking requests up" hint too early. And the commands shown
+(`git -C /opt/agentoo …`, `sudo /opt/agentoo/install.sh`, the
+`/var/log/agentoo/update/<runId>.log` path) are the installer's documented
+defaults, because the state does not say where the checkout lives.
 
 Below `md` (768px), the sidebar becomes shadcn's `Sheet`, opened by a
 `SidebarTrigger` in the tab bar and closed again on every navigation, so a tap

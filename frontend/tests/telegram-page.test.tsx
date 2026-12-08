@@ -604,14 +604,14 @@ test('next to the user-ID field, a hint links to @userinfobot in a new tab with 
 
 // --- 2. the route and the sidebar ---------------------------------------------------
 
-test('/telegram renders the page in the system tab, and its sidebar item sits between Usage and Configuration', async () => {
+test('/telegram renders the page in the system tab, and its sidebar item sits between Usage and Updates', async () => {
   await mountApp('/telegram')
   expect(router?.state.location.pathname).toBe('/telegram')
   expect(text(card('Bot token').querySelector('[data-slot="card-title"]'))).toBe('Bot token')
   const nav = [...container.querySelectorAll('[data-slot="sidebar-content"] a')]
   const hrefs = nav.map((a) => a.getAttribute('href'))
   const at = hrefs.indexOf('/telegram')
-  expect(hrefs.slice(at - 1, at + 2)).toEqual(['/usage', '/telegram', '/settings'])
+  expect(hrefs.slice(at - 1, at + 2)).toEqual(['/usage', '/telegram', '/updates'])
   const item = nav[at]
   expect(text(item)).toBe('Telegram')
   expect(item?.getAttribute('aria-current')).toBe('page')

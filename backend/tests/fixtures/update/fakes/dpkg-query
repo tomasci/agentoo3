@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake dpkg-query: every package the installer asks about is installed, unless
+# $FAKE_DIR/not-installed-<package> exists.
+pkg="${*: -1}"
+if [[ -n "${FAKE_DIR:-}" && -e "$FAKE_DIR/not-installed-$pkg" ]]; then exit 1; fi
+printf 'installed\n'

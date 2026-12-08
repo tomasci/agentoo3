@@ -60,6 +60,15 @@ export type CreateProjectInput = z.infer<typeof createProjectSchema>
 export const errorSchema = z.object({
   error: z.string(),
   recoveryCommands: z.array(z.string()).optional(),
+  code: z
+    .string()
+    .optional()
+    .openapi({
+      description:
+        'A stable identifier for the cause, present only on errors that have one — for ' +
+        'example `node_draining`, `update_running`, `update_unsupported`. Switch on this, not ' +
+        'on the message, when the status alone is ambiguous.',
+    }),
 })
 
 // Everything here is optional: a PATCH that only swaps the ssh key should not

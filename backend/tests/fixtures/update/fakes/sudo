@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Fake sudo for the installer-side tests: log it, drop sudo's own options, and
+# refuse anything aimed at the real /etc, /var, /usr or /run (a safety net:
+# every path a script touches should be inside the sandbox), then run the rest
+# unprivileged.
+. "$(dirname "$0")/_lib.sh"
+_fake_log sudo "$@"
+while (( $# )); do
+  case "$1" in
+    -v|--validate) exit 0 ;;
+    -n) shift ;;
+    -u|-g|-p|-C|-h|-U|-r|-t|-D) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+for a in "$@"; do
+  case "$a" in
+    /etc/*|/var/*|/usr/*|/run/*|/opt/*|*=/etc/*|*=/var/*)
+      printf '%s\n' "$*" >>"$FAKE_DIR/BLOCKED"
+      echo "fake sudo: refusing to touch real path: $a" >&2
+      exit 1 ;;
+  esac
+done
+(( $# )) || exit 0
+exec "$@"

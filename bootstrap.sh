@@ -329,7 +329,15 @@ TXT
   info "Handing off to install.sh ${PASSTHRU[*]:-}"
   printf '\n' >&2
   # exec so install.sh owns the terminal and its exit status becomes ours.
-  exec "${SUDO[@]+${SUDO[@]}}" ./install.sh ${PASSTHRU[@]+"${PASSTHRU[@]}"}
+  #
+  # The repository and branch this run installed from are what one-click updates
+  # follow from now on (install.sh stores them in /etc/agentoo/update.conf), so
+  # they are handed over explicitly: `--branch dev` here moves updates to dev.
+  # Through `env`, not as assignments in front of sudo: sudo drops the caller's
+  # environment, and refuses a VAR=value argument its sudoers policy does not
+  # allow, whereas `env` is just the command it runs as root.
+  exec "${SUDO[@]+${SUDO[@]}}" env UPDATE_REPO_URL="$REPO_URL" UPDATE_BRANCH="$BRANCH" \
+    ./install.sh ${PASSTHRU[@]+"${PASSTHRU[@]}"}
 }
 
 _bootstrap_main "$@"

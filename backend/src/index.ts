@@ -5,6 +5,7 @@ import { createApp } from '@/app'
 import { env, hasClaudeCredential } from '@/env'
 import { editorWebSocketHandler } from '@/features/editor/proxy'
 import { logger } from '@/lib/logger'
+import { startNodeDrainWatch } from '@/node/drain-watch'
 
 const app = createApp()
 
@@ -23,6 +24,11 @@ const server = Bun.serve({
   // inside `app.fetch` only works because this is the same `Bun.serve` call.
   websocket: editorWebSocketHandler,
 })
+
+// Here, in the API process and not the worker: it must outlive a worker restart
+// (which is exactly when an update drains and restarts it), and one process
+// watching is enough. See node/drain-watch.ts.
+startNodeDrainWatch()
 
 logger.success(`API listening on http://${server.hostname}:${server.port}`)
 logger.info(`OpenAPI at http://${server.hostname}:${server.port}/api/openapi.json`)

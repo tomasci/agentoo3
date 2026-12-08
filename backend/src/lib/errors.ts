@@ -4,23 +4,29 @@ import type { ZodError } from 'zod'
  * other 400 this API returns. */
 export type ValidationIssue = { path: string; message: string }
 
-/** An error that carries a status code and, optionally, user-facing next steps
- * or the field-level detail behind a validation failure. */
+/** An error that carries a status code and, optionally, user-facing next steps,
+ * the field-level detail behind a validation failure, or a machine-readable
+ * `code`. */
 export class AppError extends Error {
   readonly status: number
   readonly recoveryCommands?: string[]
   readonly issues?: ValidationIssue[]
+  /** A stable identifier a client can switch on (`node_draining`,
+   * `update_running`), where the status alone does not say which of several
+   * 503s or 409s this is. Absent on every error that never needed one. */
+  readonly code?: string
 
   constructor(
     message: string,
     status = 500,
-    extra?: { recoveryCommands?: string[]; issues?: ValidationIssue[] },
+    extra?: { recoveryCommands?: string[]; issues?: ValidationIssue[]; code?: string },
   ) {
     super(message)
     this.name = 'AppError'
     this.status = status
     this.recoveryCommands = extra?.recoveryCommands
     this.issues = extra?.issues
+    this.code = extra?.code
   }
 }
 
@@ -66,6 +72,9 @@ export const errorBody = (error: AppError) => ({
   error: error.message,
   ...(error.recoveryCommands && { recoveryCommands: error.recoveryCommands }),
   ...(error.issues && { issues: error.issues }),
+  // Last, and only when set, so an error without a code serializes exactly as
+  // it did before this field existed.
+  ...(error.code && { code: error.code }),
 })
 
 /** The SQLSTATE Postgres reports for a unique-constraint violation. */

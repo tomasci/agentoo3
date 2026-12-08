@@ -486,3 +486,71 @@ CLAUDE_CODE_SYMLINK_PATH="${CLAUDE_CODE_SYMLINK_PATH:-/usr/local/bin/claude}"
 # scripts/57-install-playwright.sh for why that shortcut does not survive
 # contact with this box.
 PLAYWRIGHT_MCP_VERSION="${PLAYWRIGHT_MCP_VERSION:-0.0.80}"
+
+# ------------------------------------------------------------------ updates --
+#
+# One-click updates (README "Updating"). The web UI can only drop an empty file
+# into $UPDATE_TRIGGER_DIR; a root .path unit notices it and runs the updater
+# (scripts/update/agentoo-update), which fast-forwards the checkout, drains the
+# node and runs this installer non-interactively. Nothing the UI sends decides
+# what is installed: "update" always means the tip of the branch stored in
+# $UPDATE_CONF_FILE, with this box's stored settings.
+
+# Drain the node before anything restarts the worker: no new agent turn starts
+# while the running ones finish, so a restart does not cut a turn short. 0
+# restores the old behaviour (restart straight away, turns in flight are
+# recovered by the worker's turn-reconcile pass on its next start). Not sticky:
+# it is a property of one run, not of the box.
+NODE_DRAIN="${NODE_DRAIN:-1}"
+# Seconds to wait for running turns before restarting anyway.
+NODE_DRAIN_TIMEOUT="$(num_or NODE_DRAIN_TIMEOUT "${NODE_DRAIN_TIMEOUT:-}" 1800)"
+
+# Whether the .path and .timer units are enabled. Sticky, like the other
+# switches that must survive a plain re-run: UPDATE_ENABLE=0 is a deliberate
+# "this box is not updated from the UI", and the next unattended install must
+# not quietly turn it back on.
+UPDATE_ENABLE_EXPLICIT="${UPDATE_ENABLE+1}"   # set by the operator this run?
+UPDATE_ENABLE="${UPDATE_ENABLE:-1}"
+
+# Where updates come from. Explicit only, deliberately neither sticky nor
+# remembered in settings.env: the source of truth is $UPDATE_CONF_FILE, written
+# when it is absent (derived from the checkout) or when one of these is given.
+# bootstrap.sh passes both, so re-running it with --branch dev moves updates
+# to dev.
+UPDATE_REPO_URL="${UPDATE_REPO_URL:-}"
+UPDATE_BRANCH="${UPDATE_BRANCH:-}"
+# For a private https://github.com repository. Like CLOUDFLARE_API_TOKEN it is
+# a secret and so is NEVER saved to settings.env (90-summary.sh prints that
+# file in full): it goes only to $UPDATE_ENV_FILE, root 0600.
+UPDATE_GITHUB_TOKEN="${UPDATE_GITHUB_TOKEN:-}"
+# For a repository reached over ssh (git@github.com:you/agentoo3.git): the command
+# git runs instead of plain `ssh`, usually to name a deploy key, e.g.
+# "ssh -i /home/agentoo/.ssh/deploy_key -o IdentitiesOnly=yes". The updater asks
+# the repository for the branch tip as root, and root's own ~/.ssh is not the
+# service account's, so the command that works for the checkout has to be told to
+# root: it goes to $UPDATE_ENV_FILE as GIT_SSH_COMMAND (root 0600, like the token,
+# and never to settings.env). Left empty it is taken from the checkout's
+# core.sshCommand when update.conf is first derived from the checkout.
+UPDATE_GIT_SSH_COMMAND="${UPDATE_GIT_SSH_COMMAND:-}"
+
+# Every path has an env override so a test can sandbox it; the updater reads the
+# same names, and the backend's own env.ts spells the first three the same way
+# (UPDATE_STATE_DIR, UPDATE_LOG_DIR, UPDATE_CONF_FILE). Defaults follow APP_NAME.
+UPDATE_CONF_FILE="${UPDATE_CONF_FILE:-/etc/${APP_NAME}/update.conf}"
+UPDATE_ENV_FILE="${UPDATE_ENV_FILE:-/etc/${APP_NAME}/update.env}"
+UPDATE_STATE_DIR="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}"
+# The one directory APP_USER can write: the API creates an empty `update` or
+# `check` file here and nothing else.
+UPDATE_TRIGGER_DIR="${UPDATE_TRIGGER_DIR:-$UPDATE_STATE_DIR/trigger}"
+UPDATE_LOG_DIR="${UPDATE_LOG_DIR:-/var/log/${APP_NAME}/update}"
+UPDATE_LIBEXEC="${UPDATE_LIBEXEC:-/usr/local/libexec/${APP_NAME}/${APP_NAME}-update}"
+# Held by install.sh and the updater so a manual install and an update never
+# run at once. In a directory of its own (root:root 0755, the file 0600), both
+# created by whichever of the two runs first, as root: /run/lock is writable by
+# everyone, so any user could take the lock and make every install and update
+# wait on it, or create the file first and make root unable to open it.
+INSTALL_LOCK_FILE="${INSTALL_LOCK_FILE:-/run/${APP_NAME}/install.lock}"
+# Where the backend and updater steps write their systemd units, and where the
+# drain helpers look for the worker's. (The frontend step still writes to
+# /etc/systemd/system directly.)
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"

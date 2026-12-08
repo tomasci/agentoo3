@@ -99,6 +99,39 @@ svc_report frontend "${APP_NAME}-frontend"
 svc_report api      "${APP_NAME}-api"
 svc_report worker   "${APP_NAME}-worker"
 svc_report telegram "${APP_NAME}-telegram"
+# The unit that notices the web UI's "Update now". Disabled on purpose when
+# UPDATE_ENABLE=0, which svc_report shows as "not installed", not as a fault.
+svc_report updater  "${APP_NAME}-update.path"
+printf '\n' >&2
+
+# --- one-click updates ---------------------------------------------------------
+# Where updates come from (update.conf) and what the last check found
+# (check.json, which the updater writes). Reporting only: an install that has
+# not been checked yet, or has no updater, is not a broken install.
+updates_line() {
+  local conf="${UPDATE_CONF_FILE:-/etc/${APP_NAME}/update.conf}"
+  local check="${UPDATE_STATE_DIR:-/var/lib/${APP_NAME}/update}/check.json"
+  local repo branch checked state
+  if [[ ! -r "$conf" ]]; then
+    printf '  %s%-10s%s %s\n' "$C_DIM" "updates" "$C_RESET" "not configured (sudo $INSTALL_SH --only update)" >&2
+    return 0
+  fi
+  repo="$(sed -n 's/^REPO_URL=//p' "$conf" | tail -n 1 || true)"
+  branch="$(sed -n 's/^BRANCH=//p' "$conf" | tail -n 1 || true)"
+  if [[ -r "$check" ]] && have jq; then
+    checked="$(jq -r '.checkedAt // empty' "$check" 2>/dev/null || true)"
+    state="$(jq -r '.state // empty' "$check" 2>/dev/null || true)"
+  fi
+  if [[ -n "${state:-}" ]]; then
+    local colour="$C_YLW"
+    [[ "$state" == "up_to_date" ]] && colour="$C_GRN"
+    printf '  %s%-10s%s %s (%s) — last check %s: %s\n' "$colour" "updates" "$C_RESET" \
+      "${repo:-?}" "${branch:-?}" "${checked:-?}" "$state" >&2
+  else
+    printf '  %s%-10s%s %s (%s) — no check yet\n' "$C_DIM" "updates" "$C_RESET" "${repo:-?}" "${branch:-?}" >&2
+  fi
+}
+updates_line
 printf '\n' >&2
 
 # --- docker (optional; outside report/svc_report on purpose) -------------------

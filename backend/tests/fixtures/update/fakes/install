@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Fake install(1): records the full argument list (one JSON array per line in
+# $FAKE_DIR/install.log, so a test can assert owners and modes exactly), drops
+# -o/-g, which an unprivileged test cannot honour, and runs the real install.
+if [[ -n "${FAKE_DIR:-}" ]]; then
+  mkdir -p "$FAKE_DIR"
+  jq -cn '$ARGS.positional' --args -- "$@" >>"$FAKE_DIR/install.log"
+fi
+args=()
+while (( $# )); do
+  case "$1" in
+    -o|-g) shift 2 ;;
+    -o*|-g*) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+exec "$FAKE_REAL_INSTALL" "${args[@]}"

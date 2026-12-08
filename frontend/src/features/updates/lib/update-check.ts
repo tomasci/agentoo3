@@ -1,111 +1,79 @@
-import { z } from 'zod'
 import { logger } from '@/shared/lib/logger'
-import { compareVersions, parseVersion } from '@/shared/lib/version'
-import { readNotifiedVersion, writeNotifiedVersion } from './notified-version'
-
-// The repo's own version.json on its default branch — what the next
-// installation of agentoo would be running. raw.githubusercontent.com answers
-// with `access-control-allow-origin: *`, so a plain browser fetch reads it.
-export const VERSION_URL =
-  'https://raw.githubusercontent.com/tomasci/agentoo3/refs/heads/main/version.json'
+import type { UpdateState } from '../model/types'
+import { effectiveCheck } from './check'
+import { readNotifiedSha, writeNotifiedSha } from './notified-sha'
+import { shortSha } from './revision'
 
 // Not on the very first frame: the app is busy loading its own data then, and
-// a reader who opens a tab for a second does not need a request to GitHub.
+// a reader who opens a tab for a second does not need a request about updates.
 export const INITIAL_CHECK_DELAY_MS = 5_000
 export const CHECK_INTERVAL_MS = 60 * 60 * 1000
 
-// The shape of version.json (vite.config.ts reads the same file), parsed
-// rather than cast: it is a file on someone else's server, and a change in
-// its shape should fail here as "no answer", not as `NaN.undefined.undefined`
-// in a toast.
-const remoteVersionSchema = z.object({
-  major: z.number().int().nonnegative(),
-  minor: z.number().int().nonnegative(),
-  build: z.number().int().nonnegative(),
-})
-
-/**
- * The newest released version as `"major.minor.build"`, or `undefined` when
- * it cannot be had — offline, GitHub down or rate-limiting, a body that is
- * not the version.json shape. Never throws: this runs unattended on a timer,
- * so a failure is a line in the log and a try again in an hour, not an
- * unhandled rejection.
- *
- * `cache: 'no-store'` because the whole point is to see a release the moment
- * it lands; a browser-cached copy would hold the answer back for however long
- * GitHub's own `max-age` says. An abort (the component unmounting) is
- * expected, not a failure, so it returns quietly.
- */
-export async function fetchLatestVersion(
-  fetchFn: typeof fetch = fetch,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
-  try {
-    const response = await fetchFn(VERSION_URL, { cache: 'no-store', signal })
-    if (!response.ok) {
-      logger.warn(`Update check: ${VERSION_URL} answered ${response.status}`)
-      return undefined
-    }
-    const parsed = remoteVersionSchema.safeParse(await response.json())
-    if (!parsed.success) {
-      logger.warn('Update check: version.json is not in the expected shape', parsed.error)
-      return undefined
-    }
-    const { major, minor, build } = parsed.data
-    return `${major}.${minor}.${build}`
-  } catch (error) {
-    if (signal?.aborted) return undefined
-    logger.warn('Update check: could not fetch the latest version', error)
-    return undefined
-  }
+/** What the toast says: the commit that identifies the release, and the two
+ *  versions to show the reader. */
+export interface AvailableUpdate {
+  sha: string
+  version: string
+  current: string
 }
 
 /**
- * Whether to tell the reader about `latest`: only when it is newer than what
- * is running *and* newer than the last version they were already told about —
- * so the same release never notifies twice (not on the next hourly check, not
- * after a reload), while a later one still does.
+ * The newer release the server says is out, or `null` when there is nothing
+ * to tell the reader.
  *
- * Anything that does not parse as `major.minor.build` — `current` is `'dev'`
- * under `bun test`, `latest` is `undefined` when the fetch failed — reads as
- * "nothing to say"; an unparseable `lastNotified` reads as "never told".
+ * The server does the comparing — it knows the repository and branch this
+ * install follows, which a browser never could — so this only reads its
+ * verdict: `check.state === 'available'`. Anything else (up to date, a
+ * diverged checkout, an error, no check yet) is not news.
+ *
+ * While an update is already running or requested there is nothing to
+ * announce either: check.json is not refreshed until the run ends, so it
+ * would still call the release being installed "available".
  */
+export function availableUpdate(state: UpdateState): AvailableUpdate | null {
+  const check = effectiveCheck(state)
+  if (check?.state !== 'available' || !check.latest) return null
+  if (state.runRequested || (state.run?.state === 'running' && !state.run.stale)) return null
+  const { sha, version } = check.latest
+  return { sha, version: version ?? shortSha(sha) ?? sha, current: state.current.version }
+}
+
+/** Whether to tell the reader about this release: not if they were already
+ *  told about this exact commit — not on the next hourly check, not after a
+ *  reload — while a later one still notifies. */
 export function shouldNotify(
-  current: string,
-  latest: string | undefined,
-  lastNotified: string | undefined,
+  update: AvailableUpdate,
+  lastNotifiedSha: string | undefined,
 ): boolean {
-  const currentVersion = parseVersion(current)
-  const latestVersion = parseVersion(latest)
-  if (!currentVersion || !latestVersion) return false
-  if (compareVersions(latestVersion, currentVersion) <= 0) return false
-  const notifiedVersion = parseVersion(lastNotified)
-  return !notifiedVersion || compareVersions(latestVersion, notifiedVersion) > 0
+  return update.sha !== lastNotifiedSha
 }
 
 /**
- * One check: fetch, decide, and — only if there is something new — remember
- * it and call `notify`. The version is written *before* `notify` runs, so a
- * second tab whose own check lands in between sees it and stays quiet, and a
+ * One check: ask the server, decide, and — only if there is something new —
+ * remember it and call `notify`. The sha is written *before* `notify` runs, so
+ * a second tab whose own check lands in between sees it and stays quiet, and a
  * `notify` that throws cannot cause the same notice to be retried every hour.
- * Never throws.
+ * Never throws: this runs unattended on a timer, so a failure is a line in the
+ * log and another try in an hour, not an unhandled rejection.
  */
 export async function runUpdateCheck(deps: {
-  current: string
-  fetchFn?: typeof fetch
+  fetchState: (signal?: AbortSignal) => Promise<UpdateState>
   signal?: AbortSignal
-  notify: (version: string) => void
+  notify: (update: AvailableUpdate) => void
 }): Promise<void> {
-  const { current, fetchFn, signal, notify } = deps
+  const { fetchState, signal, notify } = deps
   try {
-    const latest = await fetchLatestVersion(fetchFn, signal)
+    const state = await fetchState(signal)
     // Unmounted while the request was in flight: nothing is left to show a
-    // toast's action to, so neither notify nor spend the once-per-version.
+    // toast's action to, so neither notify nor spend the once-per-release.
     if (signal?.aborted) return
-    if (!latest || !shouldNotify(current, latest, readNotifiedVersion())) return
-    writeNotifiedVersion(latest)
-    notify(latest)
+    const update = availableUpdate(state)
+    if (!update || !shouldNotify(update, readNotifiedSha())) return
+    writeNotifiedSha(update.sha)
+    notify(update)
   } catch (error) {
+    // An abort is the component unmounting — expected, not worth a log line.
+    if (signal?.aborted) return
     logger.warn('Update check failed', error)
   }
 }

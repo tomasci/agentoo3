@@ -2,7 +2,7 @@
   "name": "agentoo-backend",
   "private": true,
   "type": "module",
-  "version": "1.5.187",
+  "version": "1.5.188",
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "dev:worker": "bun --watch src/worker.ts",
@@ -19,6 +19,7 @@
     "db:studio": "drizzle-kit studio",
     "openapi": "bun src/openapi.ts",
     "mark-install": "bun src/mark-install.ts",
+    "node:drain": "bun src/cli/node-drain.ts",
     "backup": "bun src/backup.ts",
     "test": "bun test tests/"
   },

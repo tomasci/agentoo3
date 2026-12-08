@@ -1,28 +1,18 @@
 // The update notice as the shell mounts it: `UpdateCheck` (features/updates)
-// rendered next to the real `Toaster`, the way app/providers.tsx puts the
-// Toaster beside the route tree — the half the pure lib tests in
-// tests/update-check.test.ts cannot reach: the 5 s / hourly timers, the
-// toast, its "How to update" action, the README drawer, and unmount.
+// rendered next to the real `Toaster` inside a small router, the way
+// app/root-layout.tsx puts it in the Shell — the half the pure lib tests in
+// tests/update-check.test.ts cannot reach: the 5 s / hourly timers, the toast,
+// its action navigating to `/updates`, and unmount.
 //
-// `@/shared/config/env` is mocked (through tests/mock-module.ts, so the fake
-// does not leak into later files) because under `bun test` `env.appVersion`
-// is `'dev'`, which never compares as older than anything — without the mock
-// every "no toast" assertion below would pass for the wrong reason. See the
-// header of tests/version-skew-alert.test.tsx for the same reasoning.
+// The server is the generated `getApiSystemUpdate` client, replaced through
+// tests/mock-module.ts (so the fake does not leak into later files) with one
+// the test steers. The global `fetch` is replaced by a recorder as well, only
+// to prove the other half of the contract: nothing in this feature asks
+// raw.githubusercontent.com any more, whatever it does.
 //
-// Time is a small virtual clock (`clock` below) rather than Bun's
-// `jest.useFakeTimers()`. Only `setTimeout`/`setInterval` calls with a delay of
-// 1 s or more — the hook's 5 s and 1 h — are taken over and run on a virtual
-// timeline; anything shorter (React, base-ui) passes straight through to the
-// real timers. So "no fetch before 5 s" is still an actual 4 999 ms-vs-5 000 ms
-// observation. Bun's fake timers were tried first and dropped: with them, every
-// test here passed, but the *next* file in the run (reproduced 3/3 with
-// tests/ports-page-verify.test.tsx) hung forever, because a zero-delay
-// `setTimeout` (i18next's `init`) never fired again in that process even after
-// `jest.useRealTimers()`. Bun 1.4.0, not reduced to a minimal repro. The global
-// `fetch` is replaced by a recording fake answering a version.json body the
-// test chooses; it, the clock, the logger.warn spy and the toast.add spy are
-// all restored after each test.
+// Time is the virtual clock in tests/virtual-clock.ts: only timers of a second
+// or more (this hook's 5 s and 1 h) are taken over, so "no request before 5 s"
+// is still a real 4 999 ms-versus-5 000 ms observation.
 //
 // `toast.add` is spied (passing through) because the hook gives its toast a
 // fixed id: a second notify for the same release would *replace* the first
@@ -30,174 +20,163 @@
 // notify" apart from "notified again".
 
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from 'bun:test'
-import { Provider as JotaiProvider } from 'jotai'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from '@tanstack/react-router'
+import i18next from 'i18next'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { I18nextProvider } from 'react-i18next'
 import { mockModule } from './mock-module'
+import {
+  availableCheck,
+  makeCheck,
+  makeRun,
+  makeState,
+  responseError,
+  SHA_LATEST,
+  SHA_NEWER,
+} from './update-state-fixtures'
+import { createVirtualClock } from './virtual-clock'
 
-const ENV_MODULE = new URL('../src/shared/config/env.ts', import.meta.url).pathname
-const CURRENT = '1.5.186'
+type UpdateState = ReturnType<typeof makeState>
+type ClientOptions = { signal?: AbortSignal } | undefined
 
-await mockModule(ENV_MODULE, () => ({
-  env: { apiUrl: '/api', appName: 'agentoo', appVersion: CURRENT },
-  isProd: false,
+// --- the server ------------------------------------------------------------------
+
+let calls: ClientOptions[] = []
+/** What the next read answers; a function so a test can hold it open or fail it. */
+let answer: () => Promise<UpdateState> = async () => makeState()
+/** Set to make the next read hang until released (the in-flight case). */
+let hold: { release: (s: UpdateState) => void } | null = null
+
+await mockModule('@/shared/api/generated/clients/getApiSystemUpdate', () => ({
+  getApiSystemUpdate: async (options: ClientOptions) => {
+    calls.push(options)
+    return { data: await answer() }
+  },
 }))
 
 const { UpdateCheck } = await import('../src/features/updates')
-const { VERSION_URL } = await import('../src/features/updates/lib/update-check')
 const { Toaster, toast } = await import('../src/shared/ui/toast')
 const { logger } = await import('../src/shared/lib/logger')
-const { i18n } = await import('../src/shared/i18n')
+const en = (await import('../src/shared/i18n/locales/en.json')).default
 
-const STORAGE_KEY = 'agentoo:update-notified-version'
+const STORAGE_KEY = 'agentoo:update-notified-sha'
 const HOUR = 3_600_000
 
-// --- virtual clock for long timers -------------------------------------------------
+// A private i18next instance with the real English strings, handed to the
+// tree through `I18nextProvider`: the app's own singleton is process-wide
+// state that whichever test file reaches it first initialises for everyone.
+const testI18n = i18next.createInstance()
+await testI18n.init({
+  lng: 'en',
+  fallbackLng: 'en',
+  resources: { en: { translation: en } },
+  interpolation: { escapeValue: false },
+})
 
-/** Delays at or above this run on the virtual clock; shorter ones stay real. */
-const VIRTUAL_FROM_MS = 1_000
-
-type VirtualTimer = { id: number; due: number; every: number | null; fn: () => void }
-
-const clock = (() => {
-  const real = {
-    setTimeout: globalThis.setTimeout,
-    setInterval: globalThis.setInterval,
-    clearTimeout: globalThis.clearTimeout,
-    clearInterval: globalThis.clearInterval,
-  }
-  let now = 0
-  let nextId = 1
-  let timers: VirtualTimer[] = []
-  // Ids far above anything Bun hands out, so a clear can tell them apart.
-  const BASE = 1_000_000_000
-  const g = globalThis as unknown as Record<string, unknown>
-
-  const schedule = (every: boolean) =>
-    ((fn: () => void, ms = 0, ...args: unknown[]) => {
-      if (ms < VIRTUAL_FROM_MS) {
-        const realFn = (every ? real.setInterval : real.setTimeout) as (...a: unknown[]) => unknown
-        return realFn(fn, ms, ...args)
-      }
-      const id = BASE + nextId++
-      timers.push({ id, due: now + ms, every: every ? ms : null, fn: () => fn(...(args as [])) })
-      return id
-    }) as unknown
-
-  const clear = (realClear: (id: unknown) => void) => (id: unknown) => {
-    if (typeof id === 'number' && id > BASE) timers = timers.filter((t) => t.id !== id)
-    else realClear(id)
-  }
-
-  return {
-    install() {
-      now = 0
-      timers = []
-      g.setTimeout = schedule(false)
-      g.setInterval = schedule(true)
-      g.clearTimeout = clear(real.clearTimeout as (id: unknown) => void)
-      g.clearInterval = clear(real.clearInterval as (id: unknown) => void)
-    },
-    uninstall() {
-      Object.assign(g, real)
-      timers = []
-    },
-    /** Move virtual time forward, firing every timer that comes due, in order. */
-    tick(ms: number) {
-      const target = now + ms
-      for (;;) {
-        const next = timers.filter((t) => t.due <= target).sort((a, b) => a.due - b.due)[0]
-        if (!next) break
-        now = next.due
-        if (next.every === null) timers = timers.filter((t) => t !== next)
-        else next.due += next.every
-        next.fn()
-      }
-      now = target
-    },
-    pending: () => timers.length,
-    realSetTimeout: real.setTimeout,
-  }
-})()
-
-// --- fetch stub ------------------------------------------------------------------
-
-type Call = { url: string; init: RequestInit | undefined }
-let calls: Call[] = []
-/** What the next fetch answers; a function so a test can hold it open. */
-let answer: () => Promise<unknown> = async () => remote(CURRENT)
-/** Set to make the next fetch hang until released (the in-flight case). */
-let hold: { release: (r: unknown) => void } | null = null
-
-function remote(version: string, status = 200) {
-  const [major, minor, build] = version.split('.').map(Number)
-  return { ok: status >= 200 && status < 300, status, json: async () => ({ major, minor, build }) }
-}
-
+const clock = createVirtualClock()
 const realFetch = globalThis.fetch
+let fetched: string[] = []
+
 let toastAdd: Mock<typeof toast.add>
+let toastClose: Mock<typeof toast.close>
 let warn: Mock<typeof logger.warn>
 /** consola's LogFn also carries `.raw`; a bare `() => {}` does not type as one. */
 const silent = Object.assign(() => {}, { raw: () => {} }) as typeof logger.warn
 
 let container: HTMLDivElement
 let root: Root | null = null
+let client: QueryClient
+let router: ReturnType<typeof makeRouter>
+
+function makeRouter() {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <>
+        <UpdateCheck />
+        <Toaster />
+        <Outlet />
+      </>
+    ),
+  })
+  const home = createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' })
+  const updates = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/updates',
+    component: () => 'the updates page',
+  })
+  return createRouter({
+    routeTree: rootRoute.addChildren([home, updates]),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+}
 
 beforeAll(async () => {
-  await i18n.changeLanguage('en')
+  await testI18n.changeLanguage('en')
 })
 
 beforeEach(() => {
   localStorage.clear()
   calls = []
+  fetched = []
   hold = null
-  answer = async () => remote(CURRENT)
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), init })
-    return answer()
+  answer = async () => makeState()
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    fetched.push(String(input))
+    throw new Error('this test must not reach the network')
   }) as typeof fetch
   toastAdd = spyOn(toast, 'add')
+  toastClose = spyOn(toast, 'close')
   warn = spyOn(logger, 'warn').mockImplementation(silent)
   clock.install()
 })
 
 afterEach(async () => {
   await unmount()
+  // Before the clock goes: TanStack's garbage-collection timers were set on
+  // the virtual one and have to be cleared through it.
+  client.clear()
   clock.uninstall()
   globalThis.fetch = realFetch
   toastAdd.mockRestore()
+  toastClose.mockRestore()
   warn.mockRestore()
   localStorage.clear()
   document.body.innerHTML = ''
 })
 
-async function flush() {
-  // The check is a chain of awaits (fetch → json → notify → toast state), and
-  // base-ui renders the toast/drawer through short real timers: a few real
-  // zero-delay turns let all of it land.
-  for (let i = 0; i < 5; i++) {
-    await new Promise((r) => clock.realSetTimeout(r, 0))
-  }
-}
-
 async function advance(ms: number) {
   await act(async () => {
-    clock.tick(ms)
-    await flush()
+    await clock.advance(ms)
   })
 }
 
 async function mount() {
   container = document.createElement('div')
   document.body.append(container)
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  router = makeRouter()
+  await router.load()
   root = createRoot(container)
   await act(async () => {
     root?.render(
-      <JotaiProvider>
-        <UpdateCheck />
-        <Toaster />
-      </JotaiProvider>,
+      <I18nextProvider i18n={testI18n}>
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </I18nextProvider>,
     )
+  })
+  await act(async () => {
+    await clock.flush()
   })
 }
 
@@ -211,23 +190,25 @@ async function unmount() {
   container.remove()
 }
 
-// The toast root is itself `role="dialog"` (base-ui), so the drawer is found
-// by its own slot rather than by role.
-const drawer = () => document.querySelector('[data-slot="drawer-popup"]')
 const toasts = () => [...document.querySelectorAll('[data-slot="toast"]')]
-const howToUpdate = () =>
-  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'How to update')
+const viewUpdate = () =>
+  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'View update')
+const availableAt = (sha: string, version: string): UpdateState =>
+  makeState({
+    check: availableCheck({
+      latest: { sha, version, committedAt: '2026-12-07T12:00:00.000Z', subject: 'a change' },
+    }),
+  })
 
 // --- timing ----------------------------------------------------------------------
 
-test('no fetch before 5 s, one at 5 s, one more per hour after', async () => {
+test('no read before 5 s, one at 5 s, one more per hour after', async () => {
   await mount()
   await advance(4_999)
   expect(calls).toHaveLength(0)
 
   await advance(1)
   expect(calls).toHaveLength(1)
-  expect(calls[0]?.url).toBe(VERSION_URL)
 
   await advance(HOUR)
   expect(calls).toHaveLength(2)
@@ -235,10 +216,22 @@ test('no fetch before 5 s, one at 5 s, one more per hour after', async () => {
   expect(calls).toHaveLength(3)
 })
 
+test('the check only reads: it never asks the updater to run one', async () => {
+  // The generated client has a separate `postApiSystemUpdateCheck`; nothing in
+  // this test mocks it, so a call to it would reach the real axios and show up
+  // as an attempted request.
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
+  await mount()
+  await advance(5_000)
+  await advance(HOUR)
+  expect(calls).toHaveLength(2)
+  expect(fetched).toEqual([])
+})
+
 // --- the toast -------------------------------------------------------------------
 
-test('a newer remote shows exactly one "Update available" toast with a "How to update" button', async () => {
-  answer = async () => remote('1.5.190')
+test('an available commit shows exactly one "Update available" toast with a "View update" button', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
   await mount()
   await advance(5_000)
 
@@ -246,43 +239,53 @@ test('a newer remote shows exactly one "Update available" toast with a "How to u
   expect(toasts()).toHaveLength(1)
   const text = toasts()[0]?.textContent ?? ''
   expect(text).toContain('Update available')
-  // The description names both versions — real translations, not keys.
+  // The description names both versions — real translations, not keys. The
+  // running one is the server's own, not the bundle's.
   expect(text).toContain('1.5.190')
-  expect(text).toContain(CURRENT)
+  expect(text).toContain('1.5.187')
   expect(text).not.toContain('updates.')
-  expect(howToUpdate()).toBeDefined()
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.190')
+  expect(viewUpdate()).toBeDefined()
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(SHA_LATEST)
 })
 
-test('"How to update" opens a drawer rendering the README: the agentoo h1 and an Install heading', async () => {
-  answer = async () => remote('1.5.190')
+test('the toast is never auto-dismissed', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
   await mount()
   await advance(5_000)
-  expect(drawer()).toBeNull()
-
-  await act(async () => {
-    howToUpdate()?.click()
-  })
-  await advance(1_000)
-
-  const dialog = drawer()
-  expect(dialog).not.toBeNull()
-  expect(dialog?.getAttribute('role')).toBe('dialog')
-  const h1 = [...(dialog?.querySelectorAll('h1') ?? [])].map((h) => h.textContent?.trim())
-  expect(h1).toContain('agentoo')
-  const headings = [...(dialog?.querySelectorAll('h1, h2, h3') ?? [])].map((h) =>
-    h.textContent?.trim(),
-  )
-  expect(headings).toContain('Install')
-  expect(dialog?.textContent).toContain('Updating agentoo')
+  expect(toastAdd.mock.calls[0]?.[0]).toMatchObject({ timeout: 0 })
 })
 
-for (const [name, version] of [
-  ['an equal', CURRENT],
-  ['an older', '1.5.185'],
+test('"View update" goes to /updates and closes the notice', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
+  await mount()
+  await advance(5_000)
+  expect(router.state.location.pathname).toBe('/')
+
+  await act(async () => {
+    viewUpdate()?.click()
+    await clock.flush()
+  })
+
+  expect(router.state.location.pathname).toBe('/updates')
+  expect(container.textContent).toContain('the updates page')
+  expect(toastClose).toHaveBeenCalledWith('update-available')
+})
+
+for (const [name, state] of [
+  ['no check yet', makeState({ check: null })],
+  ['up to date', makeState({ check: makeCheck({ state: 'up_to_date' }) })],
+  ['install incomplete', makeState({ check: makeCheck({ state: 'install_incomplete' }) })],
+  ['diverged', makeState({ check: makeCheck({ state: 'diverged' }) })],
+  ['dirty', makeState({ check: makeCheck({ state: 'dirty' }) })],
+  ['wrong branch', makeState({ check: makeCheck({ state: 'wrong_branch' }) })],
+  [
+    'an error',
+    makeState({ check: makeCheck({ state: 'error', error: { code: 'x', message: 'nope' } }) }),
+  ],
+  ['updates unsupported here', makeState({ supported: false, unsupportedReason: 'off', check: null })],
 ] as const) {
-  test(`${name} remote shows no toast, at 5 s or on the hourly check`, async () => {
-    answer = async () => remote(version)
+  test(`${name} shows no toast, at 5 s or on the hourly check`, async () => {
+    answer = async () => state
     await mount()
     await advance(5_000)
     await advance(HOUR)
@@ -293,8 +296,19 @@ for (const [name, version] of [
   })
 }
 
-test('the hourly check finding the same release adds no second toast', async () => {
-  answer = async () => remote('1.5.190')
+test('an available commit while an update is running shows no toast and spends nothing', async () => {
+  answer = async () => ({
+    ...availableAt(SHA_LATEST, '1.5.190'),
+    run: makeRun({ state: 'running' }),
+  })
+  await mount()
+  await advance(5_000)
+  expect(toastAdd).not.toHaveBeenCalled()
+  expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+})
+
+test('the hourly check finding the same commit adds no second toast', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
   await mount()
   await advance(5_000)
   await advance(HOUR)
@@ -304,11 +318,11 @@ test('the hourly check finding the same release adds no second toast', async () 
   expect(toasts()).toHaveLength(1)
 })
 
-test('a later, newer release on the hourly check does notify again', async () => {
-  answer = async () => remote('1.5.190')
+test('a later commit on the hourly check does notify again', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
   await mount()
   await advance(5_000)
-  answer = async () => remote('1.5.191')
+  answer = async () => availableAt(SHA_NEWER, '1.5.191')
   await advance(HOUR)
   expect(toastAdd).toHaveBeenCalledTimes(2)
   expect(
@@ -316,15 +330,26 @@ test('a later, newer release on the hourly check does notify again', async () =>
       .map((t) => t.textContent)
       .join(),
   ).toContain('1.5.191')
-  expect(localStorage.getItem(STORAGE_KEY)).toBe('1.5.191')
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(SHA_NEWER)
 })
 
-test('after a reload (unmount + mount) the same release does not notify again', async () => {
-  answer = async () => remote('1.5.190')
+test('two releases sharing one version number are still told apart by commit', async () => {
+  // The version is a label in a file; the commit is what was released.
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
+  await mount()
+  await advance(5_000)
+  answer = async () => availableAt(SHA_NEWER, '1.5.190')
+  await advance(HOUR)
+  expect(toastAdd).toHaveBeenCalledTimes(2)
+})
+
+test('after a reload (unmount + mount) the same commit does not notify again', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
   await mount()
   await advance(5_000)
   expect(toastAdd).toHaveBeenCalledTimes(1)
   await unmount()
+  client.clear()
 
   await mount()
   await advance(5_000)
@@ -334,8 +359,8 @@ test('after a reload (unmount + mount) the same release does not notify again', 
 
 for (const [name, respond] of [
   ['a network error', async () => Promise.reject(new TypeError('Failed to fetch'))],
-  ['a 404', async () => remote('1.5.190', 404)],
-  ['invalid JSON', async () => ({ ok: true, status: 200, json: async () => JSON.parse('<html>') })],
+  ['a 503', async () => Promise.reject(responseError(503, { error: 'redis is down' }))],
+  ['a 500', async () => Promise.reject(responseError(500))],
 ] as const) {
   test(`${name} shows no toast, throws nothing, and logs a warn`, async () => {
     answer = respond
@@ -347,10 +372,22 @@ for (const [name, respond] of [
   })
 }
 
+// --- GitHub ----------------------------------------------------------------------
+
+test('nothing is ever fetched from raw.githubusercontent.com', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
+  await mount()
+  await advance(5_000)
+  await advance(HOUR)
+  expect(toastAdd).toHaveBeenCalledTimes(1)
+  expect(fetched.filter((url) => url.includes('raw.githubusercontent'))).toEqual([])
+  expect(fetched).toEqual([])
+})
+
 // --- unmount ---------------------------------------------------------------------
 
-test('unmount before 5 s clears both timers: no fetch, ever', async () => {
-  answer = async () => remote('1.5.190')
+test('unmount before 5 s clears both timers: no read, ever', async () => {
+  answer = async () => availableAt(SHA_LATEST, '1.5.190')
   await mount()
   await advance(4_000)
   await unmount()
@@ -367,26 +404,25 @@ test('unmount after the first check stops the hourly one', async () => {
   await unmount()
   await advance(3 * HOUR)
   expect(calls).toHaveLength(1)
-  expect(clock.pending()).toBe(0)
 })
 
-test('a fetch in flight at unmount is aborted, and its late answer neither toasts nor writes storage', async () => {
+test('a read in flight at unmount is aborted, and its late answer neither toasts nor writes storage', async () => {
   answer = () =>
-    new Promise((resolve) => {
+    new Promise<UpdateState>((resolve) => {
       hold = { release: resolve }
     })
   await mount()
   await advance(5_000)
   expect(calls).toHaveLength(1)
-  expect(calls[0]?.init?.signal?.aborted).toBe(false)
+  expect(calls[0]?.signal?.aborted).toBe(false)
 
   await unmount()
-  expect(calls[0]?.init?.signal?.aborted).toBe(true)
+  expect(calls[0]?.signal?.aborted).toBe(true)
 
   // This stub ignores the signal and answers anyway: the worst case.
   await act(async () => {
-    hold?.release(remote('1.5.190'))
-    await flush()
+    hold?.release(availableAt(SHA_LATEST, '1.5.190'))
+    await clock.flush()
   })
   expect(toastAdd).not.toHaveBeenCalled()
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull()

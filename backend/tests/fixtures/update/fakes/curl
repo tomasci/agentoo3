@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake curl: the API's /api/health answers with $FAKE_DIR/health.json, or fails.
+. "$(dirname "$0")/_lib.sh"
+_fake_log curl "$@"
+[[ -f "$FAKE_DIR/health.json" ]] || exit 22
+cat "$FAKE_DIR/health.json"

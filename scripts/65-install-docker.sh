@@ -533,12 +533,20 @@ fi
 svc_is_active docker || die "docker.service did not start. Check: journalctl -u docker -n 50 --no-pager"
 
 # --- restart the backend units if group membership changed --------------------
-if (( groups_changed )); then
+if (( groups_changed )) && [[ "${AGENTOO_UPDATE_RUN:-0}" == "1" ]]; then
+  # The updater runs the whole installer, and the backend step restarts all
+  # three units later in the same run, after the node has drained and the
+  # migrations ran. Restarting them here too would restart the worker twice,
+  # the first time before the drain.
+  log_info "Group membership changed, but this is an update run: the backend step restarts the services."
+elif (( groups_changed )); then
   if backend_units_exist; then
     log_warn "Restarting ${APP_NAME}-api, ${APP_NAME}-worker and ${APP_NAME}-telegram so they pick up the docker group now —"
     log_warn "a running service keeps its old group list until it restarts."
     svc_restart "${APP_NAME}-api"
-    svc_restart "${APP_NAME}-worker"
+    # The worker is the one that runs agent turns, so let the running ones
+    # finish first (NODE_DRAIN=0 skips that).
+    svc_restart_drained "${APP_NAME}-worker"
     # The bot unit arrived after api/worker, so a box upgraded in place has those
     # two but not this one until the backend step runs next; restarting a unit
     # that does not exist yet would fail this step over nothing.

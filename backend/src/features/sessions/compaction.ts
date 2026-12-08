@@ -50,6 +50,7 @@ import { deleteBranch, dirExists, removeWorktree, revParse } from '@/lib/git'
 import { logger } from '@/lib/logger'
 import { projectRepo, projectWorktree } from '@/lib/paths'
 import { getAgent } from '@/library/index'
+import { assertNotDraining } from '@/node/drain-gate'
 // Namespace import for the same reason as the SDK above: tests replace
 // queue/index.ts wholesale with lists of the exports they know about.
 import * as queueIndex from '@/queue'
@@ -156,6 +157,12 @@ async function findActive(sourceSessionId: string): Promise<CompactionRow | unde
  * compaction began is still the same compaction.
  */
 export async function createSessionCompaction(sourceId: string): Promise<SessionCompactionDto> {
+  // First, before even the session lookup: a node being updated starts no new
+  // compactions. The compaction queue is not one a drain pauses (a restart in
+  // the middle of a model call would lose the spend), so the request is turned
+  // away here instead — see node/drain-gate.ts.
+  await assertNotDraining()
+
   const [source] = await db.select().from(sessions).where(eq(sessions.id, sourceId)).limit(1)
   if (!source) throw notFound('Session')
 

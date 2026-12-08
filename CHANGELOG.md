@@ -2,6 +2,16 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.188 — 2026-12-07
+
+### New
+- System → Updates checks whether a newer agentoo is out and installs it with Update now, showing live progress. Agent turns that are running finish first, for up to 30 minutes, and new messages wait and run after the update; agentoo updates itself, restarts, and the page reconnects on its own.
+
+### Improved
+- The update notification now comes from your own server and follows the repository and branch you installed from, so forks and installs from another branch hear about their own releases.
+- Re-running the installer now waits for running agent turns to finish before restarting (set NODE_DRAIN=0 to skip the wait).
+- The /usr/local/bin/agentoo shortcut from the README now works.
+
 ## 1.5.187 — 2026-12-07
 
 ### New
