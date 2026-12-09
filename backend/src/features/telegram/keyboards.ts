@@ -14,6 +14,11 @@ import { type Locale, t } from './i18n'
 export const sessionAppUrl = (publicBaseUrl: string, projectId: string, sessionId: string) =>
   `${publicBaseUrl}/projects/${projectId}/sessions/${sessionId}`
 
+/** The Jira task picker of a session: the page the frontend serves inside
+ * Telegram's Mini App, under the session's own address. */
+export const sessionJiraUrl = (publicBaseUrl: string, projectId: string, sessionId: string) =>
+  `${sessionAppUrl(publicBaseUrl, projectId, sessionId)}/jira`
+
 /** A link to a topic of the bot's private chat. */
 export const topicLink = (botUsername: string, threadId: number) =>
   `https://t.me/${botUsername}/${threadId}`
@@ -31,16 +36,54 @@ export function openInAppButton(
   }
 }
 
-/** A lone "Open in app" button for one session, or nothing when the web UI has
- * no address. What /app answers with inside a topic. */
+/** The button that opens a session's Jira task picker, or nothing when the web
+ * UI has no address. `label` is the longer "Choose Jira tasks" where the button
+ * is the point of the message, and the shorter "Jira tasks" beside another. */
+export function jiraTasksButton(
+  publicBaseUrl: string | null,
+  projectId: string,
+  sessionId: string,
+  locale: Locale,
+  label: 'btn.chooseJira' | 'btn.jiraTasks' = 'btn.chooseJira',
+): InlineKeyboardButton | null {
+  if (!publicBaseUrl) return null
+  return {
+    text: t(locale, label),
+    web_app: { url: sessionJiraUrl(publicBaseUrl, projectId, sessionId) },
+  }
+}
+
+/** An "Open in app" button for one session, or nothing when the web UI has no
+ * address. What /app answers with inside a topic; `jira` (the project has a
+ * Jira connection) adds the task picker's button beside it. */
 export function openSessionKeyboard(
   publicBaseUrl: string | null,
   projectId: string,
   sessionId: string,
   locale: Locale,
+  options: { jira?: boolean } = {},
 ): InlineKeyboardMarkup | undefined {
   const open = openInAppButton(publicBaseUrl, projectId, sessionId, locale)
-  return open ? { inline_keyboard: [[open]] } : undefined
+  if (!open) return undefined
+  const jira = options.jira
+    ? jiraTasksButton(publicBaseUrl, projectId, sessionId, locale, 'btn.jiraTasks')
+    : null
+  return { inline_keyboard: [jira ? [open, jira] : [open]] }
+}
+
+/** The one button under the confirmation that tasks were attached: send what is
+ * waiting now, without writing anything. */
+export function sendNowKeyboard(topicId: string, locale: Locale): InlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: t(locale, 'btn.sendNow'),
+          callback_data: encodeCallback({ kind: 'sendNow', topicId }),
+        },
+      ],
+    ],
+  }
 }
 
 /** The order the mode buttons appear in, left to right. */

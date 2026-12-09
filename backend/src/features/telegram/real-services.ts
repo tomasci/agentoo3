@@ -2,7 +2,8 @@
 // Kept apart from services.ts so that the modules which only need the types do
 // not load the whole backend.
 
-import { uploadFile } from '@/features/attachments/service'
+import { listFiles, uploadFile } from '@/features/attachments/service'
+import { getProjectJira } from '@/features/jira/project-settings'
 import { getProject, listProjects } from '@/features/projects/service'
 import {
   createSession,
@@ -36,7 +37,8 @@ export function createRealServices(): BotServices {
     },
     newSessions,
     projects: { getProject, listProjects },
-    attachments: { uploadFile },
+    attachments: { listFiles, uploadFile },
+    jira: { getProjectJira },
     agents: {
       // The same list the web UI's new-session form offers (every library agent
       // with role orchestrator, by name), read from the same place.

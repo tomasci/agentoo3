@@ -9,6 +9,7 @@
 // correct from the start, and the assertions live in attachments-db.test.ts,
 // which reads the facts below.
 
+import { mock } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -43,6 +44,17 @@ import { assertDisposableTestDb } from './disposable-db-guard'
 // Before anything below can reach DATABASE_URL: refuse to run unless it is a
 // throwaway cluster from pg-cluster.ts (see disposable-db-guard.ts).
 await assertDisposableTestDb()
+
+// Nothing here listens to the event bus, and this child runs against a Redis that
+// is not there: each publish a file operation makes (`files`, see
+// attachments/service.ts) would wait out the connection's retries, seconds apiece.
+// Registered after the static imports, which bun's mock.module covers (it updates
+// an already-imported module in place).
+const realEvents = await import('@/lib/events')
+mock.module(`${new URL('../src', import.meta.url).pathname}/lib/events.ts`, () => ({
+  ...realEvents,
+  publishSessionEvent: async () => {},
+}))
 
 const app = createApp()
 const facts: Record<string, unknown> = {}

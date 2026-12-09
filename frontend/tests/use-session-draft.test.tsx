@@ -71,7 +71,7 @@ test('typing writes localStorage synchronously, before any re-render', async () 
   // Deliberately *not* inside act(): the write has to have happened by the
   // time setText returns, not on some later commit.
   api.setText('hel')
-  expect(stored('s1')).toEqual({ text: 'hel', fileIds: [] })
+  expect(stored('s1')).toEqual({ text: 'hel' })
   await act(async () => {})
   expect(api.text).toBe('hel')
 })
@@ -85,7 +85,7 @@ test('a functional update sees the current stored text', async () => {
     api.setText((current) => `${current}c`)
   })
   expect(api.text).toBe('abc')
-  expect(stored('s1')).toEqual({ text: 'abc', fileIds: [] })
+  expect(stored('s1')).toEqual({ text: 'abc' })
 })
 
 test('the conditional restore the page uses only fills an empty box', async () => {
@@ -117,29 +117,25 @@ test('a new mount reads the text stored by a previous one', async () => {
   expect(renders[0]).toEqual(['s1', 'keep me'])
 })
 
-test('typing text keeps fileIds the tray already stored for this session', async () => {
-  updateDraft('s1', { fileIds: ['f1'] })
+test('an older build\'s stored draft, with the tray\'s fileIds, still shows its text', async () => {
+  // The field is ignored (the server says what is waiting now), the text kept.
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'half a thought', fileIds: ['f1', 'f2'] }))
+  await render('s1')
+  expect(api.text).toBe('half a thought')
+})
+
+test('typing over an older build\'s stored draft replaces it with a text-only one', async () => {
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'old', fileIds: ['f1'] }))
   await render('s1')
   await act(async () => {
-    api.setText('x')
+    api.setText('new')
   })
-  expect(stored('s1')).toEqual({ text: 'x', fileIds: ['f1'] })
+  expect(stored('s1')).toEqual({ text: 'new' })
   await act(async () => {
     api.setText('')
   })
-  // Text cleared, attachment still pending: the draft must survive.
-  expect(stored('s1')).toEqual({ text: '', fileIds: ['f1'] })
-})
-
-test('a fileIds-only write elsewhere does not disturb the text shown', async () => {
-  await render('s1')
-  await act(async () => {
-    api.setText('hello')
-  })
-  await act(async () => {
-    updateDraft('s1', { fileIds: ['f9'] })
-  })
-  expect(api.text).toBe('hello')
+  // Nothing left to keep, whatever the old record carried.
+  expect(localStorage.getItem(key('s1'))).toBeNull()
 })
 
 test('a write from outside the hook (another writer) is reflected in the rendered text', async () => {
@@ -175,7 +171,7 @@ test('switching to a session with no draft shows an empty box immediately, never
 })
 
 test('after a switch, writes go to the new session only; the old key is untouched', async () => {
-  updateDraft('A', { text: 'alpha draft', fileIds: ['a1'] })
+  updateDraft('A', { text: 'alpha draft' })
   await render('A')
   const rawA = localStorage.getItem(key('A'))
   await render('B')
@@ -183,13 +179,13 @@ test('after a switch, writes go to the new session only; the old key is untouche
   await act(async () => {
     api.setText('typed in B')
   })
-  expect(stored('B')).toEqual({ text: 'typed in B', fileIds: [] })
+  expect(stored('B')).toEqual({ text: 'typed in B' })
   expect(localStorage.getItem(key('A'))).toBe(rawA)
 
   // And after switching back, A shows its own text again, B keeps its own.
   await render('A')
   expect(api.text).toBe('alpha draft')
-  expect(stored('B')).toEqual({ text: 'typed in B', fileIds: [] })
+  expect(stored('B')).toEqual({ text: 'typed in B' })
 })
 
 test('after a switch, a write to the old session no longer re-renders with its text', async () => {
@@ -212,7 +208,7 @@ test('a setText captured before the switch still writes to the session it was cr
   await act(async () => {
     setA('late for A')
   })
-  expect(stored('A')).toEqual({ text: 'late for A', fileIds: [] })
+  expect(stored('A')).toEqual({ text: 'late for A' })
   expect(localStorage.getItem(key('B'))).toBeNull()
   expect(api.text).toBe('')
 })

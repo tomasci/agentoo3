@@ -4,6 +4,7 @@ import { DockerPage } from '@/features/docker'
 import { EditorLauncher } from '@/features/editor'
 import { EnvFilesPage } from '@/features/env-files'
 import { IdeaBoardPage, IdeaDetailPage } from '@/features/ideas'
+import { JiraAttachPage } from '@/features/jira'
 import { ProjectLibraryPage } from '@/features/library'
 import { ProjectOverview, ProjectPicker, useProjects } from '@/features/projects'
 import { ProjectSessions, SessionPage } from '@/features/sessions'
@@ -85,6 +86,15 @@ export function SessionEditorRoute() {
     from: '/projects/$projectId/sessions/$sessionId/editor',
   })
   return <EditorLauncher projectId={projectId} sessionId={sessionId} />
+}
+
+// The Jira task picker the Telegram bot opens as a Mini App (and any browser
+// can open): a bare route, see `isBareShellPath` in shared/store/tabs.ts.
+export function SessionJiraRoute() {
+  const { projectId, sessionId } = useParams({
+    from: '/projects/$projectId/sessions/$sessionId/jira',
+  })
+  return <JiraAttachPage projectId={projectId} sessionId={sessionId} />
 }
 
 /**

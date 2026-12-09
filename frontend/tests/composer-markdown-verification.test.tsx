@@ -929,7 +929,7 @@ describe('SessionPage', () => {
 
   test('loading a tricky draft into the editor writes nothing to storage and shows it byte for byte', async () => {
     const text = `snake_case **x** <B> **/*.tsx\n\n${TABLE}\n\n${FENCE}\n  trailing  `
-    localStorage.setItem(draftKey('s-load'), JSON.stringify({ text, fileIds: [] }))
+    localStorage.setItem(draftKey('s-load'), JSON.stringify({ text }))
     restoreStorage = swapLocalStorage({ onWrite: (w) => writes.push(w) })
     await show('s-load')
     await settle()
@@ -942,7 +942,7 @@ describe('SessionPage', () => {
     const typed = 'snake_case **x** <B> **/*.tsx'
     await show('s-send')
     await dispatchTyping(typed)
-    expect(JSON.parse(localStorage.getItem(draftKey('s-send')) ?? 'null')).toEqual({ text: typed, fileIds: [] })
+    expect(JSON.parse(localStorage.getItem(draftKey('s-send')) ?? 'null')).toEqual({ text: typed })
     await pressKey({ key: 'Enter' })
     await settle()
     expect(sends.map((s) => s.body)).toEqual([{ text: typed, mode: 'auto' }])

@@ -96,6 +96,39 @@ test('a trailing slash on the launcher path is still the launcher, not the proje
   expect(adoptTab(tabs, projectTabId('abc'), path, ['abc'])).toBe(tabs)
 })
 
+// ── the Jira task picker page (the Telegram Mini App) ─────────────────────────
+
+test('the Jira task picker is a bare path too, and still nothing else under a session is', () => {
+  expect(isBareShellPath('/projects/abc/sessions/s1/jira')).toBe(true)
+  expect(isBareShellPath('/projects/abc/sessions/s1/jira/')).toBe(true)
+  // Only that exact shape: a longer path, a different leaf, or another place.
+  expect(isBareShellPath('/projects/abc/sessions/s1/jira/extra')).toBe(false)
+  expect(isBareShellPath('/projects/abc/sessions/s1/jira-notes')).toBe(false)
+  expect(isBareShellPath('/projects/abc/jira')).toBe(false)
+  expect(isBareShellPath('/projects/abc/sessions/jira')).toBe(false)
+  expect(isBareShellPath('/jira')).toBe(false)
+  expect(isFullBleedPath('/projects/abc/sessions/s1/jira')).toBe(false)
+})
+
+test('the System tab’s Jira page is not bare: it is an ordinary system page', () => {
+  expect(isBareShellPath('/jira')).toBe(false)
+  expect(shellModeForPath('/jira')).toBe('system')
+  expect(activeTabIdForPath('/jira')).toBe(SYSTEM_TAB_ID)
+})
+
+for (const path of ['/projects/abc/sessions/s1/jira', '/projects/abc/sessions/s1/jira/']) {
+  test(`${path} belongs to no project tab`, () => {
+    expect(shellModeForPath(path)).not.toBe('project')
+    expect(projectIdForPath(path)).toBeNull()
+  })
+
+  test(`opening ${path} (in Telegram's webview, say) adds no workspace tab`, () => {
+    const tabs = [systemTab()]
+    expect(adoptTab(tabs, projectTabId('abc'), path, ['abc'])).toBe(tabs)
+    expect(adoptTab(tabs, activeTabIdForPath(path), path, ['abc'])).toBe(tabs)
+  })
+}
+
 // ── opening projects ─────────────────────────────────────────────────────────
 
 test('opening a project from the system tab appends a tab', () => {

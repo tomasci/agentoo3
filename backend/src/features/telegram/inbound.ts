@@ -26,7 +26,7 @@ import { createCompactionLinks } from './compaction-links'
 import type { BotContext } from './context'
 import type { Destination } from './deliver'
 import { type Locale, localeOf, t, tHtml } from './i18n'
-import { openAppKeyboard, openSessionKeyboard, topicKeyboard } from './keyboards'
+import { jiraTasksButton, openAppKeyboard, openSessionKeyboard, topicKeyboard } from './keyboards'
 import { createLinker } from './link'
 import { createLobby, type LobbyHooks } from './lobby'
 import {
@@ -38,6 +38,7 @@ import {
   replyHtml,
 } from './messaging'
 import { describeError } from './runtime'
+import { waitingLinesHtml } from './waiting'
 
 /** Telegram will not let a bot download a file over this, whatever the size says. */
 export const TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024
@@ -247,11 +248,83 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       await replyHtml(ctx, to, tHtml(locale, 'topic.deleted'))
       return
     }
+    // The task picker's button is an extra: a project whose Jira could not be
+    // read still gets the one /app is for.
+    const jira = await projectHasJira(location.projectId).catch((error) => {
+      log.warn(`Could not read the Jira setup of ${location.projectId}: ${describeError(error)}`)
+      return false
+    })
     await replyWithAppButton(
       to,
       locale,
-      openSessionKeyboard(ctx.publicBaseUrl, location.projectId, topic.sessionId, locale),
+      openSessionKeyboard(ctx.publicBaseUrl, location.projectId, topic.sessionId, locale, { jira }),
       'app.session',
+    )
+  }
+
+  /** Whether the project has a Jira connection to pick tasks from. Throws what
+   * the service threw: the caller decides whether not knowing is an answer. */
+  async function projectHasJira(projectId: string): Promise<boolean> {
+    return (await services.jira.getProjectJira(projectId)).connectionId !== null
+  }
+
+  /** /task in a topic: the button that opens the Jira task picker for this
+   * session, or what is missing for it to open (no Jira for the project, or no
+   * address for the app). Says what already waits to go with the next message. */
+  async function offerTaskPicker(topic: TelegramTopic, locale: Locale) {
+    if (topic.sessionId === null) return
+    const sessionId = topic.sessionId
+    const to = { chatId: topic.chatId, threadId: topic.messageThreadId }
+    const location = await services.sessions.getSessionLocation(sessionId).catch((error) => {
+      if (error instanceof AppError && error.status === 404) return null
+      throw error
+    })
+    if (!location) {
+      await replyHtml(ctx, to, tHtml(locale, 'topic.deleted'))
+      return
+    }
+
+    let jira: boolean
+    try {
+      jira = await projectHasJira(location.projectId)
+    } catch (error) {
+      log.warn(`Could not read the Jira setup of ${location.projectId}: ${describeError(error)}`)
+      await replyHtml(ctx, to, tHtml(locale, 'task.failed'))
+      return
+    }
+    if (!jira) {
+      // The settings live in the app, so its button comes with the explanation.
+      await replyHtml(
+        ctx,
+        to,
+        tHtml(locale, 'task.noJira'),
+        openSessionKeyboard(ctx.publicBaseUrl, location.projectId, sessionId, locale),
+      )
+      return
+    }
+    const choose = jiraTasksButton(ctx.publicBaseUrl, location.projectId, sessionId, locale)
+    if (!choose) {
+      await replyHtml(ctx, to, tHtml(locale, 'task.noLink'))
+      return
+    }
+
+    // What the next message will carry already, read afresh. Not essential to
+    // the picker opening, so a failure to read it is only a shorter answer.
+    const waiting = await services.attachments
+      .listFiles(sessionId)
+      .then(({ files }) => files.filter((file) => file.waiting))
+      .catch((error) => {
+        log.warn(`Could not read the files of session ${sessionId}: ${describeError(error)}`)
+        return []
+      })
+    const list = waiting.length > 0 ? waitingLinesHtml(waiting, locale) : ''
+    await replyHtml(
+      ctx,
+      to,
+      list
+        ? `${tHtml(locale, 'task.pick')}\n\n${tHtml(locale, 'waiting.header')}\n${list}`
+        : tHtml(locale, 'task.pick'),
+      { inline_keyboard: [[choose]] },
     )
   }
 
@@ -453,6 +526,8 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
           return lobby.help(chatId, locale, threadId)
         case 'app':
           return openSessionInApp(topic, locale)
+        case 'task':
+          return offerTaskPicker(topic, locale)
         case 'new':
         case 'sessions':
           await replyHtml(
@@ -525,6 +600,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       case 'talk':
       case 'qa':
       case 'stop':
+      case 'task':
         await replyHtml(
           ctx,
           { chatId },
@@ -580,6 +656,49 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     await ack(t(locale, 'toast.stopping'))
   }
 
+  /** "Send now" under the confirmation that tasks were attached: the next
+   * message, with nothing typed, so only what is waiting goes. The same chat
+   * check as Stop's: a forwarded button names a topic that is not this chat's. */
+  async function onSendNowPressed(
+    topicId: string,
+    at: { chatId: number; messageId: number },
+    locale: Locale,
+    ack: (text?: string) => Promise<void>,
+  ) {
+    const topic = await services.bindings.findTopicById(topicId)
+    if (!topic || topic.sessionId === null || topic.chatId !== at.chatId) {
+      await ack(t(locale, 'toast.failed'))
+      return
+    }
+    let sent = true
+    try {
+      await services.sessions.sendMessage(topic.sessionId, '', topic.mode)
+    } catch (error) {
+      // The only way an empty message is refused is that nothing waits (the
+      // user sent already, from here or from the app): the buttons' premise is
+      // gone. Anything else is a failure.
+      if (!(error instanceof AppError && error.status === 400)) throw error
+      sent = false
+    }
+    // Answered before the edit: that can wait on the chat's flood control, and a
+    // callback query that is not answered in time expires.
+    await ack(t(locale, sent ? 'toast.sent' : 'toast.nothingWaiting'))
+    // Either way the button has done what it can; leaving it would invite a
+    // press that can only repeat this. The press itself already worked, so a
+    // message that cannot be edited (too old, deleted) is not a failure.
+    try {
+      await ctx.sender.run(at.chatId, () =>
+        ctx.client.editMessageReplyMarkup({
+          chat_id: at.chatId,
+          message_id: at.messageId,
+          reply_markup: { inline_keyboard: [] },
+        }),
+      )
+    } catch (error) {
+      log.debug(`Could not remove the Send now button: ${describeError(error)}`)
+    }
+  }
+
   async function onCallback(query: TelegramCallbackQuery) {
     const at = query.message
     if (!at || at.chat.id !== query.from.id || query.from.is_bot) return
@@ -611,6 +730,15 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       }
       if (callback.kind === 'stop') {
         await onStopPressed(callback.topicId, at.chat.id, locale, ack)
+        return
+      }
+      if (callback.kind === 'sendNow') {
+        await onSendNowPressed(
+          callback.topicId,
+          { chatId: at.chat.id, messageId: at.message_id },
+          locale,
+          ack,
+        )
         return
       }
       if (callback.kind === 'compacted') {

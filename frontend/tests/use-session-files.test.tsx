@@ -6,6 +6,12 @@
 // hook does at each step, the same technique tests/session-page-scroll.test.tsx
 // and tests/use-session-stream-hook.test.tsx use for their own generated
 // clients.
+//
+// The files list is mocked as a small server of its own (`serverFiles`): a
+// file an upload finished with is there, waiting, the way the real server has
+// it — the tray now keeps a finished tile only while the server says so. What
+// the tray does with the server's list (waiting files from elsewhere, taken
+// ones, the just-sent overlay) is tests/use-session-files-tray.test.tsx.
 
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -56,13 +62,16 @@ await mockModule(CLIENT_SPEC, () => ({
     }),
 }))
 
-// `useAttachmentUploads` now also reads the files list itself, to rehydrate a
-// session's tray from its persisted draft — nothing here exercises that
-// path (no test seeds a draft), but every mount still fires the request, so
-// it still has to be mocked or each one hits a real, absent backend.
+// `useAttachmentUploads` also reads the files list itself (the server's word
+// on what is waiting), so every mount fires the request: a fake server, which
+// tests add to as an upload finishes (`finish` below).
+let serverFiles: SessionFile[] = []
 await mockModule('@/shared/api/generated/clients/getApiSessionsIdFiles', () => ({
   getApiSessionsIdFiles: async () => ({
-    data: { files: [], usage: { fileCount: 0, sizeBytes: 0, maxFiles: 20, maxSessionBytes: 0 } },
+    data: {
+      files: serverFiles,
+      usage: { fileCount: serverFiles.length, sizeBytes: 0, maxFiles: 20, maxSessionBytes: 0 },
+    },
   }),
 }))
 
@@ -76,9 +85,17 @@ const fileDto = (overrides: Partial<SessionFile> = {}): SessionFile => ({
   status: 'ready',
   lineCount: 1,
   pageCount: null,
+  origin: null,
+  waiting: true,
   createdAt: '2026-09-04T10:00:00.000Z',
   ...overrides,
 })
+
+/** The server stores the file, then answers the upload with it. */
+const finish = (call: Call | undefined, dto: SessionFile) => {
+  serverFiles.push(dto)
+  call?.resolve(dto)
+}
 
 let client: QueryClient
 // A fresh store per test: the tray (`use-session-files.ts`'s
@@ -135,6 +152,7 @@ const file = (name = 'a.txt', body = 'hello', type = 'text/plain') => new File([
 
 beforeEach(() => {
   calls = []
+  serverFiles = []
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   store = createStore()
 })
@@ -177,7 +195,7 @@ test('a successful upload flips the chip to "done" and clears pendingCount', asy
   await act(async () => {
     api.attach([file()])
   })
-  calls[0]?.resolve(fileDto())
+  finish(calls[0], fileDto())
   await flush()
 
   expect(api.uploads[0]?.status).toBe('done')
@@ -234,8 +252,8 @@ test('clearSent drops only the named done uploads, leaving the rest of the tray 
   await act(async () => {
     api.attach([file('a.txt'), file('b.txt')])
   })
-  calls[0]?.resolve(fileDto({ id: 'file-a' }))
-  calls[1]?.resolve(fileDto({ id: 'file-b' }))
+  finish(calls[0], fileDto({ id: 'file-a' }))
+  finish(calls[1], fileDto({ id: 'file-b' }))
   await flush()
   expect(api.uploads).toHaveLength(2)
 

@@ -6,10 +6,17 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
+import { useCallback } from 'react'
+import { attachSessionJiraIssue } from '@/shared/api/generated/clients/attachSessionJiraIssue'
 import { listProjectJiraIssues } from '@/shared/api/generated/clients/listProjectJiraIssues'
+import { notifyTelegramAttached } from '@/shared/api/generated/clients/notifyTelegramAttached'
 import { createJiraConnectionMutationOptions } from '@/shared/api/generated/hooks/useCreateJiraConnection'
 import { deleteJiraConnectionMutationOptions } from '@/shared/api/generated/hooks/useDeleteJiraConnection'
 import { deleteProjectJiraMutationOptions } from '@/shared/api/generated/hooks/useDeleteProjectJira'
+import {
+  getApiSessionsIdFilesQueryKey,
+  getApiSessionsIdFilesQueryOptions,
+} from '@/shared/api/generated/hooks/useGetApiSessionsIdFiles'
 import {
   getProjectJiraQueryKey,
   getProjectJiraQueryOptions,
@@ -24,6 +31,7 @@ import { listProjectJiraIssuesQueryKey } from '@/shared/api/generated/hooks/useL
 import { putProjectJiraMutationOptions } from '@/shared/api/generated/hooks/usePutProjectJira'
 import { updateJiraConnectionMutationOptions } from '@/shared/api/generated/hooks/useUpdateJiraConnection'
 import { verifyJiraConnectionMutationOptions } from '@/shared/api/generated/hooks/useVerifyJiraConnection'
+import type { GetApiSessionsIdFilesStatus200 } from '@/shared/api/generated/types/GetApiSessionsIdFiles'
 import type { GetProjectJiraStatus200 } from '@/shared/api/generated/types/GetProjectJira'
 import type { GetProjectJiraIssueStatus200 } from '@/shared/api/generated/types/GetProjectJiraIssue'
 import type { ListJiraConnectionsStatus200 } from '@/shared/api/generated/types/ListJiraConnections'
@@ -235,5 +243,95 @@ export function useSessionFileText(sessionId: string, fileId: string) {
     ...getSessionFileTextQueryOptions({ path: { id: sessionId, fileId } }),
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
+  })
+}
+
+// --- the task picker page (the Telegram Mini App) --------------------------------
+
+/**
+ * The Jira keys of the tasks waiting for the next message in a session: the
+ * session's files the server says are waiting (`waiting`) and readable, that
+ * came from Jira. Whoever attached them — the web composer, this page on an
+ * earlier visit — they are the ones the picker marks. A module-level function,
+ * so `select` hands back the same set until the list itself changes.
+ */
+function waitingJiraKeys(data: GetApiSessionsIdFilesStatus200): ReadonlySet<string> {
+  const keys = new Set<string>()
+  for (const file of data.files) {
+    if (file.waiting && file.status === 'ready' && file.origin?.kind === 'jira') {
+      keys.add(file.origin.key)
+    }
+  }
+  return keys
+}
+
+/** Same query as the session page's own files list (same key), so the two
+ * share one cache entry and an attach here refreshes what the composer shows. */
+export function useWaitingJiraKeys(sessionId: string) {
+  return useQuery({
+    ...getApiSessionsIdFilesQueryOptions({ path: { id: sessionId } }),
+    select: waitingJiraKeys,
+  })
+}
+
+/** How one key's attach ended. `already`: an identical copy had gone with an
+ * earlier message, so the server added nothing and there is nothing waiting. */
+export type JiraAttachOutcome =
+  | { kind: 'saved'; fileId: string }
+  | { kind: 'already' }
+  | { kind: 'failed'; error: unknown }
+
+async function attachOne(sessionId: string, key: string): Promise<JiraAttachOutcome> {
+  try {
+    const { data } = await attachSessionJiraIssue({
+      path: { id: sessionId },
+      body: { key },
+      throwOnError: true,
+    })
+    return data.alreadyInSession ? { kind: 'already' } : { kind: 'saved', fileId: data.file.id }
+  } catch (error) {
+    return { kind: 'failed', error }
+  }
+}
+
+/**
+ * Attaches tasks to a session, every key at once, and says how each one ended —
+ * a failed key is an outcome, not a rejection, so one bad task never hides what
+ * happened to the others. `onOutcome` hears each as it lands (the page shows
+ * them one by one); the promise resolves, in key order, once all have. The
+ * session's files list is read again afterwards, whatever happened, so the
+ * waiting marks and the composer's tray catch up.
+ */
+export function useAttachJiraTasks(sessionId: string) {
+  const queryClient = useQueryClient()
+  return useCallback(
+    async (
+      keys: string[],
+      onOutcome: (key: string, outcome: JiraAttachOutcome) => void,
+    ): Promise<JiraAttachOutcome[]> => {
+      const outcomes = await Promise.all(
+        keys.map(async (key) => {
+          const outcome = await attachOne(sessionId, key)
+          onOutcome(key, outcome)
+          return outcome
+        }),
+      )
+      void queryClient.invalidateQueries({
+        queryKey: getApiSessionsIdFilesQueryKey({ path: { id: sessionId } }),
+      })
+      return outcomes
+    },
+    [sessionId, queryClient],
+  )
+}
+
+/** Tells the bot these files were just attached from its task picker, so it
+ * can post its confirmation in the session's topic. Not a hook: the page calls
+ * it once, from the middle of its attach flow. */
+export async function notifyAttached(sessionId: string, fileIds: string[]): Promise<void> {
+  await notifyTelegramAttached({
+    path: { id: sessionId },
+    body: { fileIds },
+    throwOnError: true,
   })
 }

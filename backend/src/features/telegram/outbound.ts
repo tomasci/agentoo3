@@ -20,6 +20,7 @@
 // edit that fails for a reason that may pass is kept and retried on the tick, so
 // the message does not stay "Working" until the next restart.
 
+import type { SessionFileDto } from '@/features/attachments/schema'
 import type { SessionMessageDto } from '@/features/sessions/schema'
 import type { SessionEvent, TurnOutcome } from '@/lib/events'
 import type { EndedTurn, TelegramTopic } from './bindings'
@@ -28,7 +29,7 @@ import type { BotContext } from './context'
 import { deliverMarkdown, sendHtml } from './deliver'
 import { escapeHtml, stripTelegramHtml, topicName, truncateText } from './format'
 import { type Locale, localeOf, t, tHtml } from './i18n'
-import { statusKeyboard, topicKeyboard } from './keyboards'
+import { sendNowKeyboard, statusKeyboard, topicKeyboard } from './keyboards'
 import { createKeyedQueue } from './keyed-queue'
 import { MAX_DETAIL_CHARS, outcomeLine } from './outcome'
 import {
@@ -40,6 +41,7 @@ import {
   replayProgress,
 } from './progress'
 import { describeError } from './runtime'
+import { waitingNoticeHtml } from './waiting'
 
 // Kept importable from here: it is where the answer's own header is worded.
 export { outcomeLine }
@@ -1277,6 +1279,55 @@ export function createOutbound(ctx: BotContext): Outbound {
     }
   }
 
+  // --- attached from the task picker -------------------------------------------------
+
+  /**
+   * The task picker (a Mini App page) attached files to the session: confirm it
+   * in every topic of the session, with what will go with the next message and a
+   * button to send it on its own.
+   *
+   * The list is read again, not taken from the event: the event says which files
+   * the page added, but what the user needs to see is what the next message will
+   * carry (an earlier attach, from the app, is part of it; a file the user sent
+   * a message past in the meantime is not). Nothing waiting any more means the
+   * user already sent, and there is nothing to confirm.
+   */
+  async function onTelegramAttached(sessionId: string): Promise<void> {
+    let topics: TelegramTopic[]
+    let waiting: SessionFileDto[]
+    try {
+      topics = await services.bindings.bindingsForSession(sessionId)
+      if (topics.length === 0) return
+      const { files } = await services.attachments.listFiles(sessionId)
+      waiting = files.filter((file) => file.waiting)
+    } catch (error) {
+      // A confirmation, not a delivery: nothing is lost by its absence.
+      log.warn(`Could not read what is waiting in session ${sessionId}: ${describeError(error)}`)
+      return
+    }
+    if (waiting.length === 0) return
+
+    for (const topic of topics) {
+      try {
+        const locale = await localeFor(topic.chatId)
+        await sendHtml(
+          deliveryCtx,
+          { chatId: topic.chatId, threadId: topic.messageThreadId },
+          waitingNoticeHtml(waiting, locale),
+          sendNowKeyboard(topic.id, locale),
+        )
+      } catch (error) {
+        const kind = await onSendError(topic, error)
+        // Gone and blocked are dealt with there; anything else is this topic's
+        // loss only, not the other topics' (the same session can be open in
+        // several chats).
+        if (kind === 'failed') {
+          log.warn(`Could not confirm attached files in topic ${topic.id}: ${describeError(error)}`)
+        }
+      }
+    }
+  }
+
   // --- the bound-session cache -----------------------------------------------------
 
   async function refreshBound(): Promise<void> {
@@ -1349,6 +1400,12 @@ export function createOutbound(ctx: BotContext): Outbound {
         return
       case 'session':
         await onTitle(sessionId, event.title)
+        return
+      case 'telegram_attached':
+        await onTelegramAttached(sessionId)
+        return
+      case 'files':
+        // For the web composer's list of what is waiting; the bot has none.
         return
     }
   }

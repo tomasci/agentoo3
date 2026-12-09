@@ -35,6 +35,7 @@ import {
   ProjectSettingsRoute,
   SessionDockerRoute,
   SessionEditorRoute,
+  SessionJiraRoute,
   SessionRoute,
 } from './project-routes'
 import { RootLayout } from './root-layout'
@@ -157,6 +158,19 @@ const sessionEditorRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/sessions/$sessionId/editor',
   component: SessionEditorRoute,
+})
+
+// The Jira task picker for one session, as a page of its own: the address the
+// Telegram bot opens as a Mini App from a session's topic (a web_app button),
+// and one a browser can open too. Rendered with no app shell, like the editor
+// launcher above, and for the same reason: `RootLayout` matches this exact
+// path (`isBareShellPath`, shared/store/tabs.ts) and renders a bare
+// `<Outlet />`, and `ProjectLayout` skips its project lookup — the page reads
+// its own project and shows its own failures. Never a tab of the workspace.
+const sessionJiraRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/sessions/$sessionId/jira',
+  component: SessionJiraRoute,
 })
 
 const projectLibraryRoute = createRoute({
@@ -395,6 +409,7 @@ export const routeTree = rootRoute.addChildren([
     sessionRoute,
     sessionDockerRoute,
     sessionEditorRoute,
+    sessionJiraRoute,
     projectDockerRoute,
     projectEnvRoute,
     projectLibraryRoute,

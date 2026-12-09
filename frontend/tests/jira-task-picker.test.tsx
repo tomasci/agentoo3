@@ -159,6 +159,14 @@ afterEach(async () => {
 
 // --- DOM helpers ---------------------------------------------------------------
 
+// The way tests/shell.test.tsx and the others drive `useIsMobile`. Not
+// `window.innerWidth = …`: happy-dom keeps an assigned width for good, and a
+// later `setViewport` in another file (every phone test of the shell) would
+// then change nothing, depending on which file bun happened to run first.
+type HappyWindow = { happyDOM: { setViewport(v: { width: number; height: number }): void } }
+const setViewport = (width: number, height: number) =>
+  (window as unknown as HappyWindow).happyDOM.setViewport({ width, height })
+
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
 const dialog = () => document.body.querySelector<HTMLElement>('[data-slot="dialog-content"]')
 const rows = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
@@ -326,15 +334,15 @@ test('a stale search is cancelled when the text changes again', async () => {
   expect(listCalls.at(-1)).toEqual({ q: 'login', limit: 25 })
 })
 
-test('a task already in the tray shows ticked with an "In tray" badge, cannot be unticked, and is not handed back', async () => {
+test('a task already waiting for the next message shows ticked with a "Waiting" badge, cannot be unticked, and is not handed back', async () => {
   inTray = new Set(['AB-2'])
   listHandler = () => page('AB-1', 'AB-2')
   await mount()
 
   expect(row('AB-2').getAttribute('aria-selected')).toBe('true')
   expect(row('AB-2').getAttribute('aria-disabled')).toBe('true')
-  expect(text(row('AB-2'))).toContain('In tray')
-  expect(text(row('AB-1'))).not.toContain('In tray')
+  expect(text(row('AB-2'))).toContain('Waiting')
+  expect(text(row('AB-1'))).not.toContain('Waiting')
 
   await click(row('AB-2'))
   // Still nothing of the reader's own ticked, so nothing to attach.
@@ -541,8 +549,7 @@ test('moving through rows faster than the pause fetches only the one the highlig
 // --- a phone ---------------------------------------------------------------------
 
 test('on a phone each row has an eye button that swaps the list for its preview; Back returns to the list with the ticks kept', async () => {
-  const realWidth = window.innerWidth
-  window.innerWidth = 500
+  setViewport(500, 800)
   try {
     listHandler = () => page('AB-1', 'AB-2')
     await mount()
@@ -568,7 +575,7 @@ test('on a phone each row has an eye button that swaps the list for its preview;
     expect(row('AB-2').getAttribute('aria-selected')).toBe('true')
     expect(text(button('Attach (1)'))).toBe('Attach (1)')
   } finally {
-    window.innerWidth = realWidth
+    setViewport(1024, 768)
   }
 })
 

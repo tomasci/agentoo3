@@ -48,6 +48,13 @@ export const sessionFileSchema = z.object({
   origin: fileOriginSchema.nullable().openapi({
     description: 'Null for a file uploaded by hand; set for a Jira task copy',
   }),
+  waiting: z.boolean().openapi({
+    description:
+      'True while the file is waiting to go with the next message: no message has taken it yet, ' +
+      'and no message already sent and still queued will take it when its turn starts. The ' +
+      'same answer for every client (the web composer, the Telegram task picker, the bot), which ' +
+      'is what lets a task attached on one device show as waiting on another.',
+  }),
   createdAt: z.string(),
 })
 export type SessionFileDto = z.infer<typeof sessionFileSchema>

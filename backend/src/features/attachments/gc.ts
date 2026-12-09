@@ -31,7 +31,7 @@ import { logger } from '@/lib/logger'
 import type { AttachmentsGcJob } from '@/queue'
 import { remediateAnomaly } from './reconcile'
 import type { StorageAnomalyClass } from './schema'
-import { regenerateManifest } from './service'
+import { syncSessionFiles } from './service'
 import {
   type BlobEntry,
   checksumFile,
@@ -219,7 +219,7 @@ async function purgeRetention(): Promise<number> {
         .where(eq(sessionFiles.id, row.id))
       purged += 1
     }
-    await regenerateManifest(sessionId)
+    await syncSessionFiles(sessionId)
     logger.info(
       `Attachments retention purge: removed ${rows.length} file(s) from session ${sessionId}`,
     )
@@ -542,7 +542,7 @@ async function runCheck(reason: 'scheduled' | 'manual'): Promise<GcReport> {
     .returning({ id: storageAnomalies.id })
   report.resolvedAutomatically = resolved.length
 
-  for (const sessionId of touchedSessions) await regenerateManifest(sessionId)
+  for (const sessionId of touchedSessions) await syncSessionFiles(sessionId)
 
   report.retentionFilesPurged = await purgeRetention()
 
@@ -604,7 +604,7 @@ async function runCleanup(): Promise<GcReport> {
     }
   }
 
-  for (const sessionId of touchedSessions) await regenerateManifest(sessionId)
+  for (const sessionId of touchedSessions) await syncSessionFiles(sessionId)
 
   const report: GcReport = {
     reason: 'cleanup',

@@ -1,20 +1,20 @@
 // features/sessions/lib/drafts.ts on its own: the persisted per-session
-// composer draft (`agentoo:draft:<sessionId>` → `{ text, fileIds }`).
+// composer draft (`agentoo:draft:<sessionId>` → `{ text }`).
 //
 //   - `readDraft` never throws and never hands back a half-valid record:
 //     missing key, bad JSON, or a stored value of the wrong shape all read as
 //     the empty draft (the key may have been written by an older build, or
 //     edited by hand).
-//   - `updateDraft` merges only the patched field over what is *stored now* —
-//     the text writer (use-session-draft.ts) and the tray writer
-//     (use-session-files.ts) never clobber each other's field — removes the
-//     key once both fields are empty, and notifies only that session's
+//   - A record an older build wrote, with the `fileIds` the tray used to keep
+//     there, still gives back its text, whatever `fileIds` holds: the waiting
+//     attachments are the server's to say now, so the field is ignored.
+//   - `updateDraft` merges its patch over what is *stored now*, removes the
+//     key once the text is empty, and notifies only that session's
 //     subscribers.
 //   - drafts are per session id, unbounded in number, and independent.
 //
-// Pure module plus localStorage, so no React here; the hooks built on top
-// have their own files (tests/use-session-draft.test.tsx,
-// tests/use-session-files-drafts.test.tsx).
+// Pure module plus localStorage, so no React here; the hook built on top has
+// its own file (tests/use-session-draft.test.tsx).
 
 import { beforeEach, expect, test } from 'bun:test'
 import { readDraft, subscribeDraft, updateDraft } from '../src/features/sessions/lib/drafts'
@@ -25,7 +25,7 @@ const stored = (id: string): unknown => {
   const raw = localStorage.getItem(key(id))
   return raw === null ? null : JSON.parse(raw)
 }
-const EMPTY = { text: '', fileIds: [] }
+const EMPTY = { text: '' }
 
 beforeEach(() => {
   localStorage.clear()
@@ -38,30 +38,60 @@ test('readDraft on a missing key is the empty draft', () => {
 })
 
 test('readDraft returns a well-formed stored draft as-is', () => {
-  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi', fileIds: ['f1', 'f2'] }))
-  expect(readDraft('s1')).toEqual({ text: 'hi', fileIds: ['f1', 'f2'] })
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi' }))
+  expect(readDraft('s1')).toEqual({ text: 'hi' })
 })
 
 test('readDraft drops unknown extra fields rather than passing them through', () => {
-  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi', fileIds: [], extra: 1 }))
-  expect(readDraft('s1')).toEqual({ text: 'hi', fileIds: [] })
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi', extra: 1 }))
+  expect(readDraft('s1')).toEqual({ text: 'hi' })
+})
+
+// --- an older build's record: text plus the tray's `fileIds` ----------------
+
+const OLD_RECORDS: [string, unknown][] = [
+  ['an empty fileIds', { text: 'hi', fileIds: [] }],
+  ['some fileIds', { text: 'hi', fileIds: ['f1', 'f2'] }],
+  ['fileIds that is not even a list', { text: 'hi', fileIds: 'f1' }],
+  ['fileIds holding a number', { text: 'hi', fileIds: ['f1', 2] }],
+]
+
+for (const [what, record] of OLD_RECORDS) {
+  test(`readDraft keeps the text of an older record with ${what}, and drops the field`, () => {
+    localStorage.setItem(key('s1'), JSON.stringify(record))
+    expect(readDraft('s1')).toEqual({ text: 'hi' })
+  })
+}
+
+test('an older record with fileIds and no text reads as the empty draft', () => {
+  localStorage.setItem(key('s1'), JSON.stringify({ text: '', fileIds: ['f1'] }))
+  expect(readDraft('s1')).toEqual(EMPTY)
+})
+
+test('the next write of text over an older record replaces it without fileIds', () => {
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi', fileIds: ['f1'] }))
+  updateDraft('s1', { text: 'hi there' })
+  expect(stored('s1')).toEqual({ text: 'hi there' })
+})
+
+test('clearing the text over an older record removes the key', () => {
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi', fileIds: ['f1'] }))
+  updateDraft('s1', { text: '' })
+  expect(localStorage.getItem(key('s1'))).toBeNull()
 })
 
 const MALFORMED: [string, string][] = [
   ['not JSON at all', '{nope'],
-  ['truncated JSON', '{"text":"hi","fileIds":["f1"'],
+  ['truncated JSON', '{"text":"hi"'],
   ['JSON null', 'null'],
   ['a JSON string', '"hello"'],
   ['a JSON number', '42'],
   ['a JSON array', '["hi", ["f1"]]'],
   ['text missing', JSON.stringify({ fileIds: ['f1'] })],
-  ['fileIds missing', JSON.stringify({ text: 'hi' })],
-  ['text is a number', JSON.stringify({ text: 5, fileIds: [] })],
-  ['text is null', JSON.stringify({ text: null, fileIds: [] })],
-  ['fileIds is a string', JSON.stringify({ text: 'hi', fileIds: 'f1' })],
-  ['fileIds is an object', JSON.stringify({ text: 'hi', fileIds: { 0: 'f1' } })],
-  ['fileIds holds a number', JSON.stringify({ text: 'hi', fileIds: ['f1', 2] })],
-  ['fileIds holds null', JSON.stringify({ text: 'hi', fileIds: [null] })],
+  ['an empty object', '{}'],
+  ['text is a number', JSON.stringify({ text: 5 })],
+  ['text is null', JSON.stringify({ text: null })],
+  ['text is a list', JSON.stringify({ text: ['hi'] })],
 ]
 
 for (const [what, raw] of MALFORMED) {
@@ -76,7 +106,7 @@ for (const [what, raw] of MALFORMED) {
 }
 
 test('readDraft survives localStorage itself throwing', () => {
-  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi', fileIds: [] }))
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'hi' }))
   let reads = 0
   const restore = swapLocalStorage({
     overrides: {
@@ -97,55 +127,45 @@ test('readDraft survives localStorage itself throwing', () => {
 
 // --- D1. updateDraft merges, removes when empty -----------------------------
 
-test('a text-only patch never drops stored fileIds', () => {
-  localStorage.setItem(key('s1'), JSON.stringify({ text: '', fileIds: ['f1'] }))
+test('updateDraft writes the text', () => {
   updateDraft('s1', { text: 'hello' })
-  expect(stored('s1')).toEqual({ text: 'hello', fileIds: ['f1'] })
-})
-
-test('a fileIds-only patch never drops stored text', () => {
-  updateDraft('s1', { text: 'hello' })
-  updateDraft('s1', { fileIds: ['f1', 'f2'] })
-  expect(stored('s1')).toEqual({ text: 'hello', fileIds: ['f1', 'f2'] })
+  expect(stored('s1')).toEqual({ text: 'hello' })
 })
 
 test('the merge reads the *stored* value, not a snapshot taken before another write', () => {
-  // Two writers interleaved: the tray writes fileIds between two text writes.
   updateDraft('s1', { text: 'a' })
-  updateDraft('s1', { fileIds: ['f1'] })
-  updateDraft('s1', { text: 'ab' })
-  expect(stored('s1')).toEqual({ text: 'ab', fileIds: ['f1'] })
+  localStorage.setItem(key('s1'), JSON.stringify({ text: 'written elsewhere' }))
+  updateDraft('s1', {})
+  expect(stored('s1')).toEqual({ text: 'written elsewhere' })
 })
 
 test('updateDraft returns the merged draft it wrote', () => {
-  updateDraft('s1', { fileIds: ['f1'] })
-  expect(updateDraft('s1', { text: 'x' })).toEqual({ text: 'x', fileIds: ['f1'] })
+  updateDraft('s1', { text: 'x' })
+  expect(updateDraft('s1', { text: 'xy' })).toEqual({ text: 'xy' })
 })
 
 test('a patch over a malformed stored value starts from the empty draft', () => {
   localStorage.setItem(key('s1'), '{broken')
   updateDraft('s1', { text: 'x' })
-  expect(stored('s1')).toEqual({ text: 'x', fileIds: [] })
+  expect(stored('s1')).toEqual({ text: 'x' })
 })
 
-test('the key is removed once both text and fileIds are empty', () => {
-  updateDraft('s1', { text: 'x', fileIds: ['f1'] })
+test('the key is removed once the text is empty', () => {
+  updateDraft('s1', { text: 'x' })
+  expect(stored('s1')).toEqual({ text: 'x' })
   updateDraft('s1', { text: '' })
-  expect(stored('s1')).toEqual({ text: '', fileIds: ['f1'] })
-  updateDraft('s1', { fileIds: [] })
   expect(localStorage.getItem(key('s1'))).toBeNull()
 })
 
 test('writing an empty patch to an absent draft leaves no key behind', () => {
   updateDraft('s1', { text: '' })
-  updateDraft('s1', { fileIds: [] })
   expect(localStorage.getItem(key('s1'))).toBeNull()
   expect(localStorage.length).toBe(0)
 })
 
 test('whitespace-only text is still a draft worth keeping', () => {
   updateDraft('s1', { text: '  ' })
-  expect(stored('s1')).toEqual({ text: '  ', fileIds: [] })
+  expect(stored('s1')).toEqual({ text: '  ' })
 })
 
 test('updateDraft does not throw when storage refuses the write', () => {
@@ -165,7 +185,7 @@ test('updateDraft does not throw when storage refuses the write', () => {
     }).not.toThrow()
     expect(attempts).toBe(1)
     // The in-memory answer is still the merged draft, for this tab's use.
-    expect(result).toEqual({ text: 'x', fileIds: [] })
+    expect(result).toEqual({ text: 'x' })
   } finally {
     restore()
   }
@@ -183,20 +203,12 @@ test("updateDraft notifies that session's subscribers, and only theirs", () => {
   expect(seen.sort()).toEqual(['A1', 'A2'])
 
   seen.length = 0
-  updateDraft('B', { fileIds: ['f1'] })
+  updateDraft('B', { text: 'y' })
   expect(seen).toEqual(['B'])
 
   offA1()
   offA2()
   offB()
-})
-
-test('a subscriber is notified for a fileIds-only write too', () => {
-  let n = 0
-  const off = subscribeDraft('A', () => n++)
-  updateDraft('A', { fileIds: ['f1'] })
-  expect(n).toBe(1)
-  off()
 })
 
 test('unsubscribing stops notifications for that listener only', () => {
@@ -228,24 +240,23 @@ test('drafts for many sessions (different projects) coexist independently', () =
   // two sessions in two different projects are just two different keys.
   const ids = Array.from({ length: 50 }, (_, i) => `proj${i % 5}-session-${i}`)
   for (const [i, id] of ids.entries()) {
-    updateDraft(id, { text: `text ${i}`, fileIds: i % 2 ? [`f${i}`] : [] })
+    updateDraft(id, { text: `text ${i}` })
   }
   for (const [i, id] of ids.entries()) {
-    expect(readDraft(id)).toEqual({ text: `text ${i}`, fileIds: i % 2 ? [`f${i}`] : [] })
+    expect(readDraft(id)).toEqual({ text: `text ${i}` })
   }
   expect(localStorage.length).toBe(50)
 })
 
 test("editing, or clearing, one session's draft never touches another's key", () => {
-  updateDraft('A', { text: 'alpha', fileIds: ['a1'] })
-  updateDraft('B', { text: 'beta', fileIds: ['b1'] })
+  updateDraft('A', { text: 'alpha' })
+  updateDraft('B', { text: 'beta' })
   const rawB = localStorage.getItem(key('B'))
 
   updateDraft('A', { text: 'alpha 2' })
-  updateDraft('A', { fileIds: ['a1', 'a2'] })
   expect(localStorage.getItem(key('B'))).toBe(rawB)
 
-  updateDraft('A', { text: '', fileIds: [] })
+  updateDraft('A', { text: '' })
   expect(localStorage.getItem(key('A'))).toBeNull()
   expect(localStorage.getItem(key('B'))).toBe(rawB)
 })

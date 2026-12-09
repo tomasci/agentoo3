@@ -2,6 +2,14 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.193 — 2026-12-09
+
+### New
+- Attach Jira tasks from Telegram. In a session's topic, /task (or the new 📎 Jira tasks button next to Open in app, under /app) opens the same task picker as the web app, right inside Telegram: search, tabs, preview and several tasks at once. After you attach, it closes and the bot lists what will go with your next message, with a Send now button to send the tasks on their own.
+
+### Improved
+- The message box now shows everything waiting to go with your next message, wherever it was attached: a task attached from your phone appears in the web app too, and it leaves once a message takes it, whether you sent that message from the web or from Telegram.
+
 ## 1.5.192 — 2026-12-09
 
 ### Improved

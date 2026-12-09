@@ -98,6 +98,7 @@ function stubWebApp(version: string) {
     isVersionAtLeast: (v: string) => atLeast(version, v),
     ready: () => calls.push('ready'),
     expand: () => calls.push('expand'),
+    close: () => calls.push('close'),
     disableVerticalSwipes: () => calls.push('disableVerticalSwipes'),
     setHeaderColor: (c: string) => stub.headerColors.push(c),
     setBackgroundColor: (c: string) => stub.backgroundColors.push(c),

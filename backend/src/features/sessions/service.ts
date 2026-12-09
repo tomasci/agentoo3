@@ -1,17 +1,4 @@
-import {
-  and,
-  count,
-  desc,
-  eq,
-  getTableColumns,
-  gt,
-  gte,
-  inArray,
-  isNull,
-  lt,
-  max,
-  sql,
-} from 'drizzle-orm'
+import { and, count, desc, eq, getTableColumns, gt, gte, inArray, lt, max, sql } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import {
@@ -26,6 +13,7 @@ import {
 import { env } from '@/env'
 import { parseFileOrigin } from '@/features/attachments/origin'
 import { deleteSessionFiles } from '@/features/attachments/storage'
+import { hasWaitingFiles } from '@/features/attachments/waiting'
 import { listScopeContainers } from '@/features/docker/containers'
 import { removeEditor } from '@/features/editor/container'
 import { materializeEnvFiles } from '@/features/env-files/materialize'
@@ -892,9 +880,12 @@ export async function deleteSession(id: string): Promise<void> {
 
 /**
  * A message with no text is allowed only when something is waiting to go with
- * it: a file or a Jira task attached to the session and not yet announced to
- * the agent. That is what makes "send this task and nothing else" work, and it
- * keeps a bare Enter on an empty composer from queueing a turn with no prompt.
+ * it: a file or a Jira task attached to the session that no turn has announced
+ * and no message already sent has claimed (what the files list calls `waiting`;
+ * attachments/waiting.ts has the one definition). That is what makes "send this
+ * task and nothing else" work, and it keeps a bare Enter on an empty composer,
+ * or a second "send now" while the first is still queued, from queueing a turn
+ * with no prompt.
  *
  * Read at send time, so a file removed between this check and the turn starting
  * leaves an empty prompt behind. That is harmless (the turn runs on what the
@@ -902,19 +893,9 @@ export async function deleteSession(id: string): Promise<void> {
  */
 export async function requireSomethingToSend(sessionId: string, text: string): Promise<void> {
   if (text.trim() !== '') return
-  const [waiting] = await db
-    .select({ id: sessionFiles.id })
-    .from(sessionFiles)
-    .where(
-      and(
-        eq(sessionFiles.sessionId, sessionId),
-        isNull(sessionFiles.deletedAt),
-        isNull(sessionFiles.announcedSeq),
-        eq(sessionFiles.status, 'ready'),
-      ),
-    )
-    .limit(1)
-  if (!waiting) throw badRequest('Write a message or attach a file or task')
+  if (!(await hasWaitingFiles(sessionId))) {
+    throw badRequest('Write a message or attach a file or task')
+  }
 }
 
 /**
@@ -939,6 +920,10 @@ export async function sendMessage(
   const [session] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1)
   if (!session) throw notFound('Session')
   await requireSomethingToSend(sessionId, text)
+  // Asked before the prompt exists: once it does, whatever was waiting has been
+  // claimed by it and the question has a different answer. A message with no
+  // text got past the check above only because something was waiting.
+  const hadWaitingFiles = text.trim() === '' || (await hasWaitingFiles(sessionId))
 
   const project = await requireProject(session.projectId)
   if (project.status !== 'ready') {
@@ -980,6 +965,9 @@ export async function sendMessage(
     seq: row.seq,
     message: toMessageDto(row),
   })
+  // The files that were waiting are this message's now (the worker links them
+  // when its turn starts), so a client showing them as waiting has to let go.
+  if (hadWaitingFiles) await publishSessionEvent({ kind: 'files', sessionId })
 
   // Start a turn only if nothing is already running. The running turn drains
   // whatever accumulated behind it.

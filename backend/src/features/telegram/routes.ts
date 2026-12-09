@@ -1,6 +1,7 @@
-import { createRoute, OpenAPIHono, type z } from '@hono/zod-openapi'
+import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
 import { errorSchema } from '@/features/projects/schema'
 import { AppError, conflict, errorBody, notFound } from '@/lib/errors'
+import { notifyAttachedFromTelegram } from './attach-notice'
 import {
   AlreadyExistsError,
   addUser,
@@ -12,6 +13,7 @@ import {
 import {
   createTelegramUserSchema,
   type TelegramUserDto,
+  telegramAttachedBodySchema,
   telegramSettingsResponseSchema,
   telegramUserIdParamSchema,
   telegramUserSchema,
@@ -175,6 +177,42 @@ telegramRouter.openapi(
   async (c) => {
     const { telegramUserId } = c.req.valid('param')
     if (!(await removeUser(telegramUserId))) throw notFound('Telegram user')
+    return c.body(null, 204)
+  },
+)
+
+// --- the Telegram task picker ----------------------------------------------------
+
+telegramRouter.openapi(
+  createRoute({
+    method: 'post',
+    path: '/telegram/sessions/{id}/attached',
+    operationId: 'notifyTelegramAttached',
+    tags: ['telegram'],
+    summary: 'Tell the bot that files were attached from its task picker',
+    description:
+      'Called by the Jira task picker page when it runs inside Telegram, once its attaches are ' +
+      'done. The bot posts a confirmation in every topic linked to the session, listing the ' +
+      'files that are still waiting, with a button to send them on their own. Ids that are not ' +
+      "this session's files are ignored. 204 whether or not any topic is linked: there is " +
+      'nothing for the page to do differently either way.',
+    request: {
+      params: z.object({
+        id: z
+          .string()
+          .uuid()
+          .openapi({ param: { name: 'id', in: 'path' } }),
+      }),
+      body: json(telegramAttachedBodySchema, 'The attached files'),
+    },
+    responses: {
+      204: { description: 'Passed on to the bot' },
+      400: json(errorSchema, 'Invalid input'),
+      404: json(errorSchema, 'No such session'),
+    },
+  }),
+  async (c) => {
+    await notifyAttachedFromTelegram(c.req.valid('param').id, c.req.valid('json').fileIds)
     return c.body(null, 204)
   },
 )

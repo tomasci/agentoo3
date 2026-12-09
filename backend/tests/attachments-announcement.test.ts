@@ -747,3 +747,68 @@ test('an interrupted turn that ends its stream cleanly also re-opens what it sta
   expect(files[0]?.announcedSeq).toBeNull()
   expect(messageFileLinks).toEqual([])
 })
+
+// --- telling clients the waiting set changed ---------------------------------
+//
+// A client showing "waiting to go with the next message" has to refetch when a
+// turn takes the files (they stop waiting) and when a failed turn gives them
+// back (they wait again). Both are `files` events, which carry nothing else:
+// the files list is the one shape of the answer.
+
+const filesEvents = () => publishedEvents.filter((e) => e.kind === 'files')
+
+test('a turn that links files publishes files, after the prompt is republished', async () => {
+  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
+
+  await turn(7)
+
+  expect(filesEvents()).toEqual([{ kind: 'files', sessionId: SESSION_ID }])
+  const kinds = publishedEvents.map((e) => e.kind)
+  expect(kinds.indexOf('files')).toBeGreaterThan(kinds.indexOf('message'))
+})
+
+test('a turn that links nothing publishes no files event', async () => {
+  await turn(4, 'just talking')
+
+  expect(filesEvents()).toEqual([])
+})
+
+test('a turn that dies gives the files back, and says so', async () => {
+  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
+  queryBehaviour = () => throwing('Claude Code returned an error result: something went wrong')
+
+  await turn(4)
+
+  // Once when the turn took them, once when it gave them back.
+  expect(filesEvents()).toHaveLength(2)
+  expect(files[0]?.announcedSeq).toBeNull()
+})
+
+test('an interrupted turn gives the files back, and says so', async () => {
+  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
+  queryBehaviour = () =>
+    (async function* () {
+      for (const interrupt of interrupters) interrupt({ kind: 'interrupt' })
+    })()
+
+  await turn(4)
+
+  expect(filesEvents()).toHaveLength(2)
+})
+
+test('a killed process gives the files back, and says so', async () => {
+  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
+  queryBehaviour = () => throwing('Claude Code process exited with code 143')
+
+  await turn(4)
+
+  expect(filesEvents().length).toBeGreaterThanOrEqual(2)
+})
+
+test('a turn with nothing to give back publishes no files event when it fails', async () => {
+  queryBehaviour = () => throwing('Claude Code returned an error result: something went wrong')
+
+  await turn(4, 'no files here')
+
+  expect(filesEvents()).toEqual([])
+})

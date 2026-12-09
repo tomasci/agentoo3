@@ -442,7 +442,12 @@ export function createLobby(
     ack: (text?: string) => Promise<void>,
   ) {
     // Not ours; inbound handles them.
-    if (callback.kind === 'mode' || callback.kind === 'stop' || callback.kind === 'compacted')
+    if (
+      callback.kind === 'mode' ||
+      callback.kind === 'stop' ||
+      callback.kind === 'sendNow' ||
+      callback.kind === 'compacted'
+    )
       return
     const flow = flows.get(callback.flow, at.chatId)
     if (!flow) {

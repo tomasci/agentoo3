@@ -509,6 +509,8 @@ dbTest('attaching saves the task as AB-1.md with its origin, through the upload 
   expect(f.keys).toEqual(['alreadyInSession', 'file'])
   expect(f.fileValid).toBe(true)
   expect(f.alreadyInSession).toBe(false)
+  // Nothing has taken it yet: it waits for the next message.
+  expect(f.waiting).toBe(true)
   expect(f.file).toMatchObject({
     originalFilename: 'AB-1.md',
     mimeType: 'text/markdown',
@@ -543,6 +545,7 @@ dbTest('attaching an unchanged task again returns the same pending file and adds
     status: 201,
     sameFile: true,
     alreadyInSession: false,
+    waiting: true,
     rows: 1,
     blobs: 1,
   })
@@ -553,6 +556,7 @@ dbTest('once a turn has announced it, attaching it again says it is already in t
     status: 201,
     sameFile: true,
     alreadyInSession: true,
+    waiting: false,
   })
 })
 
@@ -573,6 +577,7 @@ dbTest('identical bytes uploaded by hand are kept as they are: the attach finds 
     sameFile: true,
     origin: null,
     alreadyInSession: false,
+    waiting: true,
     rows: 1,
   })
 })

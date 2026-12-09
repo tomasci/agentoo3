@@ -8,6 +8,7 @@ import { db } from '@/db/client'
 import { ideaFiles, sessionFiles, sessions, storageAnomalies } from '@/db/schema'
 import { env } from '@/env'
 import { badRequest, conflict, isUniqueViolation, notFound } from '@/lib/errors'
+import { publishSessionEvent } from '@/lib/events'
 import { attachmentsManifestPath, sessionUploadsDir } from '@/lib/paths'
 import { attachmentsGcQueue } from '@/queue'
 import type { ManifestFile } from './manifest'
@@ -32,8 +33,10 @@ import {
   put as storagePut,
   writeManifest,
 } from './storage'
+import { type SessionFileRow, sessionFileSelection } from './waiting'
 
-type SessionFileRow = typeof sessionFiles.$inferSelect
+/** The row without the derived `waiting`, for what only reads the stored columns. */
+type StoredFileRow = typeof sessionFiles.$inferSelect
 
 function toDto(row: SessionFileRow): SessionFileDto {
   return {
@@ -47,11 +50,12 @@ function toDto(row: SessionFileRow): SessionFileDto {
     lineCount: row.lineCount,
     pageCount: row.pageCount,
     origin: parseFileOrigin(row.origin),
+    waiting: row.waiting,
     createdAt: row.createdAt.toISOString(),
   }
 }
 
-export function toManifestFile(row: SessionFileRow): ManifestFile {
+export function toManifestFile(row: StoredFileRow): ManifestFile {
   return {
     id: row.id,
     originalFilename: row.originalFilename,
@@ -73,7 +77,7 @@ async function requireSession(sessionId: string) {
 }
 
 /** Non-deleted, 'ready' rows only — what an agent may actually be told about. */
-async function readyFiles(sessionId: string): Promise<SessionFileRow[]> {
+async function readyFiles(sessionId: string): Promise<StoredFileRow[]> {
   return db
     .select()
     .from(sessionFiles)
@@ -100,6 +104,17 @@ export async function regenerateManifest(sessionId: string): Promise<void> {
     sessionId,
     renderManifest(sessionUploadsDir(sessionId), rows.map(toManifestFile)),
   )
+}
+
+/**
+ * `regenerateManifest`, plus the nudge to clients showing what is waiting, for
+ * the changes made outside an upload or a delete: the GC marking a file missing
+ * (or bringing it back), a retention purge, an operator's remediation. Each of
+ * those can change which files a client should be showing as waiting.
+ */
+export async function syncSessionFiles(sessionId: string): Promise<void> {
+  await regenerateManifest(sessionId)
+  await publishSessionEvent({ kind: 'files', sessionId })
 }
 
 export interface Usage {
@@ -260,7 +275,7 @@ export async function storeFile(
   // files".
   const findExisting = async () => {
     const [existing] = await db
-      .select()
+      .select(sessionFileSelection)
       .from(sessionFiles)
       .where(
         and(
@@ -296,7 +311,7 @@ export async function storeFile(
         pageCount: stored.pageCount,
         origin: options.origin ?? null,
       })
-      .returning()
+      .returning(sessionFileSelection)
     row = inserted[0]
   } catch (error) {
     // Two requests for the same bytes (a double-clicked task, say) both pass the
@@ -309,6 +324,10 @@ export async function storeFile(
   }
   if (!row) throw new Error('Insert returned no row')
 
+  // Before the manifest, which can fail on the disk: the row is what a client
+  // refetches, and it is already there. Only a new row changes what is waiting;
+  // the deduped returns above add nothing.
+  await publishSessionEvent({ kind: 'files', sessionId })
   await regenerateManifest(sessionId)
   return { file: toDto(row), deduped: false, announced: false }
 }
@@ -316,7 +335,7 @@ export async function storeFile(
 export async function listFiles(sessionId: string): Promise<SessionFilesListDto> {
   await requireSession(sessionId)
   const rows = await db
-    .select()
+    .select(sessionFileSelection)
     .from(sessionFiles)
     .where(and(eq(sessionFiles.sessionId, sessionId), isNull(sessionFiles.deletedAt)))
     .orderBy(desc(sessionFiles.createdAt))
@@ -334,7 +353,7 @@ export async function listFiles(sessionId: string): Promise<SessionFilesListDto>
 
 async function requireOwnFile(sessionId: string, fileId: string): Promise<SessionFileRow> {
   const [row] = await db
-    .select()
+    .select(sessionFileSelection)
     .from(sessionFiles)
     .where(
       and(
@@ -359,6 +378,7 @@ export async function deleteFile(sessionId: string, fileId: string): Promise<voi
   // can be re-added later without colliding with a row that no longer
   // represents a real file.
   await db.update(sessionFiles).set({ deletedAt: new Date() }).where(eq(sessionFiles.id, fileId))
+  await publishSessionEvent({ kind: 'files', sessionId })
   await regenerateManifest(sessionId)
 }
 
@@ -668,7 +688,7 @@ async function remediateAndReload(
   if (row.resolvedAt) throw conflict('This anomaly is already resolved; nothing to act on')
 
   const result = await remediateAnomaly(row, mode)
-  if (result.touchedSessionId) await regenerateManifest(result.touchedSessionId)
+  if (result.touchedSessionId) await syncSessionFiles(result.touchedSessionId)
 
   const [after] = await db
     .select()
@@ -715,7 +735,7 @@ export async function deleteAnomaliesByIds(ids: string[]): Promise<AnomalyRemedi
     if (result.touchedSessionId) touchedSessions.add(result.touchedSessionId)
     outcomes.set(row.id, { outcome: result.outcome, error: result.error })
   }
-  for (const sessionId of touchedSessions) await regenerateManifest(sessionId)
+  for (const sessionId of touchedSessions) await syncSessionFiles(sessionId)
 
   const after = await db
     .select()

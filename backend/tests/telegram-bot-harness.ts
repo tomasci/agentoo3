@@ -27,7 +27,7 @@ import {
   type PollerState,
   type TelegramSettings,
 } from '../src/features/telegram/settings'
-import { conflict, notFound } from '../src/lib/errors'
+import { badRequest, conflict, notFound } from '../src/lib/errors'
 import type { SessionEvent } from '../src/lib/events'
 
 export const TOKEN = '123456:TEST-not-a-real-token_abc'
@@ -289,6 +289,7 @@ export const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
 export const PROJECT2_ID = '22222222-2222-4222-8222-222222222222'
 export const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 export const SESSION2_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const JIRA_CONNECTION_ID = '44444444-4444-4444-8444-444444444444'
 
 export function projectDto(p: Partial<ProjectDto> & { id: string; name: string }): ProjectDto {
   return {
@@ -407,6 +408,53 @@ export function messageDto(
   }
 }
 
+/** A session file as the files list returns it: a plain upload, waiting for the next message. */
+export function fileDto(
+  p: Partial<SessionFileDto> & { sessionId: string; originalFilename: string },
+): SessionFileDto {
+  return {
+    id: crypto.randomUUID(),
+    mimeType: 'text/plain',
+    sizeBytes: 10,
+    checksum: '0'.repeat(64),
+    status: 'ready',
+    lineCount: null,
+    pageCount: null,
+    origin: null,
+    waiting: true,
+    createdAt: new Date(T0).toISOString(),
+    ...p,
+  }
+}
+
+/** A Jira task copy, `AB-1234.md`, with the origin the bot words its line from. */
+export function jiraFileDto(
+  p: Partial<SessionFileDto> & {
+    sessionId: string
+    key: string
+    summary: string
+    status?: string | null
+  },
+): SessionFileDto {
+  const { key, summary, status, ...rest } = p
+  return fileDto({
+    originalFilename: `${key}.md`,
+    mimeType: 'text/markdown',
+    origin: {
+      kind: 'jira',
+      key,
+      summary,
+      status: status === undefined ? 'In Progress' : status,
+      statusCategory: 'indeterminate',
+      issueType: 'Bug',
+      url: `https://acme.atlassian.net/browse/${key}`,
+      issueUpdatedAt: null,
+      fetchedAt: new Date(T0).toISOString(),
+    },
+    ...rest,
+  })
+}
+
 export const toolUseEvent = (
   sessionId: string,
   seq: number,
@@ -513,6 +561,11 @@ export function createWorld(
   const transcripts = new Map<string, SessionMessageDto[]>()
   /** What `bindings.openTurnPromptSeq` answers, by session; absent is null. */
   const openPrompts = new Map<string, number>()
+  /** Each session's files, what `attachments.listFiles` answers. `sendMessage` takes the
+   * waiting ones, like the real one (a message claims what waits for it). */
+  const files = new Map<string, SessionFileDto[]>()
+  /** Projects with a Jira connection, what `jira.getProjectJira` answers. */
+  const jiraProjects = new Set<string>()
   const agents: OrchestratorChoice[] = [{ name: 'orchestrator', description: 'Default' }]
   const uploads: { sessionId: string; name: string; bytes: number; mime?: string }[] = []
   /** Errors the next call of a service function throws, by "area.fn". */
@@ -763,6 +816,12 @@ export function createWorld(
       async sendMessage(sessionId: string, text: string, mode?: RequestedMode) {
         record('sessions.sendMessage', [sessionId, text, mode])
         if (!sessions.has(sessionId)) throw notFound('Session')
+        const waiting = (files.get(sessionId) ?? []).filter((file) => file.waiting)
+        // The real rule: a message with no text needs something to carry.
+        if (text.trim() === '' && waiting.length === 0) {
+          throw badRequest('Write a message or attach a file or task')
+        }
+        for (const file of waiting) file.waiting = false
         const seq = (maxSeq.get(sessionId) ?? -1) + 1
         maxSeq.set(sessionId, seq)
         return messageDto(sessionId, seq, 'prompt', { text }, { pending: true })
@@ -851,19 +910,45 @@ export function createWorld(
         record('attachments.uploadFile', [sessionId, originalFilename, declaredType, sizeHint])
         const bytes = (await new Response(body).arrayBuffer()).byteLength
         uploads.push({ sessionId, name: originalFilename, bytes, mime: declaredType })
-        const dto: SessionFileDto = {
-          id: crypto.randomUUID(),
+        const dto = fileDto({
           sessionId,
           originalFilename,
           mimeType: declaredType ?? 'application/octet-stream',
           sizeBytes: bytes,
-          checksum: '0'.repeat(64),
-          status: 'ready',
-          lineCount: null,
-          pageCount: null,
-          createdAt: new Date(T0).toISOString(),
-        }
+        })
+        files.set(sessionId, [...(files.get(sessionId) ?? []), dto])
         return dto
+      },
+      async listFiles(sessionId: string) {
+        record('attachments.listFiles', [sessionId])
+        if (!sessions.has(sessionId)) throw notFound('Session')
+        const list = (files.get(sessionId) ?? []).map((file) => ({ ...file }))
+        return {
+          // Newest first, as the real list is.
+          files: list.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
+          usage: { fileCount: list.length, sizeBytes: 0, maxFiles: 100, maxSessionBytes: 1 << 30 },
+        }
+      },
+    },
+    jira: {
+      async getProjectJira(projectId: string) {
+        record('jira.getProjectJira', [projectId])
+        if (!projects.some((p) => p.id === projectId)) throw notFound('Project')
+        const connected = jiraProjects.has(projectId)
+        return {
+          connectionId: connected ? JIRA_CONNECTION_ID : null,
+          connection: connected
+            ? {
+                id: JIRA_CONNECTION_ID,
+                name: 'Acme',
+                baseUrl: 'https://acme.atlassian.net',
+                accountName: null,
+                lastError: null,
+              }
+            : null,
+          projectKeys: [],
+          defaultJql: null,
+        }
       },
     },
     agents: {
@@ -910,6 +995,8 @@ export function createWorld(
     openPrompts,
     agents,
     uploads,
+    files,
+    jiraProjects,
     throws,
     automationRuns,
     compactions,

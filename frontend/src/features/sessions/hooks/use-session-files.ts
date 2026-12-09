@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { atom, type PrimitiveAtom, useAtomValue, useStore } from 'jotai'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { JiraOrigin } from '@/features/jira'
 import { attachSessionJiraIssue } from '@/shared/api/generated/clients/attachSessionJiraIssue'
@@ -14,7 +14,7 @@ import {
 import type { GetApiSessionsIdFilesStatus200 } from '@/shared/api/generated/types/GetApiSessionsIdFiles'
 import { toast } from '@/shared/components'
 import { logger } from '@/shared/lib/logger'
-import { readDraft, updateDraft } from '../lib/drafts'
+import { doneFileId, isWaiting, mergeTray, rehydratedFileId } from '../lib/tray'
 
 // The 200 response is `{ files, usage }` — a session file, and its usage
 // against the session's own limits, are each the element/field type.
@@ -48,13 +48,14 @@ export interface AttachmentUpload {
   id: string
   /**
    * The real `File`, present for an upload started in *this* browser tab —
-   * in flight, just finished, or failed. Absent for a tile rehydrated from a
-   * server file id recorded in the session's draft (lib/drafts.ts): a reload
-   * has nothing left to hold a `File` object, since those never survive a
-   * serialize round-trip, only the server file itself does. `name`/`size`/
-   * `mimeType` are filled in either way — from the `File` on attach, from the
-   * `SessionFile` on rehydrate — so a tile never has to branch on which one
-   * it came from to render its title, its description or its media type.
+   * in flight, just finished, or failed. Absent for a tile built from a server
+   * file this tab never uploaded (one attached from another device, the
+   * Telegram task picker, or an earlier visit — see `mergeTray` in
+   * lib/tray.ts): there is no `File` to hold, only the server file itself.
+   * `name`/`size`/`mimeType` are filled in either way — from the `File` on
+   * attach, from the `SessionFile` otherwise — so a tile never has to branch on
+   * which one it came from to render its title, its description or its media
+   * type.
    */
   file?: File
   name: string
@@ -75,10 +76,10 @@ export interface AttachmentUpload {
    * Set on a Jira task attached from the picker, from the moment it is asked
    * for — before the server has said anything about it, so the tile can show
    * which task is being saved. A task is a session file like any other (it
-   * goes through the same tray, the same draft and the same send), so this is
-   * the only thing that marks the tile as one until `serverFile.origin` takes
-   * over. A tile rehydrated after a reload has no `jiraKey`, only the origin —
-   * which is why readers go through `jiraKeyOf`/`jiraOriginOf` below.
+   * goes through the same tray and the same send), so this is the only thing
+   * that marks the tile as one until `serverFile.origin` takes over. A tile
+   * built from a server file has no `jiraKey`, only the origin — which is why
+   * readers go through `jiraKeyOf`/`jiraOriginOf` below.
    */
   jiraKey?: string
   serverFile?: SessionFile
@@ -100,25 +101,27 @@ export function jiraOriginOf(upload: AttachmentUpload): JiraOrigin | null {
 let nextUploadId = 0
 
 /**
- * One tray per session, keyed by session id rather than owned by whichever
- * component happens to be mounted — a session's own page opens and closes as
- * the reader moves around the workspace (see the tab row, `app/tab-bar.tsx`),
- * and an upload that was still in flight, or a file already sitting done in
- * the tray, has to still be there — and to keep uploading in the background
- * — when they come back to it. One atom per session id, created lazily the
- * first time a session's tray is touched and kept alive for as long as this
- * tab stays open (nothing here ever removes an entry; an installation runs
- * long enough sessions to want that, but not so many distinct ones in one
+ * This tab's own tiles, one tray per session, keyed by session id rather than
+ * owned by whichever component happens to be mounted — a session's own page
+ * opens and closes as the reader moves around the workspace (see the tab row,
+ * `app/tab-bar.tsx`), and an upload that was still in flight, or a file already
+ * sitting done in the tray, has to still be there — and to keep uploading in
+ * the background — when they come back to it. One atom per session id, created
+ * lazily the first time a session's tray is touched and kept alive for as long
+ * as this tab stays open (nothing here ever removes an entry; an installation
+ * runs long enough sessions to want that, but not so many distinct ones in one
  * browser tab's lifetime that a few empty arrays are worth the bookkeeping to
  * reclaim). A hand-rolled cache rather than jotai/utils' own `atomFamily`,
  * which is the obvious reach for exactly this — but is deprecated in the
  * version pinned here, in favour of a separate package this project has no
  * other reason to add.
  *
- * In-memory only, deliberately: this is what "survives navigating away and
- * back" means, not what "survives a reload" means — the latter is
- * lib/drafts.ts's `fileIds`, which every write below keeps in step with (see
- * `writeTray`).
+ * In-memory only, deliberately, and not the whole tray: what shows in the
+ * composer is these tiles *merged with* the server's list of files waiting for
+ * the next message (`mergeTray`, lib/tray.ts). These are only the part the
+ * server cannot know — an upload still in flight, a failure, the `File` of one
+ * that finished — so a reload loses nothing that mattered: the finished files
+ * come back from the server.
  */
 const sessionTrays = new Map<string, PrimitiveAtom<AttachmentUpload[]>>()
 
@@ -129,6 +132,25 @@ function sessionTrayAtom(sessionId: string): PrimitiveAtom<AttachmentUpload[]> {
     sessionTrays.set(sessionId, trayAtom)
   }
   return trayAtom
+}
+
+/**
+ * Server file ids this tab has just sent or removed and so must not show, until
+ * the files list agrees. Without it a chip would linger — or, worse, come back
+ * from the list's cached copy — for the round trip between "the send / delete
+ * succeeded" and "the refetch says so". Forgotten once a settled list no longer
+ * has the file waiting (see the effect in `useAttachmentUploads`). Per session
+ * and in memory, like the tray above.
+ */
+const sessionHidden = new Map<string, PrimitiveAtom<ReadonlySet<string>>>()
+
+function sessionHiddenAtom(sessionId: string): PrimitiveAtom<ReadonlySet<string>> {
+  let hiddenAtom = sessionHidden.get(sessionId)
+  if (!hiddenAtom) {
+    hiddenAtom = atom<ReadonlySet<string>>(new Set<string>())
+    sessionHidden.set(sessionId, hiddenAtom)
+  }
+  return hiddenAtom
 }
 
 /**
@@ -153,140 +175,84 @@ const controllers = new Map<string, AbortController>()
 const discardedTasks = new Set<string>()
 
 /**
- * Every session id whose *first* rehydration check — "is the in-memory tray
- * empty, and does the stored draft have ids worth seeding it from" — has
- * already run this page-load. Checked once, ever, per session id: the
- * question only has one right answer for a given page load (either there was
- * something to seed from, or there was not), and a session already in here
- * is never asked it again — see the rehydration effect inside
- * `useAttachmentUploads` below, the only reader.
- */
-const settledSessions = new Set<string>()
-
-/**
- * Session ids whose stored `fileIds`, read at the moment `settledSessions`
- * first admitted them, have not yet been fully resolved into tiles (kept) or
- * drops — because the files list this needs has not landed yet, or has
- * failed. In the order the draft stored them.
+ * Owns every in-flight and just-finished upload for one session's composer —
+ * and answers what the tray shows: starts each upload the moment a file is
+ * attached, tracks its own progress and lets it be cancelled mid-flight — none
+ * of which the generated mutation hook can do (`usePostApiSessionsIdFiles` has
+ * no `onUploadProgress` or `AbortSignal` of its own), so this calls the
+ * generated *client* function directly instead and manages the per-file
+ * bookkeeping here rather than in the composer component, matching every other
+ * feature hook's job of owning policy the component should not have to
+ * reimplement.
  *
- * While a session is in here, `writeTray` folds these ids into every write
- * it persists (`fileIdsToPersist`, below), *in addition to* whatever the
- * tray's own tiles say — a real write (an attach the reader makes in the gap
- * before the files list answers, most notably) must not make an id nobody
- * has confirmed dead yet disappear from storage, the exact trap drafts exist
- * to prevent. Cleared only once the rehydration effect has actually resolved
- * every one of them against a landed files list — never on a failed fetch,
- * which leaves a session's entry here exactly as pending as it was.
- */
-const pendingSeeds = new Map<string, string[]>()
-
-/** The server file ids a tray's own `done` tiles point at. */
-function doneIdsOf(tray: AttachmentUpload[]): string[] {
-  return tray
-    .filter((u) => u.status === 'done' && u.serverFile)
-    .map((u) => u.serverFile?.id)
-    .filter((id): id is string => id !== undefined)
-}
-
-/** `seedIds` (in order) followed by any of `tray`'s own done ids not already
- *  among them — the persisted-`fileIds` in-progress rehydration `writeTray`
- *  merges into every write, above. */
-function unionIds(seedIds: string[], tray: AttachmentUpload[]): string[] {
-  const seen = new Set<string>()
-  const merged: string[] = []
-  for (const id of seedIds) {
-    if (seen.has(id)) continue
-    seen.add(id)
-    merged.push(id)
-  }
-  for (const id of doneIdsOf(tray)) {
-    if (seen.has(id)) continue
-    seen.add(id)
-    merged.push(id)
-  }
-  return merged
-}
-
-/** What `writeTray` persists for one write: the tray's own done ids, unioned
- *  with this session's still-pending seed (if it has one) so a write made
- *  before rehydration resolves never drops an id nobody has confirmed dead
- *  yet — see `pendingSeeds`'s own comment. */
-function fileIdsToPersist(sessionId: string, tray: AttachmentUpload[]): string[] {
-  const seed = pendingSeeds.get(sessionId)
-  return seed ? unionIds(seed, tray) : doneIdsOf(tray)
-}
-
-/**
- * The one place any write to a session's tray happens: sets the atom, then
- * folds the result's own done ids — unioned with any still-pending seed,
- * `fileIdsToPersist` above — back into the persisted draft (`updateDraft`,
- * lib/drafts.ts), so the draft never drifts from what the tray actually
- * holds, whether or not any `SessionPage` is even mounted to see it (an
- * upload's own `.then()`/`.catch()`, below, reach this exactly the same way
- * after the page that started it has unmounted). Deliberately does not touch
- * `pendingSeeds` itself either way: an ordinary write must never cancel a
- * pending rehydration — only the rehydration effect's own resolve step does.
+ * `uploads` is what the composer renders: this tab's own tiles merged with the
+ * server's list of files waiting for the next message — see `mergeTray`
+ * (lib/tray.ts) for the rules. The server is the source of truth for what is
+ * waiting, because a file is session-wide: a task attached from the phone shows
+ * up here, and one sent from a Telegram topic leaves here. The list is the same
+ * query the session page's composer usage line reads (`useSessionFiles`), which
+ * react-query dedupes to one cache entry and one request, and the session's
+ * event stream refetches it whenever the waiting set changes.
  *
- * Progress-percentage ticks deliberately do not go through this — see
- * `attach`'s own `onUploadProgress`, the one write that calls `store.set`
- * directly instead: a percentage never changes which ids are `done`, so
- * routing it through here would mean one localStorage write per progress
- * event for a draft that never actually changed.
- */
-function writeTray(
-  store: ReturnType<typeof useStore>,
-  trayAtom: PrimitiveAtom<AttachmentUpload[]>,
-  sessionId: string,
-  updater: (prev: AttachmentUpload[]) => AttachmentUpload[],
-): void {
-  let next: AttachmentUpload[] = []
-  store.set(trayAtom, (prev) => {
-    next = updater(prev)
-    return next
-  })
-  updateDraft(sessionId, { fileIds: fileIdsToPersist(sessionId, next) })
-}
-
-/**
- * Owns every in-flight and just-finished upload for one session's composer:
- * starts each upload the moment a file is attached, tracks its own progress
- * and lets it be cancelled mid-flight — none of which the generated mutation
- * hook can do (`usePostApiSessionsIdFiles` has no `onUploadProgress` or
- * `AbortSignal` of its own), so this calls the generated *client* function
- * directly instead and manages the per-file bookkeeping here rather than in
- * the composer component, matching every other feature hook's job of owning
- * policy the component should not have to reimplement.
- *
- * The tray itself lives in `sessionTrayAtom`, above, not in this hook's own
- * state: every write goes through `writeTray` against the store this
- * component instance actually renders under (`useStore()`, not `jotai`'s
- * process-wide default store) so that a network callback landing after
- * `session-page.tsx` has unmounted — the reader closed the tab, or navigated
- * to another session, mid-upload — still reaches the tray (and the draft)
- * the next visit will read, rather than updating a `useState` nothing is
- * listening to any more. Capturing the *ambient* store rather than reaching
- * for the global one is also what lets a test mount this under its own
- * `<Provider>` and see a tray no other test's mount can see.
- *
- * Also rehydrates this session's tray from its persisted draft, once per
- * session per page-load — see the effect below.
+ * The local tiles live in `sessionTrayAtom`, above, not in this hook's own
+ * state: every write goes to the store this component instance actually
+ * renders under (`useStore()`, not `jotai`'s process-wide default store) so
+ * that a network callback landing after `session-page.tsx` has unmounted — the
+ * reader closed the tab, or navigated to another session, mid-upload — still
+ * reaches the tray the next visit will read, rather than updating a `useState`
+ * nothing is listening to any more. Capturing the *ambient* store rather than
+ * reaching for the global one is also what lets a test mount this under its
+ * own `<Provider>` and see a tray no other test's mount can see.
  */
 export function useAttachmentUploads(sessionId: string) {
   const { t } = useTranslation()
   const store = useStore()
   const trayAtom = sessionTrayAtom(sessionId)
-  const uploads = useAtomValue(trayAtom, { store })
+  const hiddenAtom = sessionHiddenAtom(sessionId)
+  const local = useAtomValue(trayAtom, { store })
+  const hidden = useAtomValue(hiddenAtom, { store })
   const invalidate = useInvalidateSessionFiles(sessionId)
-  // Same query the session page's own composer usage line reads
-  // (`useSessionFiles`, above) — react-query dedupes identical query keys
-  // across separate `useQuery` calls, so this shares that one cache entry
-  // and its one request rather than doubling either.
-  const filesForRehydrate = useSessionFiles(sessionId)
+  const files = useSessionFiles(sessionId)
+
+  const filesList = files.data?.files
+  // A list that is the last word: loaded, not being read again, not failed. A
+  // tile's file missing from anything less is not yet evidence that it is gone
+  // — see `mergeTray`.
+  const settled = files.data !== undefined && !files.isFetching && !files.isError
+
+  const uploads = useMemo(
+    () => mergeTray({ local, files: filesList, settled, hidden }),
+    [local, filesList, settled, hidden],
+  )
+
+  // Housekeeping once the server has spoken: forget the local tiles whose file
+  // is no longer waiting (they are hidden from the tray already, but each holds
+  // a `File`) and the hidden ids the list has caught up with. Only ever from a
+  // settled list, for the same reason as in `mergeTray`.
+  useEffect(() => {
+    if (!settled || !filesList) return
+    const waiting = new Set(filesList.filter(isWaiting).map((file) => file.id))
+    store.set(trayAtom, (prev) => {
+      const next = prev.filter((u) => {
+        const fileId = doneFileId(u)
+        return fileId === undefined || waiting.has(fileId)
+      })
+      return next.length === prev.length ? prev : next
+    })
+    store.set(hiddenAtom, (prev) => {
+      const next = new Set([...prev].filter((id) => waiting.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [settled, filesList, store, trayAtom, hiddenAtom])
 
   const write = useCallback(
-    (updater: (prev: AttachmentUpload[]) => AttachmentUpload[]) =>
-      writeTray(store, trayAtom, sessionId, updater),
-    [store, trayAtom, sessionId],
+    (updater: (prev: AttachmentUpload[]) => AttachmentUpload[]) => store.set(trayAtom, updater),
+    [store, trayAtom],
+  )
+
+  const hide = useCallback(
+    (fileIds: string[]) => store.set(hiddenAtom, (prev) => new Set([...prev, ...fileIds])),
+    [store, hiddenAtom],
   )
 
   const patchProgress = useCallback(
@@ -489,96 +455,38 @@ export function useAttachmentUploads(sessionId: string) {
     [store, trayAtom, write],
   )
 
+  /**
+   * Takes a tile out of the tray. Called for a failed one, and once the
+   * server has deleted the file behind a finished or server-built one. The
+   * file's id is hidden as well: until the list is read again its cached copy
+   * would put the chip straight back.
+   */
   const dismiss = useCallback(
-    (id: string) => write((prev) => prev.filter((u) => u.id !== id)),
-    [write],
-  )
-
-  /** Drops the tray's chips for these server file ids — called once their
-   * upload has been paired with a message that sent successfully, so a resent
-   * prompt never re-offers files that already belong to the one before it. */
-  const clearSent = useCallback(
-    (fileIds: string[]) => {
-      if (fileIds.length === 0) return
-      write((prev) => prev.filter((u) => !(u.serverFile && fileIds.includes(u.serverFile.id))))
+    (id: string) => {
+      const fileId =
+        store.get(trayAtom).find((u) => u.id === id)?.serverFile?.id ?? rehydratedFileId(id)
+      if (fileId) hide([fileId])
+      write((prev) => prev.filter((u) => u.id !== id))
     },
-    [write],
+    [store, trayAtom, hide, write],
   )
 
   /**
-   * Resolves this session's pending seed (`pendingSeeds`, above) against a
-   * landed files list: one `done` tile per seed id that is still `status ===
-   * 'ready'` and not already among the tray's own tiles, in the seed's own
-   * order, placed *before* whatever is already there — an attach made while
-   * the seed was still pending (see `writeTray`) keeps its own place at the
-   * end rather than being reordered. A seed id that isn't ready any more
-   * (deleted, or the backend's own GC marked its blob missing) is silently
-   * dropped, exactly as the ids `clearSent`/`dismiss` drop are — there is no
-   * chip to show for a file that is not there to send. Clears the pending
-   * seed *before* writing, so the write this itself makes persists a plain
-   * `doneIdsOf` — the union it no longer needs — rather than unioning the
-   * seed into its own resolution.
+   * Hides these server file ids from the tray — called once the message that
+   * takes them has been sent, so the chips go at once instead of after the
+   * files list has been read again, and a resent prompt never re-offers files
+   * that already belong to the one before it. They are forgotten as soon as the
+   * list stops saying they are waiting, which the read this asks for (and the
+   * session's own event stream) brings.
    */
-  const resolveSeed = useCallback(
-    (seed: string[], files: SessionFile[]) => {
-      pendingSeeds.delete(sessionId)
-      const byId = new Map(files.map((f) => [f.id, f]))
-      write((prev) => {
-        const already = new Set(
-          prev.map((u) => u.serverFile?.id).filter((id): id is string => id !== undefined),
-        )
-        const seen = new Set<string>()
-        const tiles: AttachmentUpload[] = []
-        for (const fileId of seed) {
-          if (seen.has(fileId) || already.has(fileId)) continue
-          seen.add(fileId)
-          const f = byId.get(fileId)
-          if (f?.status !== 'ready') continue
-          tiles.push({
-            id: `rehydrated-${fileId}`,
-            name: f.originalFilename,
-            size: f.sizeBytes,
-            mimeType: f.mimeType,
-            progress: 100,
-            status: 'done',
-            serverFile: f,
-          })
-        }
-        return [...tiles, ...prev]
-      })
+  const clearSent = useCallback(
+    (fileIds: string[]) => {
+      if (fileIds.length === 0) return
+      hide(fileIds)
+      void invalidate()
     },
-    [sessionId, write],
+    [hide, invalidate],
   )
-
-  // Rehydration, in two steps that can be arbitrarily far apart in time:
-  //
-  // 1. The *first* time this session is seen this page-load (`settledSessions`,
-  //    its own comment above) — checked once, ever, regardless of how many
-  //    times this effect itself re-runs — if the in-memory tray is still
-  //    empty and the stored draft has ids, they become this session's
-  //    pending seed. From that moment, every write anyone makes to this
-  //    session's tray (`writeTray`) persists the seed's own ids alongside its
-  //    own, so an attach made before step 2 below ever runs — the regression
-  //    this whole mechanism exists to close — cannot make them vanish from
-  //    storage.
-  // 2. Once the files list has actually landed (`filesForRehydrate.data`),
-  //    resolve whatever this session's pending seed still is, whether that
-  //    is what step 1 just set or something a slow list request left pending
-  //    across several renders. A list that fails leaves the seed pending —
-  //    deliberately: there is nothing here to resolve it *to*, so the ids it
-  //    still names are the only honest answer.
-  useEffect(() => {
-    if (!settledSessions.has(sessionId)) {
-      settledSessions.add(sessionId)
-      if (uploads.length === 0) {
-        const fileIds = readDraft(sessionId).fileIds
-        if (fileIds.length > 0) pendingSeeds.set(sessionId, fileIds)
-      }
-    }
-    const seed = pendingSeeds.get(sessionId)
-    if (!seed || !filesForRehydrate.data) return
-    resolveSeed(seed, filesForRehydrate.data.files)
-  }, [sessionId, uploads.length, filesForRehydrate.data, resolveSeed])
 
   const pendingCount = uploads.filter((u) => u.status === 'uploading').length
 

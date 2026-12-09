@@ -67,6 +67,8 @@ const db = {
       if (t === 'projects') return [projectRow]
       if (t === 'messages') return messageRows
       if (t === 'message_files') return []
+      // sendMessage asks whether files are waiting (what the files event is for).
+      if (t === 'session_files') return []
       throw new Error(`fake db: unexpected table ${t}`)
     }
     const q = {

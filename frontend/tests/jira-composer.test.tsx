@@ -255,7 +255,7 @@ test('Jira task… opens the picker over the composer, on that project', async (
   expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(2)
 })
 
-test('the picker marks a task already in the tray, and not a failed one', async () => {
+test('the picker marks a task already waiting in the tray, and not a failed one', async () => {
   await mount(
     props({
       attachments: withJira({
@@ -273,8 +273,8 @@ test('the picker marks a task already in the tray, and not a failed one', async 
 
   const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
   const byKey = (key: string) => options.find((o) => o.dataset.key === key)
-  expect(byKey('AB-1')?.textContent).toContain('jira.picker.inTray')
-  expect(byKey('AB-2')?.textContent).not.toContain('jira.picker.inTray')
+  expect(byKey('AB-1')?.textContent).toContain('jira.picker.waiting')
+  expect(byKey('AB-2')?.textContent).not.toContain('jira.picker.waiting')
 })
 
 test('Attach in the picker hands the keys to the page and closes the dialog', async () => {

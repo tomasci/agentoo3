@@ -1377,8 +1377,10 @@ for development and tests only (see "Architecture").
   `interrupted` with no `turn` event within ten seconds finishes it as failed
   (or done), delivers whatever finished, and for a `failed` session that sent
   nothing posts its error), `turn` (a turn ended, with how and,
-  when it went wrong, why) and `session` (the title changed, so the topic is
-  renamed). An answer is never taken from the events: on a `turn` event the bot
+  when it went wrong, why), `session` (the title changed, so the topic is
+  renamed) and `telegram_attached` (the task picker attached files, so the topic
+  confirms it: see "Jira tasks from Telegram"). `files` events are for the web
+  composer and are ignored. An answer is never taken from the events: on a `turn` event the bot
   reads the ended turns after the topic's `last_relayed_seq` from the database,
   sends them oldest first, and moves the cursor past each only after its message
   went out. Delivery is best-effort, as for browsers (see "Streaming it out"),
@@ -1395,7 +1397,7 @@ for development and tests only (see "Architecture").
   ready, eight to a page, then an agent; `/sessions` offers any project, then its
   ten most recently active sessions, each marked with its status. A menu left
   idle for 30 minutes expires ("send the command again"). `/mode`, `/auto`,
-  `/code`, `/talk`, `/qa` and `/stop` answer that they work inside a topic, and anything else gets a
+  `/code`, `/talk`, `/qa`, `/stop` and `/task` answer that they work inside a topic, and anything else gets a
   one-line hint. `/app` replies with an "Open agentoo" button, or says to set the
   app link when there is none. Telegram's own command menu lists only `/new`,
   `/sessions`, `/help` and `/app` (with Russian descriptions for Russian
@@ -1420,7 +1422,9 @@ for development and tests only (see "Architecture").
   the agent only answers and changes nothing; in Auto each message is decided as
   described under "Agent modes" above. `/help` and `/start` show the help,
   `/new` and `/sessions` ask to be used in the main chat, `/app` answers with a
-  button that opens this topic's session, and any other slash word, such as
+  button that opens this topic's session (and, when the project has Jira, a
+  second one for the task picker), `/task` opens the task picker (see "Jira
+  tasks from Telegram"), and any other slash word, such as
   `/compact`, is not the bot's to refuse: it goes to the agent as the prompt, as
   typed. A session with no title takes one from the first prompt (one line of
   about 60 characters; the caption or the file name when the prompt was a file),
@@ -1726,12 +1730,51 @@ but not downloaded.
   (`requireSomethingToSend` in `features/sessions/service.ts`). In Auto mode the router
   reads the message plus a line naming what was attached (`features/sessions/router-note.ts`),
   since it sees only text.
+- **What is waiting** is one definition, `waiting` on every file the API returns
+  (`features/attachments/waiting.ts`), so the web composer, the Telegram bot and the
+  empty-send check cannot disagree: the file is ready, not deleted, no turn has announced
+  it, and no message that was sent and is still queued is newer than it (the worker links
+  every unannounced file to the message whose turn it starts, so such a file belongs to
+  that message, not to the next one). It is computed in SQL, to the microsecond, as a
+  `NOT EXISTS` over the session's pending prompts. A client does not poll for it: a
+  `files` session event (no payload; refetch `GET /sessions/{id}/files`) is published when
+  a file is added or deleted, when a message is sent that takes waiting files, when a turn
+  links them to its message or gives them back after failing, and when the attachments GC
+  marks a file missing.
 - **Trying it without Jira.** `tests/jira-fake.ts` is a small fake Jira Cloud; serve its
   `handle` with `Bun.serve` (the file's header has the one-liner) and add a connection
   with site address `http://127.0.0.1:<port>`, email `ann@example.com` and token
   `ATATT3xFakeToken-for-tests_0123456789`. An explicit `http://` site is accepted for
   exactly this. It means the API will call whatever address a connection names, so on a
   shared machine treat adding a connection like adding an SSH key.
+
+## Jira tasks from Telegram
+
+The Jira task picker is a page of the web app (`/projects/{id}/sessions/{id}/jira`)
+that opens inside Telegram as a Mini App, from a `web_app` button. It attaches tasks
+through the ordinary `POST /sessions/{id}/jira-issues`, then calls
+**`POST /telegram/sessions/{id}/attached`** with the ids of the files it added. That
+route (`features/telegram/attach-notice.ts`) keeps only ids that are live files of that
+session, publishes a `telegram_attached` event when any remain, and answers 204 either
+way (404 for an unknown session, 400 for a body that is not 1 to 20 uuids). The bot is a
+separate process that already follows the session channel, so the event is how it hears.
+
+- **The confirmation.** On `telegram_attached` the bot posts one message in every topic
+  of the session: "Waiting to go with your next message", then one line per file, a Jira
+  task as `**AB-1234** · summary (Status)` and any other file as its name, capped at ten
+  lines and "+N more". The list is read again (`listFiles`, each file's `waiting`), not
+  taken from the event, so it is what the next message will carry; when nothing waits any
+  more (the user already sent) nothing is posted. It has one **Send now** button
+  (`sn:<topic id>`).
+- **Send now** sends a message with no text in the topic's mode, which takes only what is
+  waiting. The toast says "Sent" and the button is removed. A 400 (nothing is waiting: it
+  was already sent, from here or from the app) says so in a toast and removes the button;
+  anything else is the generic failure toast and leaves the button.
+- **`/task`** in a topic answers with a button that opens the picker for that topic's
+  session, and lists what already waits. A project with no Jira connection is told to set
+  one up (project Settings → Jira); with no public address set (System → Telegram) it is
+  told that instead, since a Mini App needs one. It is topic-only, so it is not in
+  Telegram's command menu, only in `/help`.
 
 ## Commands
 

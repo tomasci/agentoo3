@@ -19,15 +19,17 @@ export function ProjectLayout() {
   const { pathname } = useLocation()
   const { data: projects, isPending } = useProjects()
 
-  // The standalone editor launcher (shared/store/tabs.ts's `isBareShellPath`)
-  // is a child of this route too, but this lookup must not gate it the way it
-  // gates every ordinary page: the launcher already tells an unknown
+  // The bare routes (shared/store/tabs.ts's `isBareShellPath`) are children of
+  // this route too, but this lookup must not gate them the way it gates every
+  // ordinary page: the editor launcher already tells an unknown
   // project/session apart from a healthy one through its own status GET (a
   // 404 there becomes its own message and its own back link), so making it
   // wait on *this* lookup first only bought a second, off-centre "Loading…"
   // above the launcher's own centred one, and — for a project this list
   // genuinely doesn't have — this layout's alert with no way back, in place
-  // of the launcher's own. `useProjects` is still called unconditionally
+  // of the launcher's own. The Jira task picker likewise reads its own
+  // project and session and shows its own failure, with a way out that works
+  // inside Telegram's webview. `useProjects` is still called unconditionally
   // above (rules of hooks); this just skips acting on it.
   if (isBareShellPath(pathname)) return <Outlet />
 
