@@ -53,6 +53,27 @@ export function jiraTasksButton(
   }
 }
 
+/**
+ * "Open in app", and beside it the Jira task picker when the session's project
+ * has Jira (`jira`): the one row every topic keyboard that links to the app
+ * carries, so the picker is wherever "Open in app" is. Empty when the web UI has
+ * no address, since both buttons open a page of it.
+ */
+export function appButtons(
+  publicBaseUrl: string | null,
+  projectId: string,
+  sessionId: string,
+  locale: Locale,
+  jira: boolean,
+): InlineKeyboardButton[] {
+  const open = openInAppButton(publicBaseUrl, projectId, sessionId, locale)
+  if (!open) return []
+  const picker = jira
+    ? jiraTasksButton(publicBaseUrl, projectId, sessionId, locale, 'btn.jiraTasks')
+    : null
+  return picker ? [open, picker] : [open]
+}
+
 /** An "Open in app" button for one session, or nothing when the web UI has no
  * address. What /app answers with inside a topic; `jira` (the project has a
  * Jira connection) adds the task picker's button beside it. */
@@ -63,12 +84,8 @@ export function openSessionKeyboard(
   locale: Locale,
   options: { jira?: boolean } = {},
 ): InlineKeyboardMarkup | undefined {
-  const open = openInAppButton(publicBaseUrl, projectId, sessionId, locale)
-  if (!open) return undefined
-  const jira = options.jira
-    ? jiraTasksButton(publicBaseUrl, projectId, sessionId, locale, 'btn.jiraTasks')
-    : null
-  return { inline_keyboard: [jira ? [open, jira] : [open]] }
+  const row = appButtons(publicBaseUrl, projectId, sessionId, locale, options.jira === true)
+  return row.length > 0 ? { inline_keyboard: [row] } : undefined
 }
 
 /** The one button under the confirmation that tasks were attached: send what is
@@ -119,10 +136,21 @@ export function topicKeyboard(args: {
   publicBaseUrl: string | null
   projectId: string
   sessionId: string
+  /** The project has a Jira connection: the task picker sits beside "Open in app". */
+  jira?: boolean
 }): InlineKeyboardMarkup {
-  const open = openInAppButton(args.publicBaseUrl, args.projectId, args.sessionId, args.locale)
+  const app = appButtons(
+    args.publicBaseUrl,
+    args.projectId,
+    args.sessionId,
+    args.locale,
+    args.jira === true,
+  )
   return {
-    inline_keyboard: [...(open ? [[open]] : []), modeButtons(args.topicId, args.mode, args.locale)],
+    inline_keyboard: [
+      ...(app.length > 0 ? [app] : []),
+      modeButtons(args.topicId, args.mode, args.locale),
+    ],
   }
 }
 
@@ -139,16 +167,25 @@ export function statusKeyboard(args: {
   /** Null when the session's location could not be read: Stop alone is still useful. */
   projectId: string | null
   sessionId: string
+  /** The project has a Jira connection: the task picker sits beside "Open in app".
+   * A task attached while the turn runs goes with the next message. */
+  jira?: boolean
 }): InlineKeyboardMarkup {
   const stop: InlineKeyboardButton = {
     text: t(args.locale, 'btn.stop'),
     callback_data: encodeCallback({ kind: 'stop', topicId: args.topicId }),
   }
-  const open =
+  const app =
     args.projectId === null
-      ? null
-      : openInAppButton(args.publicBaseUrl, args.projectId, args.sessionId, args.locale)
-  return { inline_keyboard: [open ? [stop, open] : [stop]] }
+      ? []
+      : appButtons(
+          args.publicBaseUrl,
+          args.projectId,
+          args.sessionId,
+          args.locale,
+          args.jira === true,
+        )
+  return { inline_keyboard: [[stop, ...app]] }
 }
 
 /** The button under "Compacted into a new session" for a user who does not

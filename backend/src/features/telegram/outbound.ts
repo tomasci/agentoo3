@@ -29,6 +29,7 @@ import type { BotContext } from './context'
 import { deliverMarkdown, sendHtml } from './deliver'
 import { escapeHtml, stripTelegramHtml, topicName, truncateText } from './format'
 import { type Locale, localeOf, t, tHtml } from './i18n'
+import { keyboardHasJira } from './jira-state'
 import { sendNowKeyboard, statusKeyboard, topicKeyboard } from './keyboards'
 import { createKeyedQueue } from './keyed-queue'
 import { MAX_DETAIL_CHARS, outcomeLine } from './outcome'
@@ -154,6 +155,9 @@ interface TurnState {
   promptSeq: Promise<number | null>
   /** The session's project, for the "Open in app" button. Never rejects. */
   projectId: Promise<string | null>
+  /** Whether that project has Jira, for the task picker's button beside it.
+   * Learned once per turn, not on every edit of the status. Never rejects. */
+  jira: Promise<boolean>
 }
 
 /** Where a status message lives. */
@@ -500,6 +504,7 @@ export function createOutbound(ctx: BotContext): Outbound {
         publicBaseUrl: ctx.publicBaseUrl,
         projectId,
         sessionId: status.sessionId,
+        jira: await turn.jira,
       }),
     }
   }
@@ -676,6 +681,15 @@ export function createOutbound(ctx: BotContext): Outbound {
     })
   }
 
+  /** A new turn's project, and whether that project has Jira (false when the
+   * project is not known: no project, no button to put beside it). Both are
+   * started here and awaited where a keyboard is built. */
+  function learnLocation(sessionId: string): Pick<TurnState, 'projectId' | 'jira'> {
+    const projectId = learnProjectId(sessionId)
+    const jira = projectId.then((id) => (id === null ? false : keyboardHasJira(services, log, id)))
+    return { projectId, jira }
+  }
+
   function learnProjectId(sessionId: string): Promise<string | null> {
     return (async () => (await services.sessions.getSessionLocation(sessionId)).projectId)().catch(
       (error) => {
@@ -720,7 +734,7 @@ export function createOutbound(ctx: BotContext): Outbound {
       progress,
       replayed,
       promptSeq,
-      projectId: learnProjectId(sessionId),
+      ...learnLocation(sessionId),
     }
     turns.set(sessionId, turn)
     return turn
@@ -942,6 +956,7 @@ export function createOutbound(ctx: BotContext): Outbound {
         publicBaseUrl: ctx.publicBaseUrl,
         projectId: location.projectId,
         sessionId: topic.sessionId,
+        jira: await keyboardHasJira(services, log, location.projectId),
       })
     } catch (error) {
       log.debug(`No location for session ${topic.sessionId}: ${describeError(error)}`)
@@ -1188,7 +1203,7 @@ export function createOutbound(ctx: BotContext): Outbound {
       progress: rebuilt ?? createProgress(null),
       replayed: null,
       promptSeq: Promise.resolve(promptSeq),
-      projectId: learnProjectId(sessionId),
+      ...learnLocation(sessionId),
     }
     if (rebuilt) {
       // What the database holds now is everything an event handled so far could
