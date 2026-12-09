@@ -53,6 +53,7 @@ export const taskFile = (key: string, id: string, sessionId = 's1'): SessionFile
   lineCount: 20,
   pageCount: null,
   origin: origin(key),
+  waiting: true,
   createdAt: T,
 })
 

@@ -1,45 +1,29 @@
 /**
- * One session's unsent composer state — its text, and the ids of any
- * attachments already sitting in the tray, done, the last time this reader
- * looked at it. An attachment belongs in here, not only in memory: the
- * backend announces every ready session file with no `announced_seq` to the
- * *next* prompt (`session-run.worker.ts`), so a file left in the tray after a
- * reload is still going out with the next message even though the tray that
- * used to show it is gone. `use-session-files.ts`'s tray is the in-memory
- * side of "survives navigating away and back"; this module is what survives
- * a reload.
+ * One session's unsent composer text, kept in localStorage so it survives a
+ * reload as well as navigating away and back.
  *
- * `text` (`hooks/use-session-draft.ts`) and `fileIds` (`hooks/
- * use-session-files.ts`'s tray, written back on every tray change) come from
- * two hooks that know nothing of each other, and can each write at any
- * moment — the tray's own writer, in particular, keeps writing from an
- * upload's `.then()`/`.catch()` whether or not any `SessionPage` is even
- * mounted to see it. `updateDraft` below is what keeps one write from
- * clobbering the other's field: it always reads the *current* stored value
- * first and merges only the field its own caller is changing over it, never
- * replaces the whole record from a snapshot that might already be stale by
- * the time it runs.
+ * Only the text lives here. The attachments waiting for the next message are
+ * the server's to say — every session file carries `waiting`, and the tray
+ * (`hooks/use-session-files.ts`) is built from that list — because a file is
+ * session-wide: whatever is waiting goes with the next message sent from
+ * anywhere, a Telegram topic included, so a copy of its id in this browser
+ * could only ever be out of date. An older build stored `fileIds` next to the
+ * text; those records are still read (the text is kept) and the field is
+ * ignored, and the next write of the session's text replaces the record.
+ *
+ * Still a patch-merging `updateDraft` rather than a bare setter, so a future
+ * field has the place to be added without one writer clobbering another.
  */
 export interface SessionDraft {
   text: string
-  fileIds: string[]
 }
 
-/** A fresh object every call, never a shared singleton: `updateDraft` below
- *  only shallow-copies whatever `readDraft` hands it, so a caller anywhere
- *  that mutated a shared empty draft's `fileIds` array in place — a stray
- *  `.push`, say — would corrupt every future "no draft" read for every
- *  session, not just the one that mutated it. */
 function emptyDraft(): SessionDraft {
-  return { text: '', fileIds: [] }
+  return { text: '' }
 }
 
 function draftKey(sessionId: string): string {
   return `agentoo:draft:${sessionId}`
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
 /**
@@ -47,22 +31,16 @@ function isStringArray(value: unknown): value is string[] {
  * read that throws — bad JSON, storage unavailable — or a value that isn't
  * this exact shape both come back as "no draft" rather than throwing out of a
  * render, the same defensive read `shared/store/tabs.ts` does for the tab row.
+ * Anything beyond `text` (an old build's `fileIds`) is dropped, not validated.
  */
 export function readDraft(sessionId: string): SessionDraft {
   try {
     const raw = localStorage.getItem(draftKey(sessionId))
     if (raw === null) return emptyDraft()
     const parsed: unknown = JSON.parse(raw)
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      typeof (parsed as Partial<SessionDraft>).text !== 'string' ||
-      !isStringArray((parsed as Partial<SessionDraft>).fileIds)
-    ) {
-      return emptyDraft()
-    }
-    const { text, fileIds } = parsed as SessionDraft
-    return { text, fileIds }
+    if (!parsed || typeof parsed !== 'object') return emptyDraft()
+    const { text } = parsed as Partial<SessionDraft>
+    return typeof text === 'string' ? { text } : emptyDraft()
   } catch {
     return emptyDraft()
   }
@@ -73,7 +51,7 @@ export function readDraft(sessionId: string): SessionDraft {
  *  accumulates empty entries for ones the reader has since cleared or sent. */
 function writeDraft(sessionId: string, draft: SessionDraft): void {
   try {
-    if (draft.text === '' && draft.fileIds.length === 0) {
+    if (draft.text === '') {
       localStorage.removeItem(draftKey(sessionId))
       return
     }
@@ -92,13 +70,9 @@ function notify(sessionId: string): void {
 }
 
 /**
- * Notified after every `updateDraft` for this session, whichever of the two
- * writers made it. `hooks/use-session-draft.ts`'s `useSessionDraft` is the
- * one subscriber today (through `useSyncExternalStore`), so a `fileIds`-only
- * write the tray makes reaches it too — without that, a page already
- * rendered would keep showing whatever `text` it read at mount and never
- * notice the tray had changed `fileIds` out from under it, even though nothing
- * here actually reads `fileIds` back through this path yet.
+ * Notified after every `updateDraft` for this session.
+ * `hooks/use-session-draft.ts`'s `useSessionDraft` is the one subscriber today
+ * (through `useSyncExternalStore`).
  */
 export function subscribeDraft(sessionId: string, listener: Listener): () => void {
   let set = listeners.get(sessionId)
@@ -115,9 +89,9 @@ export function subscribeDraft(sessionId: string, listener: Listener): () => voi
 
 /**
  * The one place anything writes a session's draft: reads the current stored
- * value, merges `patch` over it, and writes the result — so a `fileIds`-only
- * patch (the tray) never clobbers a concurrent `text`-only patch (the
- * composer) or vice versa, no matter which one runs last.
+ * value, merges `patch` over it, and writes the result — so a write always
+ * starts from what is stored *now*, never from a snapshot that might already
+ * be stale by the time it runs.
  */
 export function updateDraft(sessionId: string, patch: Partial<SessionDraft>): SessionDraft {
   const next = { ...readDraft(sessionId), ...patch }

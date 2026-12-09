@@ -354,9 +354,15 @@ changes nothing at all.
 An empty tab (the project picker) has nothing to navigate yet, so its sidebar
 is forced closed and empty and the body takes the full width. A session's own
 page is full-bleed instead: its body has no padding, and the page draws its
-own scrolling transcript and composer edge to edge. The editor launcher
-(`features/editor`) skips all of this — no tab bar, no sidebar, no status
-bar — because it opens in its own browser tab, not inside the workspace.
+own scrolling transcript and composer edge to edge. Two routes skip all of
+this — no tab bar, no sidebar, no status bar — and are never a tab of the
+workspace (`isBareShellPath` in `shared/store/tabs.ts`): the editor launcher
+(`features/editor`), which opens in its own browser tab, and the Jira task
+picker page (`features/jira`'s `JiraAttachPage`, at
+`/projects/:id/sessions/:id/jira`), which the Telegram bot opens as a Mini App
+and which pads itself by Telegram's safe areas, since the shell that normally
+does is not there. Its picker is the same `JiraTaskPickerBody` the composer's
+dialog draws, so a change to search, the list or the preview lands in both.
 
 A bell sits at the right-hand end of the tab bar (`features/notifications`,
 mounted once in `TabBar`, after both its `nav`s), the same reasoning as the

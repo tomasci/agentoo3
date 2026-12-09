@@ -8,6 +8,7 @@
 // Formats (the part before the first `:` picks the kind):
 //   m:<topicId>:<a|c|q>      set a topic's mode to Auto / Code / Talk (stored as 'qa')
 //   st:<topicId>             stop the turn running in a topic (the status message's button)
+//   sn:<topicId>             send what is waiting to go with the next message, on its own (the task confirmation's button)
 //   ck:<sessionId>           open the session a compaction produced, here (the note in the old topic)
 //   np:<flow>:<n>            /new: project number n of the snapshot
 //   nq:<flow>:<n>            /new: project page n
@@ -30,6 +31,7 @@ export const MAX_CALLBACK_BYTES = 64
 export type Callback =
   | { kind: 'mode'; topicId: string; mode: RequestedMode }
   | { kind: 'stop'; topicId: string }
+  | { kind: 'sendNow'; topicId: string }
   | { kind: 'compacted'; sessionId: string }
   | { kind: 'newProject'; flow: string; index: number }
   | { kind: 'newPage'; flow: string; page: number }
@@ -72,6 +74,9 @@ export function encodeCallback(callback: Callback): string {
       break
     case 'stop':
       data = `st:${callback.topicId}`
+      break
+    case 'sendNow':
+      data = `sn:${callback.topicId}`
       break
     case 'compacted':
       data = `ck:${callback.sessionId}`
@@ -122,6 +127,13 @@ export function decodeCallback(data: string | undefined): Callback | null {
     // binding, and whose chat it is is checked against the chat it came from.
     if (!UUID.test(first) || second !== undefined) return null
     return { kind: 'stop', topicId: first.toLowerCase() }
+  }
+
+  if (kind === 'sn') {
+    // Like `st:`, the topic id is all it carries: the session, the mode and
+    // whose chat it is all come from the binding and the chat it was pressed in.
+    if (!UUID.test(first) || second !== undefined) return null
+    return { kind: 'sendNow', topicId: first.toLowerCase() }
   }
 
   if (kind === 'ck') {

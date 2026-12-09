@@ -1,3 +1,4 @@
+export { JiraAttachPage } from './components/jira-attach-page'
 export { JiraCard } from './components/jira-card'
 export { JiraPage } from './components/jira-page'
 export { JiraTaskChip, JiraTaskCopyChip } from './components/jira-task-chip'

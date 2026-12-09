@@ -7,7 +7,16 @@ import {
   TriangleAlertIcon,
   XIcon,
 } from 'lucide-react'
-import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIsMobile } from '@/shared/hooks/use-mobile'
 import { cn } from '@/shared/lib/utils'
@@ -118,9 +127,9 @@ function ListSkeleton() {
  * checkbox is the same: a picture of the row's selected state, not a second
  * thing to tab to.
  *
- * A task already waiting in the tray shows ticked and cannot be ticked off
- * here: attaching it again would only hand back the same copy, and taking it
- * out of the tray is the tray chip's job.
+ * A task already waiting for the next message shows ticked and cannot be
+ * ticked off here: attaching it again would only hand back the same copy, and
+ * taking it out is the tray chip's job.
  */
 function IssueRow({
   id,
@@ -175,7 +184,7 @@ function IssueRow({
           <JiraStatusBadge status={issue.status} category={issue.statusCategory} />
           {issue.issueType && <span>{issue.issueType}</span>}
           {issue.assignee && <span className="truncate">{issue.assignee}</span>}
-          {inTray && <Badge variant="secondary">{t('jira.picker.inTray')}</Badge>}
+          {inTray && <Badge variant="secondary">{t('jira.picker.waiting')}</Badge>}
         </div>
       </div>
       {/* The preview pane sits beside the list from `md` up; below that there
@@ -210,7 +219,7 @@ function ListError({
   error: unknown
   projectId: string
   onRetry: () => void
-  onNavigate: () => void
+  onNavigate?: () => void
 }) {
   const { t } = useTranslation()
   const kind = jiraFailureKind(error)
@@ -256,25 +265,125 @@ function ListError({
 }
 
 /**
- * The picker's whole body. Split from `JiraTaskPicker` below so that everything
- * stateful — the search text, the tab, the ticked rows — lives only while the
- * dialog's popup is mounted: closing it, by Cancel, Escape or Attach, throws it
- * all away, and the next open starts clean without a reset to forget to call.
+ * The picker's body is drawn in two places — the composer's dialog and the
+ * Telegram page — and the parts that differ are only the three that belong to a
+ * shell: the title, the description and the footer. A Base UI `DialogTitle`
+ * (and `DialogDescription`) needs the dialog's context to register itself, so
+ * on the page they are the plain elements with the same look. Everything else
+ * — search, tabs, list, preview, keyboard — is one implementation, so a change
+ * to any of it lands in both.
+ */
+export type JiraTaskPickerVariant = 'dialog' | 'page'
+
+function PickerHeader({
+  variant,
+  className,
+  children,
+}: {
+  variant: JiraTaskPickerVariant
+  className?: string
+  children: ReactNode
+}) {
+  return variant === 'dialog' ? (
+    // `pr-12`: room for the dialog's own close button in the corner.
+    <DialogHeader className={cn('gap-3 border-b p-4 pr-12', className)}>{children}</DialogHeader>
+  ) : (
+    <div
+      data-slot="jira-picker-header"
+      className={cn('flex flex-col gap-3 border-b p-4', className)}
+    >
+      {children}
+    </div>
+  )
+}
+
+function PickerTitle({
+  variant,
+  children,
+}: {
+  variant: JiraTaskPickerVariant
+  children: ReactNode
+}) {
+  return variant === 'dialog' ? (
+    <DialogTitle>{children}</DialogTitle>
+  ) : (
+    <h1 data-slot="jira-picker-title" className="font-heading text-base leading-none font-medium">
+      {children}
+    </h1>
+  )
+}
+
+function PickerDescription({
+  variant,
+  children,
+}: {
+  variant: JiraTaskPickerVariant
+  children: ReactNode
+}) {
+  return variant === 'dialog' ? (
+    <DialogDescription className="sr-only">{children}</DialogDescription>
+  ) : (
+    <p className="sr-only">{children}</p>
+  )
+}
+
+function PickerFooter({
+  variant,
+  children,
+}: {
+  variant: JiraTaskPickerVariant
+  children: ReactNode
+}) {
+  return variant === 'dialog' ? (
+    <DialogFooter className="mx-0 mb-0 rounded-b-none md:rounded-b-xl">{children}</DialogFooter>
+  ) : (
+    <div
+      data-slot="jira-picker-footer"
+      className="flex flex-col-reverse gap-2 border-t bg-muted/50 p-4 sm:flex-row sm:justify-end"
+    >
+      {children}
+    </div>
+  )
+}
+
+/**
+ * The picker's whole body, shared by `JiraTaskPicker` below (the composer's
+ * dialog) and the Telegram page (`JiraAttachPage`). Split from the dialog so
+ * that everything stateful — the search text, the tab, the ticked rows — lives
+ * only while its shell is mounted: closing the dialog, by Cancel, Escape or
+ * Attach, throws it all away, and the next open starts clean without a reset to
+ * forget to call.
  *
  * Two panes from `md` up (the list, and the highlighted row's preview beside
  * it); below that a single full-screen pane at a time, the list by default and
  * the preview behind a row's eye button, with a Back button over it.
+ *
+ * What happens after Attach is the shell's: the body only hands over the ticked
+ * keys (`onAttach`), the dialog closes itself, the page swaps this for the
+ * outcome. It renders as a column that fills its parent (`flex-1`/`min-h-0`
+ * panes between a header and a footer), so the shell must be a flex column of
+ * a definite height.
  */
-function PickerBody({
+export function JiraTaskPickerBody({
+  variant,
   projectId,
   inTrayKeys,
   onAttach,
-  onClose,
+  onCancel,
+  onNavigate,
 }: {
+  variant: JiraTaskPickerVariant
   projectId: string
+  /** Keys of the Jira tasks already waiting for the next message, wherever
+   * they were attached from. */
   inTrayKeys: ReadonlySet<string>
+  /** The ticked keys, in the order they were ticked. */
   onAttach: (keys: string[]) => void
-  onClose: () => void
+  /** Cancel in the footer. */
+  onCancel: () => void
+  /** A link out of the body (the settings pages an error state offers) was
+   * followed; the dialog closes itself, the page has nothing to do. */
+  onNavigate?: () => void
 }) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
@@ -373,7 +482,6 @@ function PickerBody({
   const attach = (keys: string[]) => {
     if (keys.length === 0) return
     onAttach(keys)
-    onClose()
   }
   const attachFromList = () => {
     if (selected.size > 0) attach([...selected])
@@ -445,9 +553,9 @@ function PickerBody({
 
   return (
     <>
-      <DialogHeader className="gap-3 border-b p-4 pr-12">
-        <DialogTitle>{t('jira.picker.title')}</DialogTitle>
-        <DialogDescription className="sr-only">{t('jira.picker.description')}</DialogDescription>
+      <PickerHeader variant={variant}>
+        <PickerTitle variant={variant}>{t('jira.picker.title')}</PickerTitle>
+        <PickerDescription variant={variant}>{t('jira.picker.description')}</PickerDescription>
 
         {/* Back, in place of the search and the tabs, while a phone shows the
             preview; the pane it goes back to is the list those two drive. */}
@@ -540,7 +648,7 @@ function PickerBody({
             ))}
           </ToggleGroup>
         </div>
-      </DialogHeader>
+      </PickerHeader>
 
       {/* `grid-rows-[minmax(0,1fr)]`: without it the single row is as tall as
           its content, and the list would grow past the dialog instead of
@@ -555,7 +663,7 @@ function PickerBody({
               error={issues.error}
               projectId={projectId}
               onRetry={() => void issues.refetch()}
-              onNavigate={onClose}
+              onNavigate={onNavigate}
             />
           ) : showSkeleton ? (
             <ListSkeleton />
@@ -654,8 +762,8 @@ function PickerBody({
         </div>
       </div>
 
-      <DialogFooter className="mx-0 mb-0 rounded-b-none md:rounded-b-xl">
-        <Button type="button" variant="outline" onClick={onClose}>
+      <PickerFooter variant={variant}>
+        <Button type="button" variant="outline" onClick={onCancel}>
           {t('common.cancel')}
         </Button>
         <Button type="button" disabled={selected.size === 0} onClick={() => attach([...selected])}>
@@ -663,7 +771,7 @@ function PickerBody({
             ? t('jira.picker.attachCount', { count: selected.size })
             : t('jira.picker.attach')}
         </Button>
-      </DialogFooter>
+      </PickerFooter>
     </>
   )
 }
@@ -691,18 +799,25 @@ export function JiraTaskPicker({
   projectId: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Keys of the Jira tasks already in the tray, whatever their state. */
+  /** Keys of the Jira tasks already waiting for the next message — in this
+   * tab's tray, being saved or saved, or attached from anywhere else. */
   inTrayKeys: ReadonlySet<string>
   onAttach: (keys: string[]) => void
 }) {
+  const close = () => onOpenChange(false)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="top-0 left-0 flex h-dvh max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 sm:max-w-none md:top-1/2 md:left-1/2 md:h-[min(42rem,calc(100dvh-4rem))] md:max-w-5xl md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl">
-        <PickerBody
+        <JiraTaskPickerBody
+          variant="dialog"
           projectId={projectId}
           inTrayKeys={inTrayKeys}
-          onAttach={onAttach}
-          onClose={() => onOpenChange(false)}
+          onAttach={(keys) => {
+            onAttach(keys)
+            close()
+          }}
+          onCancel={close}
+          onNavigate={close}
         />
       </DialogContent>
     </Dialog>

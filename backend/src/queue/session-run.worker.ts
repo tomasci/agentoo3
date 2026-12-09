@@ -826,6 +826,10 @@ async function unstampAnnouncement(
     .set({ announcedSeq: null })
     .where(and(eq(sessionFiles.sessionId, sessionId), eq(sessionFiles.announcedSeq, seq)))
   await db.delete(messageFiles).where(eq(messageFiles.messageId, messageId))
+  // The files are waiting for the next message again, which a client showing
+  // them as sent has to hear about (the earlier `files` event, when the turn
+  // linked them, said the opposite).
+  await publishSessionEvent({ kind: 'files', sessionId })
 }
 
 /**
@@ -1215,6 +1219,9 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     const dto = await messageDto(userRow.id)
     if (dto)
       await publishSessionEvent({ kind: 'message', sessionId, seq: userRow.seq, message: dto })
+    // The same moment, from the files' side: they are announced, so no longer
+    // waiting for the next message. A client showing the waiting ones refetches.
+    await publishSessionEvent({ kind: 'files', sessionId })
   }
 
   const userText = String((userRow.payload as { text?: unknown }).text ?? '')

@@ -160,3 +160,14 @@ export const telegramUserIdParamSchema = z.object({
     .safe()
     .openapi({ param: { name: 'telegramUserId', in: 'path' }, example: 123456789 }),
 })
+
+// --- the Telegram task picker ----------------------------------------------------
+
+export const telegramAttachedBodySchema = z.object({
+  fileIds: z
+    .array(z.string().uuid())
+    .min(1)
+    .max(20)
+    .openapi({ description: 'The session files the picker just attached (from their 201s)' }),
+})
+export type TelegramAttachedBody = z.infer<typeof telegramAttachedBodySchema>

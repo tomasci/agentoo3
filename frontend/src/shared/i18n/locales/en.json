@@ -1951,7 +1951,7 @@
       },
       "listLabel": "Jira tasks",
       "previewRow": "Preview {{key}}",
-      "inTray": "In tray",
+      "waiting": "Waiting",
       "back": "Back to the list",
       "select": "Select",
       "deselect": "Deselect",
@@ -1998,6 +1998,20 @@
       "cancel": "Stop attaching {{key}}",
       "remove": "Remove {{key}}",
       "alreadyInSession": "{{key}} is already in this session (unchanged)"
+    },
+    "attachPage": {
+      "attaching": "Attaching tasks…",
+      "done": "Tasks attached",
+      "doneHint": "They will go with your next message in this session.",
+      "someFailed": "Some tasks could not be attached",
+      "nothingNew": "Nothing new to attach",
+      "nothingNewHint": "These tasks were already in the session.",
+      "saved": "Will go with your next message",
+      "alreadyInSession": "Already in this session, unchanged",
+      "tryAgain": "Try again",
+      "attachMore": "Attach more",
+      "backToSession": "Back to the session",
+      "returning": "Returning to Telegram…"
     }
   }
 }

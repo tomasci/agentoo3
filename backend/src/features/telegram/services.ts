@@ -9,6 +9,7 @@
 // signature stops compiling.
 
 import type * as attachments from '@/features/attachments/service'
+import type * as jira from '@/features/jira/project-settings'
 import type * as projects from '@/features/projects/service'
 import type * as sessions from '@/features/sessions/service'
 import type { subscribeAllSessions } from '@/lib/events'
@@ -71,7 +72,11 @@ export interface BotServices {
     | 'openAutomationDispatches'
   >
   projects: Pick<typeof projects, 'getProject' | 'listProjects'>
-  attachments: Pick<typeof attachments, 'uploadFile'>
+  /** `listFiles` is what the bot reads to say what is waiting to go with the
+   * next message (each file's `waiting`, the one definition every client shows). */
+  attachments: Pick<typeof attachments, 'listFiles' | 'uploadFile'>
+  /** Whether a project has a Jira connection, for the task picker's entry points. */
+  jira: Pick<typeof jira, 'getProjectJira'>
   /** The library's orchestrator agents, the choices of the new-session flow. */
   agents: { listOrchestrators(): Promise<OrchestratorChoice[]> }
   settings: Pick<typeof settings, 'readPollerState' | 'readTelegramSettings' | 'writePollerState'>

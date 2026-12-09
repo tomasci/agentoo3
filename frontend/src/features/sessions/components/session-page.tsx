@@ -219,8 +219,9 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   // `session.data` is known. While it loads, or if it fails, there is simply no
   // Jira option — the one-click file button is what the composer falls back to.
   const projectJira = useProjectJira(session.data?.projectId ?? '')
-  // Attachment ids are rehydrated and kept in sync with the tray entirely
-  // inside this hook now (use-session-files.ts) — see its own comment.
+  // The tray is this tab's own uploads merged with the files the server says
+  // are waiting for the next message (use-session-files.ts) — see its own
+  // comment.
   const uploads = useAttachmentUploads(sessionId)
   const deleteFile = useDeleteSessionFile(sessionId)
   // The composer's own text for this session — see use-session-draft.ts's
@@ -694,11 +695,9 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
     // come back — so the box still held the sent text, the next few keystrokes
     // appended to it, and the late `setText('')` then wiped them. Consistently
     // the first two or three characters of every message after the first.
-    // Clearing the draft's text, together with `clearSent`'s own write
-    // below (via `onSuccess`) clearing the tray's `fileIds` in storage,
-    // removes the draft's localStorage entry entirely once both are empty
-    // (lib/drafts.ts) — a sent prompt leaves nothing behind for a reload to
-    // restore.
+    // Clearing the draft's text removes the draft's localStorage entry
+    // entirely (lib/drafts.ts) — a sent prompt leaves nothing behind for a
+    // reload to restore.
     draft.setText('')
     pinned.current = true
     // Read before the mutation fires, not inside `onSuccess`: by the time a

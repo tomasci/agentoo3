@@ -83,25 +83,32 @@ export function activeTabIdForPath(pathname: string): string {
 }
 
 /**
- * The standalone editor launcher (features/editor's `EditorLauncher`,
- * mounted at this exact path — see project-routes.tsx's
- * `SessionEditorRoute`): opened as its own browser tab, target="_blank",
- * with no app shell around it at all — not even the sidebar or tab bar this
- * module otherwise draws around every route. `RootLayout` renders a bare
- * `<Outlet />` for this path instead of its usual shell (see its own
- * comment), and this predicate is also the guard `projectIdForPath`,
- * `shellModeForPath` and `adoptTab` below use so the launcher can never be
- * picked up as that project's tab even if something calls them directly
- * against this path. The trailing `/?` matters: the router matches
- * `.../editor/` to the very same route as `.../editor` (a link with a
- * stray trailing slash, or one typed by hand), and without it here that
- * form would fall through to the ordinary shell and get adopted as the
- * project's own tab — which then auto-starts the editor and, per the
- * launcher's own redirect effect, hands the *workspace* tab to code-server
- * instead of a disposable one.
+ * The routes that render with no app shell around them at all — not the
+ * sidebar, the tab bar or the status bar this module otherwise draws around
+ * every route. Two of them, both under a session:
+ *
+ * - `.../editor`: features/editor's `EditorLauncher`, mounted at this exact
+ *   path (see project-routes.tsx's `SessionEditorRoute`), opened as its own
+ *   browser tab, target="_blank";
+ * - `.../jira`: features/jira's `JiraAttachPage`, the task picker the Telegram
+ *   bot opens as a Mini App (and a plain browser can open too). It is a
+ *   one-purpose screen inside Telegram's own webview, which already has its
+ *   own header; the workspace chrome around it would only be in the way.
+ *
+ * `RootLayout` renders a bare `<Outlet />` for these paths instead of its
+ * usual shell (see its own comment), and this predicate is also the guard
+ * `projectIdForPath`, `shellModeForPath` and `adoptTab` below use so neither
+ * can ever be picked up as that project's tab even if something calls them
+ * directly against such a path. The trailing `/?` matters: the router matches
+ * `.../editor/` to the very same route as `.../editor` (a link with a stray
+ * trailing slash, or one typed by hand), and without it here that form would
+ * fall through to the ordinary shell and get adopted as the project's own
+ * tab — which for the launcher then auto-starts the editor and, per its own
+ * redirect effect, hands the *workspace* tab to code-server instead of a
+ * disposable one.
  */
 export function isBareShellPath(pathname: string): boolean {
-  return /^\/projects\/[^/]+\/sessions\/[^/]+\/editor\/?$/.test(pathname)
+  return /^\/projects\/[^/]+\/sessions\/[^/]+\/(?:editor|jira)\/?$/.test(pathname)
 }
 
 /**
@@ -116,7 +123,7 @@ export function shellModeForPath(pathname: string): TabKind {
   return 'system'
 }
 
-/** The project a URL is about, if any — never the launcher (see
+/** The project a URL is about, if any — never a bare route (see
  *  `isBareShellPath`), which belongs to no tab at all. */
 export function projectIdForPath(pathname: string): string | null {
   if (isBareShellPath(pathname)) return null
@@ -220,9 +227,10 @@ export function closeTab(tabs: Tab[], id: string): { tabs: Tab[]; activeId: stri
  *
  * The URL has to vouch for the tab and the server has to vouch for the project:
  * adopting a project that is not in `projectIds` would fight with the pruning
- * that removed it, each undoing the other on every render. The launcher
- * (`isBareShellPath`) vouches for nothing at all: opening it in a fresh
- * browser tab must never add, change or reorder the workspace's own tabs.
+ * that removed it, each undoing the other on every render. A bare route
+ * (`isBareShellPath`) vouches for nothing at all: opening one in a fresh
+ * browser tab (or Telegram's webview) must never add, change or reorder the
+ * workspace's own tabs.
  * The row is saved (see `storedTabsAtom`), so whatever it held is the row the
  * next window or reload starts from — not one this window keeps in step with
  * while it stays open.

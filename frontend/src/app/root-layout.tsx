@@ -51,9 +51,10 @@ export function RootLayout() {
 
   const { pathname } = useLocation()
 
-  // The standalone editor launcher (shared/store/tabs.ts's `isBareShellPath`)
-  // opens in its own browser tab, target="_blank", with no app shell around
-  // it at all — not the tab bar, not the sidebar, not the status bar. Split
+  // The bare routes (shared/store/tabs.ts's `isBareShellPath`) — the standalone
+  // editor launcher, which opens in its own browser tab, and the Jira task
+  // picker the Telegram bot opens as a Mini App — have no app shell around
+  // them at all: not the tab bar, not the sidebar, not the status bar. Split
   // into a sibling component rather than branching with an early return
   // here: `Shell`'s own hooks (`useWorkspaceSync`, `useVisualViewport`) must
   // still be called unconditionally on every one of *its* renders, and an
@@ -61,7 +62,7 @@ export function RootLayout() {
   // conditional on `pathname` — a rules-of-hooks violation the moment a
   // reader navigates between a bare and a shelled route without `RootLayout`
   // itself unmounting (the "back to session" link on a launcher error state
-  // does exactly that, in the same tab).
+  // or on the task picker's result does exactly that, in the same tab).
   if (isBareShellPath(pathname)) return <Outlet />
 
   return <Shell />
@@ -89,9 +90,9 @@ function CloseSidebarOnNavigate() {
 /**
  * The app's ordinary chrome — tab bar, sidebar, status bar — around whatever
  * page is showing. Its own component, not inlined into `RootLayout`, so the
- * bare launcher route above skips every one of these hooks rather than only
+ * bare routes above skip every one of these hooks rather than only
  * their rendered output; `useWorkspaceSync` in particular must never run for
- * that route; see shared/store/tabs.ts's `isBareShellPath`.
+ * those routes; see shared/store/tabs.ts's `isBareShellPath`.
  *
  * Built on shadcn's `Sidebar variant="inset"` + `SidebarInset` (dashboard-01):
  * the `SidebarProvider` wrapper and the inset sidebar share one `bg-sidebar`
@@ -180,15 +181,15 @@ function Shell() {
 
       <StatusBar />
 
-      {/* Mounted once, here rather than providers.tsx: the bare editor
-          launcher route (isBareShellPath, above) renders with no Shell at
-          all, and the "Update installed" screen must never show there. */}
+      {/* Mounted once, here rather than providers.tsx: the bare routes
+          (isBareShellPath, above) render with no Shell at all, and the
+          "Update installed" screen must never show there. */}
       <WhatsNewScreen />
 
       {/* Same reasoning: the README drawer (features/updates) that the
           bell's update row and the System → Updates page open has no
-          business on the bare launcher route. Mounted once, here, so both
-          openers share one drawer. */}
+          business on a bare route. Mounted once, here, so both openers share
+          one drawer. */}
       <UpdateReadmeDrawer />
     </SidebarProvider>
   )

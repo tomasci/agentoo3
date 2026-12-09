@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useSetAtom } from 'jotai'
 import { useEffect, useRef, useState } from 'react'
 import { getApiSessionsIdQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsId'
+import { getApiSessionsIdFilesQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsIdFiles'
 import { addReconnectingStreamAtom, removeReconnectingStreamAtom } from '@/shared/store/connection'
 import { appendStreamedMessage, isFetchingOlderPage, newestCachedSeq } from '../lib/message-cache'
 import { parseStreamedMessage } from '../lib/streamed-message'
@@ -41,6 +42,7 @@ export function useSessionStream(sessionId: string, enabled = true) {
   useEffect(() => {
     if (!enabled) return
     const sessionKey = getApiSessionsIdQueryKey({ path: { id: sessionId } })
+    const filesKey = getApiSessionsIdFilesQueryKey({ path: { id: sessionId } })
 
     // Seeded from whatever pagination has already cached — message-cache.ts
     // owns what "cached" means (which page, which shape), so this hook only
@@ -111,6 +113,15 @@ export function useSessionStream(sessionId: string, enabled = true) {
         // The session row carries status, cost and the pending count; refetch
         // rather than patch, so one shape is not maintained in two places.
         void queryClient.invalidateQueries({ queryKey: sessionKey })
+      })
+
+      source.addEventListener('files', () => {
+        // The set of files waiting for the next message changed — one was
+        // added or removed, a message took the waiting ones, a turn linked or
+        // gave them back — from this tab or from anywhere else (the Telegram
+        // task picker, the bot). The composer's tray is that set, so it is
+        // read again rather than patched from the event, which names no file.
+        void queryClient.invalidateQueries({ queryKey: filesKey })
       })
 
       source.addEventListener('error', () => {

@@ -20,6 +20,9 @@ export interface TelegramWebApp {
   isVersionAtLeast(version: string): boolean
   ready(): void
   expand(): void
+  /** Closes the Mini App's webview — what the Jira task picker does once its
+   * tasks are attached, so the reader lands back in the chat. */
+  close(): void
   disableVerticalSwipes(): void
   setHeaderColor(color: string): void
   setBackgroundColor(color: string): void
@@ -42,6 +45,7 @@ function isTelegramWebApp(value: unknown): value is TelegramWebApp {
     typeof candidate.isVersionAtLeast === 'function' &&
     typeof candidate.ready === 'function' &&
     typeof candidate.expand === 'function' &&
+    typeof candidate.close === 'function' &&
     typeof backButton === 'object' &&
     backButton !== null &&
     typeof backButton.show === 'function'
