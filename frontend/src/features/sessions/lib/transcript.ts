@@ -20,7 +20,19 @@ export interface ToolResult {
   toolUseId: string
   text: string
   isError: boolean
+  /** The tool's own structured result (`tool_use_result` on the message that
+   * carried it: a patch for an edit, line counts for a read, match counts for
+   * a search). It sits on the message rather than the block, so it can only
+   * be matched to a call when that message answers exactly one — otherwise,
+   * and for anything older that never had it, `undefined`. Untrusted:
+   * `lib/steps.ts` reads every field of it defensively. */
+  structured?: unknown
 }
+
+/** The prompt whose turn wrote a message — see `turnId` on the message
+ * schema. `undefined` (a payload from before the field existed) reads as
+ * `null`, same as a message written outside any turn. */
+export const turnIdOf = (message: SessionMessage): string | null => message.turnId ?? null
 
 /** One entry of a `prompt` message's own `files` array — see `files` on
  * `sessionMessageSchema` in openapi.json. `id`/`mimeType`/`sizeBytes`/`status`
@@ -92,6 +104,9 @@ export type TranscriptNode =
       seq: number
       text: string
       model: string | null
+      /** Carried over from the source message for the same reason `model`
+       * is: the turn this reply closes (see `lib/turns.ts`). */
+      turnId: string | null
       createdAt: string
     }
   | {
@@ -129,6 +144,11 @@ export type TranscriptNode =
        */
       partial: boolean
       children: TranscriptNode[]
+      /** The turn the delegation ran in, off whichever message created the
+       * group — its `task_started`, or for a partial group the orphaned child
+       * that made it (the same turn either way: a delegation never outlives
+       * the turn that started it into another one's messages). */
+      turnId: string | null
       createdAt: string
     }
 
@@ -271,7 +291,12 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
    * relocating it once its real parent is known would just trade the jump
    * this function exists to remove for a different one.
    */
-  function partialGroupFor(toolUseId: string, seq: number, createdAt: string): TaskNode {
+  function partialGroupFor(
+    toolUseId: string,
+    seq: number,
+    createdAt: string,
+    turnId: string | null,
+  ): TaskNode {
     const existing = groups.get(toolUseId)
     if (existing) return existing
     const group: TaskNode = {
@@ -287,6 +312,7 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
       progress: null,
       partial: true,
       children: [],
+      turnId,
       createdAt,
     }
     groups.set(toolUseId, group)
@@ -302,9 +328,10 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
     parentToolUseId: string | null,
     seq: number,
     createdAt: string,
+    turnId: string | null,
   ): TranscriptNode[] => {
     if (!parentToolUseId || skipped.has(parentToolUseId)) return roots
-    return partialGroupFor(parentToolUseId, seq, createdAt).children
+    return partialGroupFor(parentToolUseId, seq, createdAt, turnId).children
   }
 
   /**
@@ -322,15 +349,17 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
     taskId: string | undefined,
     seq: number,
     createdAt: string,
+    turnId: string | null,
   ): TaskNode | undefined {
     if (toolUseId)
-      return skipped.has(toolUseId) ? undefined : partialGroupFor(toolUseId, seq, createdAt)
+      return skipped.has(toolUseId) ? undefined : partialGroupFor(toolUseId, seq, createdAt, turnId)
     return taskId ? byTaskId.get(taskId) : undefined
   }
 
   for (const message of ordered) {
     const payload = (message.payload ?? {}) as Payload
     const parent = message.parentToolUseId
+    const turnId = turnIdOf(message)
 
     if (message.type === 'prompt') {
       const { mode, decision } = promptModeOf(payload)
@@ -408,6 +437,7 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
         existing.prompt = prompt
         existing.command = command
         existing.createdAt = message.createdAt
+        existing.turnId = turnId ?? existing.turnId
         existing.partial = false
         if (taskId) byTaskId.set(taskId, existing)
         continue
@@ -426,9 +456,10 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
         progress: null,
         partial: false,
         children: [],
+        turnId,
         createdAt: message.createdAt,
       }
-      listFor(parent, message.seq, message.createdAt).push(group)
+      listFor(parent, message.seq, message.createdAt, turnId).push(group)
       if (toolUseId) groups.set(toolUseId, group)
       if (taskId) byTaskId.set(taskId, group)
       continue
@@ -443,7 +474,7 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
     if (payload.subtype === 'task_progress') {
       const taskId = str(payload, 'task_id')
       const toolUseId = str(payload, 'tool_use_id')
-      const group = resolveGroup(toolUseId, taskId, message.seq, message.createdAt)
+      const group = resolveGroup(toolUseId, taskId, message.seq, message.createdAt, turnId)
       if (group) {
         if (taskId) {
           group.taskId = taskId
@@ -487,7 +518,7 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
       const taskId = str(payload, 'task_id')
       const toolUseId = str(payload, 'tool_use_id')
       const status = str(payload, 'status')
-      const group = resolveGroup(toolUseId, taskId, message.seq, message.createdAt)
+      const group = resolveGroup(toolUseId, taskId, message.seq, message.createdAt, turnId)
       if (group) {
         if (taskId) {
           group.taskId = taskId
@@ -504,9 +535,16 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
     // own), so this also has to run before the guard below. The result is
     // attached to the row that made the call rather than discarded with it.
     if (message.type === 'user') {
-      for (const result of toolResultsOf(message)) {
+      const results = toolResultsOf(message)
+      // The structured twin sits on the message, not the block, so it is
+      // only attributable when there is exactly one result for it to be.
+      const structured = results.length === 1 ? payload.tool_use_result : undefined
+      for (const result of results) {
         const owner = toolUseOwners.get(result.toolUseId)
-        if (owner) owner.results[result.toolUseId] = result
+        if (owner) {
+          owner.results[result.toolUseId] =
+            structured === undefined ? result : { ...result, structured }
+        }
       }
       continue
     }
@@ -532,7 +570,7 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
       createdAt: message.createdAt,
     }
     for (const call of toolCallsOf(message)) toolUseOwners.set(call.id, node)
-    listFor(parent, message.seq, message.createdAt).push(node)
+    listFor(parent, message.seq, message.createdAt, turnId).push(node)
   }
 
   markAnswers(roots)
@@ -560,7 +598,17 @@ function markAnswers(roots: TranscriptNode[]): void {
     if (node.kind === 'event') {
       if (node.message.type === 'result') {
         const answer = candidate === -1 ? undefined : roots[candidate]
-        if (answer?.kind === 'event') {
+        // Only a reply from the turn this result closes. Without turn ids
+        // (older rows) position is all there is; with them, a turn stopped
+        // before its result (an interrupt) must not hand its last words to the
+        // next turn's result as that turn's answer.
+        const resultTurn = turnIdOf(node.message)
+        const sameTurn =
+          answer?.kind !== 'event' ||
+          resultTurn === null ||
+          turnIdOf(answer.message) === null ||
+          turnIdOf(answer.message) === resultTurn
+        if (answer?.kind === 'event' && sameTurn) {
           const text = textOf(answer.message)
           if (text) {
             roots[candidate] = {
@@ -569,6 +617,7 @@ function markAnswers(roots: TranscriptNode[]): void {
               seq: answer.seq,
               text,
               model: modelOf(answer.message),
+              turnId: turnIdOf(answer.message),
               createdAt: answer.createdAt,
             }
           }

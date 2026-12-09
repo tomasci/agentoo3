@@ -13,14 +13,8 @@ import { memo, type ReactNode, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { JiraTaskCopyChip } from '@/features/jira'
 import { formatBytes } from '@/features/system'
-import {
-  Code,
-  CopyButton,
-  DefinitionList,
-  Markdown,
-  StatusBadge,
-  type Tone,
-} from '@/shared/components'
+import type { SessionTurn } from '@/shared/api/generated/types/SessionTurn'
+import { Code, CopyButton, Markdown, StatusBadge, type Tone } from '@/shared/components'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
 import {
   Attachment,
@@ -38,7 +32,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 import type { SessionMessage, TurnMode } from '../hooks/use-sessions'
 import { attachmentDescription, isInlineImage, sessionFileUrl } from '../lib/attachments'
-import { formatFullTime, formatTime } from '../lib/format'
+import { formatTime } from '../lib/format'
 import type { ModeDecision } from '../lib/prompt-mode'
 import {
   buildTranscript,
@@ -51,7 +45,11 @@ import {
   thinkingOf,
   toolCallsOf,
 } from '../lib/transcript'
+import { buildFeed } from '../lib/turns'
 import { AttachmentLightbox } from './attachment-lightbox'
+import { Timestamp } from './timestamp'
+import { ToolInput, ToolResultView } from './tool-views'
+import { WorkBlockCard } from './work-block'
 
 type TaskStatus = Extract<TranscriptNode, { kind: 'task' }>['status']
 
@@ -67,11 +65,6 @@ const TASK_TONE: Record<TaskStatus, Tone> = {
   failed: 'danger',
   killed: 'danger',
 }
-
-/** How much of a tool result to show before asking for a click. A Bash call
- * can return megabytes; showing none of it was the bug this fixes, but
- * showing all of it inline would trade one unreadable row for another. */
-const RESULT_CLAMP = 4000
 
 /** How long a compacted-context summary may be before it is folded to a few
  * screen lines behind a "Show more". Counted in characters, like
@@ -128,48 +121,6 @@ function TranscriptDisclosure({
         <div className="grid grid-cols-1 gap-3 border-t p-3">{children}</div>
       </CollapsibleContent>
     </Collapsible>
-  )
-}
-
-function ToolResultView({ result }: { result: ToolResult }) {
-  const { t } = useTranslation()
-  const [expanded, setExpanded] = useState(false)
-  const long = result.text.length > RESULT_CLAMP
-  const shown = expanded || !long ? result.text : `${result.text.slice(0, RESULT_CLAMP)}…`
-
-  const body = (
-    <>
-      {/* The whole result, not the clamped preview with its `…`. */}
-      <Code block wrap copyValue={result.text}>
-        {shown}
-      </Code>
-      {long && (
-        <Button variant="ghost" size="sm" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? t('sessions.transcript.showLess') : t('sessions.transcript.showMore')}
-        </Button>
-      )}
-    </>
-  )
-
-  // is_error is the one channel a reader cannot afford to miss, so it borrows
-  // Alert's destructive variant rather than the plain, unannounced result
-  // block below.
-  if (result.isError) {
-    return (
-      <Alert variant="destructive">
-        <OctagonXIcon />
-        <AlertDescription>{body}</AlertDescription>
-      </Alert>
-    )
-  }
-
-  return (
-    <div className="grid grid-cols-1 gap-1">
-      <span className="text-[0.6875rem] text-muted-foreground uppercase tracking-wide">
-        {t('sessions.transcript.result')}
-      </span>
-      {body}
-    </div>
   )
 }
 
@@ -263,67 +214,6 @@ function MessageBody({
         )
       })}
     </>
-  )
-}
-
-/**
- * A tool's arguments.
- *
- * Most are one or two short fields, and a JSON dump of `{"command": "..."}`
- * hides the one line anybody wants behind punctuation and escaping. Long string
- * values are shown as themselves; anything else falls back to formatted JSON.
- */
-function ToolInput({ input }: { input: unknown }) {
-  const { t } = useTranslation()
-  if (input === null || input === undefined) return null
-
-  if (typeof input === 'object' && !Array.isArray(input)) {
-    const entries = Object.entries(input as Record<string, unknown>)
-    if (entries.length > 0) {
-      return (
-        <DefinitionList
-          layout="stacked"
-          items={entries.map(([key, value]) => ({
-            id: key,
-            term: key,
-            description: (
-              <Code block wrap>
-                {typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
-              </Code>
-            ),
-          }))}
-        />
-      )
-    }
-    // A tool like ListAgents takes nothing: `JSON.stringify({}, null, 2)`
-    // printed a bare `{}`, which reads as a broken call rather than one that
-    // genuinely has no arguments.
-    return (
-      <p className="m-0 text-xs text-muted-foreground italic">
-        {t('sessions.transcript.noArguments')}
-      </p>
-    )
-  }
-
-  return (
-    <Code block wrap>
-      {JSON.stringify(input, null, 2)}
-    </Code>
-  )
-}
-
-/**
- * When a message arrived, quiet enough not to compete with it: short `HH:MM`
- * on the row, the full date on hover. Renders nothing for a message whose
- * `createdAt` is missing or unparsable rather than showing "Invalid Date".
- */
-function Timestamp({ createdAt, className }: { createdAt: string; className?: string }) {
-  const time = formatTime(createdAt)
-  if (!time) return null
-  return (
-    <span className={className} title={formatFullTime(createdAt) ?? undefined}>
-      {time}
-    </span>
   )
 }
 
@@ -839,14 +729,54 @@ function Node({
   )
 }
 
+const NO_TURNS: SessionTurn[] = []
+
+/** A runner error or notice, outside any block: the one thing about a turn
+ * nobody should have to open anything to see. */
+function FeedAlert({ tone, text }: { tone: 'error' | 'notice'; text: string }) {
+  if (tone === 'error') {
+    return (
+      <Alert variant="destructive">
+        <OctagonXIcon />
+        {/* The runner's own message, not markdown and not ours to shorten. */}
+        <AlertDescription className="wrap-anywhere">{text}</AlertDescription>
+      </Alert>
+    )
+  }
+  // Same payload shape as an error but deliberately not the destructive
+  // variant: it is reporting a recovery, not a failure.
+  return (
+    <Alert role="status">
+      <TriangleAlertIcon />
+      <AlertDescription className="wrap-anywhere">{text}</AlertDescription>
+    </Alert>
+  )
+}
+
 function TranscriptView({
   messages,
+  turns = NO_TURNS,
+  sessionStatus = null,
+  workingDir = null,
   sessionId = '',
   projectId = '',
   onRunAsCode,
   runAsCodeDisabled = false,
+  onLoadOlder,
+  loadingOlder = false,
 }: {
   messages: SessionMessage[]
+  /** What the loaded pages and the stream know about each turn — its start,
+   * end and outcome (see `mergeTurns`). Without it every block is judged
+   * from the messages alone, as for a session from before turns were
+   * recorded. */
+  turns?: SessionTurn[]
+  /** The session's own status: a turn with no recorded end only reads as
+   * running while this says something is. */
+  sessionStatus?: string | null
+  /** The directory the agent works in, so the trace shows paths relative to
+   * it. */
+  workingDir?: string | null
   sessionId?: string
   /** Only a compacted-context card needs it, to link back to the source
    * session; without one that card shows the source's name as plain text. */
@@ -858,12 +788,20 @@ function TranscriptView({
   onRunAsCode?: (text: string) => void
   /** Greys the button out while a send is in flight. */
   runAsCodeDisabled?: boolean
+  /** Loads the page before the window, for a block whose turn started above
+   * it. Must be stable, for the same reason as `onRunAsCode`. */
+  onLoadOlder?: () => void
+  loadingOlder?: boolean
 }) {
   const { t } = useTranslation()
   // Keyed on the array identity, which React Query keeps stable between
   // fetches: rebuilding the tree is O(every message in the session), and it was
   // running on every render rather than only when a message arrived.
   const nodes = useMemo(() => buildTranscript(messages), [messages])
+  const feed = useMemo(
+    () => buildFeed({ messages, nodes, turns, sessionStatus, workingDir }),
+    [messages, nodes, turns, sessionStatus, workingDir],
+  )
   const runAsCodeId = useMemo(
     () => (onRunAsCode ? runAsCodeCandidate(nodes) : null),
     [nodes, onRunAsCode],
@@ -885,7 +823,7 @@ function TranscriptView({
 
   return (
     <div className="grid grid-cols-1 gap-2">
-      {nodes.map((node) => (
+      {feed.map((item) => (
         // No `content-visibility` here any more. It bounded the layout cost
         // of the composer's own JS auto-grow, which ran on every keystroke;
         // the composer now auto-grows with CSS `field-sizing: content`
@@ -898,19 +836,36 @@ function TranscriptView({
         // "flickers and jumps" a reader without one sees. The wrapper itself
         // stays: `data-transcript-row` is the contract session-page.tsx's
         // scroll-position compensation selects on inside the scroll
-        // container, one per top-level node, in document order, and only a
-        // top-level node ever carries it.
-        <div key={node.id} data-transcript-row="">
-          <Node
-            node={node}
-            sessionId={sessionId}
-            projectId={projectId}
-            runAsCode={
-              onRunAsCode && node.kind === 'prompt' && node.id === runAsCodeId
-                ? { onRun: () => onRunAsCode(node.text), disabled: runAsCodeDisabled }
-                : undefined
-            }
-          />
+        // container, one per top-level item, in document order, and only a
+        // top-level item ever carries it.
+        <div key={item.key} data-transcript-row="">
+          {item.kind === 'block' ? (
+            <WorkBlockCard
+              block={item.block}
+              sessionId={sessionId}
+              onLoadOlder={item.block.complete ? undefined : onLoadOlder}
+              loadingOlder={loadingOlder}
+            />
+          ) : item.kind === 'alert' ? (
+            <FeedAlert tone={item.tone} text={item.text} />
+          ) : (
+            <Node
+              node={item.node}
+              sessionId={sessionId}
+              projectId={projectId}
+              runAsCode={
+                onRunAsCode && item.node.kind === 'prompt' && item.node.id === runAsCodeId
+                  ? {
+                      onRun: () =>
+                        onRunAsCode(
+                          (item.node as Extract<TranscriptNode, { kind: 'prompt' }>).text,
+                        ),
+                      disabled: runAsCodeDisabled,
+                    }
+                  : undefined
+              }
+            />
+          )}
         </div>
       ))}
     </div>

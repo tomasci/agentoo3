@@ -33,8 +33,9 @@ import type {
 } from '@/shared/api/generated/types/GetApiSessionsIdMessages'
 import type { GetApiSessionsOverviewWindowKey } from '@/shared/api/generated/types/GetApiSessionsOverview'
 import type { PostApiSessionsIdMessagesBody } from '@/shared/api/generated/types/PostApiSessionsIdMessages'
+import type { SessionTurn } from '@/shared/api/generated/types/SessionTurn'
 import { getApiSessionsIdMessagesStatus200Schema } from '@/shared/api/generated/zod/getApiSessionsIdMessagesSchema'
-import { sessionMessagesKey } from '../lib/message-cache'
+import { mergeTurns, sessionMessagesKey } from '../lib/message-cache'
 
 // The 200 response is an array, so a session is its element type.
 export type Session = GetApiProjectsIdSessionsStatus200[number]
@@ -150,11 +151,15 @@ export function useSession(sessionId: string) {
 function selectMessages(data: InfiniteData<GetApiSessionsIdMessagesStatus200, number | undefined>) {
   return {
     messages: data.pages.flatMap((page) => page.messages),
+    // Every page names the turns it touches, and the stream adds to the
+    // newest; see `mergeTurns` for how two reports of one turn are settled.
+    turns: mergeTurns(data.pages),
     hasOlder: data.pages[0]?.hasOlder ?? false,
   }
 }
 
 const NO_MESSAGES: SessionMessage[] = []
+const NO_TURNS: SessionTurn[] = []
 
 export function useSessionMessages(sessionId: string) {
   const query = useInfiniteQuery({
@@ -201,6 +206,7 @@ export function useSessionMessages(sessionId: string) {
 
   return {
     messages: query.data?.messages ?? NO_MESSAGES,
+    turns: query.data?.turns ?? NO_TURNS,
     // The *first* loaded page's own claim (see `selectMessages` above) — raw
     // backend data, not a stop condition. `session-page.tsx` gates on
     // `hasPreviousPage` below instead, which is react-query's own derived

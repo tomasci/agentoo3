@@ -22,7 +22,7 @@ import { resolveAutoMode } from '@/features/sessions/auto-mode'
 import { routerMessage } from '@/features/sessions/router-note'
 import { optionsFor } from '@/features/sessions/runner-options'
 import type { TurnMode } from '@/features/sessions/schema'
-import { messageDto, toMessageDto } from '@/features/sessions/service'
+import { messageDto, toMessageDto, toTurnDto, turnDto } from '@/features/sessions/service'
 import { type TranscriptMessage, titleFor } from '@/features/sessions/titles'
 import {
   COMPACT_CONTEXT_TYPE,
@@ -72,11 +72,17 @@ async function nextSeq(sessionId: string): Promise<number> {
   return row.seq - 1
 }
 
-/** Persist a message, then announce it. Order matters: the row is the record. */
+/**
+ * Persist a message, then announce it. Order matters: the row is the record.
+ *
+ * `turnId` is the prompt whose turn this belongs to (see `messages.turnId`).
+ * Optional only so a caller with no turn — a test, today — can leave it out.
+ */
 export async function appendMessage(
   sessionId: string,
   message: TranscriptMessage,
   who: string,
+  turnId: string | null = null,
 ): Promise<void> {
   const seq = await nextSeq(sessionId)
   const parentToolUseId =
@@ -94,6 +100,7 @@ export async function appendMessage(
         type: message.type,
         parentToolUseId,
         title: titleFor(message, who),
+        turnId,
         payload: message as unknown as Record<string, unknown>,
       }),
     )
@@ -181,7 +188,15 @@ export async function endTurn(
         turnDetail: storedDetail,
       })
       .where(and(eq(messages.id, promptMessageId), isNull(messages.turnEndedAt)))
-      .returning({ sessionId: messages.sessionId, seq: messages.seq })
+      .returning({
+        sessionId: messages.sessionId,
+        id: messages.id,
+        seq: messages.seq,
+        turnStartedAt: messages.turnStartedAt,
+        turnEndedAt: messages.turnEndedAt,
+        turnOutcome: messages.turnOutcome,
+        turnDetail: messages.turnDetail,
+      })
     // The same guard that makes this idempotent also gates the announcement
     // below: a second call finds no open row, so it publishes nothing and a
     // consumer sees one `turn` event per turn, not one per call.
@@ -209,6 +224,9 @@ export async function endTurn(
       outcome,
       detail: storedDetail,
     })
+    // The same moment for the web transcript, which needs the timestamps the
+    // event above does not carry.
+    await publishSessionEvent({ kind: 'turns', sessionId: row.sessionId, turns: [toTurnDto(row)] })
     return true
   } catch (error) {
     logger.error(`Could not record the end of turn ${promptMessageId}: ${String(error)}`)
@@ -749,7 +767,7 @@ export async function recover(
     const sent = await autoContinuationsSincePrompt(sessionId)
     if (sent < MAX_AUTO_CONTINUATIONS) {
       why = recovery.notice(sent + 1, MAX_AUTO_CONTINUATIONS)
-      await appendMessage(sessionId, { type: 'notice', message: why }, who)
+      await appendMessage(sessionId, { type: 'notice', message: why }, who, parentPromptId)
       await enqueueContinuation(sessionId, recovery.instruction, parentPromptId, mode)
       await setStatus(sessionId, 'queued', null)
       await enqueueSessionRun({ sessionId })
@@ -758,7 +776,7 @@ export async function recover(
     // Said in the transcript as well as on the session row: a failure that
     // shows only as a red line on the sessions list is invisible from inside
     // the session, which is where whoever is reading it actually is.
-    await appendMessage(sessionId, { type: 'error', message: recovery.giveUp }, who)
+    await appendMessage(sessionId, { type: 'error', message: recovery.giveUp }, who, parentPromptId)
     await setStatus(sessionId, 'failed', recovery.giveUp)
     return { outcome: 'gave_up', detail: recovery.giveUp }
   } catch (error) {
@@ -851,7 +869,7 @@ async function unstampAnnouncement(
  * that is exactly where the database is least likely to be healthy. Neither
  * may throw out of an already-interrupted turn.
  */
-async function noticeStrandedPrompt(sessionId: string, who: string): Promise<void> {
+async function noticeStrandedPrompt(sessionId: string, who: string, turnId: string): Promise<void> {
   try {
     const [stillPending] = await db
       .select({ id: messages.id })
@@ -867,6 +885,7 @@ async function noticeStrandedPrompt(sessionId: string, who: string): Promise<voi
           'A message arrived while this turn was running and is still waiting. It was not dropped: sending another message picks it up first, before whatever you type next.',
       },
       who,
+      turnId,
     )
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
@@ -1203,6 +1222,15 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     announcement = announcementFor(sessionUploadsDir(sessionId), announced)
   })
 
+  // The turn has started. Best-effort like every publish: a tab that misses
+  // it learns the same from the snapshot /events sends on (re)connect.
+  try {
+    const turn = await turnDto(userRow.id)
+    if (turn) await publishSessionEvent({ kind: 'turns', sessionId, turns: [turn] })
+  } catch (error) {
+    logger.warn(`Session ${sessionId}: could not announce the turn's start: ${String(error)}`)
+  }
+
   // The prompt the browser is holding was published at send time, before any
   // `message_files` row existed, so its `files` is stuck at `[]` until
   // something tells it otherwise — this is that something. Published in the
@@ -1374,7 +1402,12 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
         foldBackgroundCommand(backgroundCommands, message)
       }
 
-      await appendMessage(sessionId, message, attribution(message, tasks, orchestratorName))
+      await appendMessage(
+        sessionId,
+        message,
+        attribution(message, tasks, orchestratorName),
+        userRow.id,
+      )
 
       // The kill for a cancelled tool call can arrive well after this loop
       // has moved on — the incident this covers saw one land seconds after
@@ -1398,7 +1431,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
 
     if (interrupted) {
       if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
-      await noticeStrandedPrompt(sessionId, orchestratorName)
+      await noticeStrandedPrompt(sessionId, orchestratorName, userRow.id)
       verdict = await endTurn(userRow.id, 'interrupted', null)
       await setStatus(sessionId, 'interrupted', null)
       return
@@ -1542,7 +1575,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // An abort surfaces here as a thrown error, but it was asked for.
     if (interrupted) {
       if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
-      await noticeStrandedPrompt(sessionId, orchestratorName)
+      await noticeStrandedPrompt(sessionId, orchestratorName, userRow.id)
       verdict = await endTurn(userRow.id, 'interrupted', null)
       await setStatus(sessionId, 'interrupted', null)
       return
@@ -1583,7 +1616,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // shows up as a red line on the sessions list is invisible from inside the
     // session, which is where someone reading the history actually is.
     if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
-    await appendMessage(sessionId, { type: 'error', message: detail }, orchestratorName)
+    await appendMessage(sessionId, { type: 'error', message: detail }, orchestratorName, userRow.id)
     verdict = await endTurn(userRow.id, 'failed', detail)
     // Anything still pending stays pending. Draining it now would replay the
     // same failure against every queued message in turn.

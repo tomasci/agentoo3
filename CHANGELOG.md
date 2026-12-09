@@ -2,6 +2,15 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.195 — 2026-12-09
+
+### New
+- A session's turn is now one work block under your message instead of a long list of rows. While the agent works, it shows the current step, how many steps so far, how long it has been running, and the agent's own plan progress when it made one. When the turn ends, the same block says how long it worked, how many files it changed, the lines added and removed, and whether the last test run passed. The answer appears below it.
+- Open a block to see every step on one line each: commands, files read, searches, edits with their +/− counts, thinking and delegated work. Open any step to see its full output, the exact diff, or the thinking. Several steps can be open at once, and they stay open while new steps arrive and after the turn finishes.
+
+### Improved
+- Errors that end a turn and the runner's own notices are shown right below the block, so you see them without opening anything.
+
 ## 1.5.194 — 2026-12-09
 
 ### Improved

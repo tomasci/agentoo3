@@ -1,7 +1,8 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
 import { errorSchema } from '@/features/projects/schema'
 import { AppError, errorBody, issuesFor, validationFailed } from '@/lib/errors'
-import { subscribeSession } from '@/lib/events'
+import { type SessionEvent, subscribeSession } from '@/lib/events'
+import { logger } from '@/lib/logger'
 import { createSessionCompaction, getSessionCompaction } from './compaction'
 import {
   createSessionSchema,
@@ -25,6 +26,7 @@ import {
   listMessages,
   listSessions,
   markSessionSeen,
+  recentTurns,
   sendMessage,
   sessionExportFileName,
   updateSession,
@@ -469,9 +471,10 @@ sessionsRouter.get('/sessions/:id/events', async (c) => {
 
   let unsubscribe: (() => void) | null = null
   let heartbeat: ReturnType<typeof setInterval> | null = null
+  let cancelled = false
 
   const stream = new ReadableStream({
-    start(controller) {
+    async start(controller) {
       const encoder = new TextEncoder()
       let open = true
 
@@ -492,9 +495,38 @@ sessionsRouter.get('/sessions/:id/events', async (c) => {
       // also sets how long the browser waits before reconnecting.
       controller.enqueue(encoder.encode('retry: 3000\n: connected\n\n'))
 
+      // Subscribed before the turn snapshot below is read, with anything live
+      // held back until the replay has gone out. A turn's start and end are
+      // announced once (`turns` events) and the backlog replays messages
+      // only, so this ordering is what makes a turn that ends while the tab
+      // connects land in the snapshot (committed before the read) or in the
+      // held events (published after the subscription) — never in neither,
+      // which would leave its block reading "running" until a reload.
+      const held: SessionEvent[] = []
+      let replaying = true
+      const subscription = subscribeSession(id, (event) => {
+        if (replaying) held.push(event)
+        else send(event.kind, event)
+      })
+      unsubscribe = subscription
+
       for (const message of backlog) send('message', { kind: 'message', message })
 
-      unsubscribe = subscribeSession(id, (event) => send(event.kind, event))
+      // Bounded: a Redis that is down never confirms, and the replay above
+      // has already gone out — a stream without live events is still worth
+      // more than one that never finishes opening.
+      await Promise.race([subscription.ready, new Promise((r) => setTimeout(r, 2000))])
+      // Best-effort too: without the snapshot a block can read "running" a
+      // little too long (the browser also checks the session's own status),
+      // which is no reason to refuse the stream.
+      const turnsNow = await recentTurns(id).catch((error: unknown) => {
+        logger.warn(`Could not read the recent turns of session ${id}: ${String(error)}`)
+        return []
+      })
+      if (cancelled) return
+      if (turnsNow.length > 0) send('turns', { kind: 'turns', sessionId: id, turns: turnsNow })
+      replaying = false
+      for (const event of held) send(event.kind, event)
 
       // Well inside the installer's proxy_read_timeout (300s, and
       // proxy_buffering is off), so an idle session is never dropped for being
@@ -509,6 +541,7 @@ sessionsRouter.get('/sessions/:id/events', async (c) => {
       }, 20_000)
     },
     cancel() {
+      cancelled = true
       unsubscribe?.()
       if (heartbeat) clearInterval(heartbeat)
     },

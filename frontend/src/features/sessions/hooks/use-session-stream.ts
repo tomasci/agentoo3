@@ -4,8 +4,13 @@ import { useEffect, useRef, useState } from 'react'
 import { getApiSessionsIdQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsId'
 import { getApiSessionsIdFilesQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsIdFiles'
 import { addReconnectingStreamAtom, removeReconnectingStreamAtom } from '@/shared/store/connection'
-import { appendStreamedMessage, isFetchingOlderPage, newestCachedSeq } from '../lib/message-cache'
-import { parseStreamedMessage } from '../lib/streamed-message'
+import {
+  appendStreamedMessage,
+  appendStreamedTurns,
+  isFetchingOlderPage,
+  newestCachedSeq,
+} from '../lib/message-cache'
+import { parseStreamedMessage, parseStreamedTurns } from '../lib/streamed-message'
 import type { SessionMessage } from './use-sessions'
 
 /**
@@ -107,6 +112,14 @@ export function useSessionStream(sessionId: string, enabled = true) {
         // can never recover from on its own.
         const message = parseStreamedMessage((event as MessageEvent<string>).data)
         if (message) append(message)
+      })
+
+      source.addEventListener('turns', (event) => {
+        // A turn starting or ending, or the snapshot the backend sends as the
+        // stream opens. Not batched with messages: there is one per turn edge,
+        // and a block should stop reading "running" the moment it can.
+        const turns = parseStreamedTurns((event as MessageEvent<string>).data)
+        if (turns) appendStreamedTurns(queryClient, sessionId, turns)
       })
 
       source.addEventListener('status', () => {

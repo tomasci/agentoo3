@@ -88,9 +88,18 @@ function offsetOf(el: HTMLElement, scroller: HTMLElement): number {
  * Returns `null` — no anchor, no compensation, rather than a guess — for a
  * transcript shorter than the viewport (nothing yet qualifies) or before this
  * attribute exists in the tree at all.
+ *
+ * Exported for tests/scroll-anchor.test.ts; nothing else imports it.
  */
-function pickAnchor(el: HTMLElement): { el: HTMLElement; offset: number } | null {
-  const rows = el.querySelectorAll<HTMLElement>('[data-transcript-row]')
+export function pickAnchor(el: HTMLElement): { el: HTMLElement; offset: number } | null {
+  // A row inside an open work block's trace is a candidate too
+  // (`data-transcript-anchor`, work-block.tsx): the block is one top-level row
+  // however tall it is open, and an older page can add steps *inside* it — the
+  // turn it holds started above the window — which pushes the reader's step
+  // down while the block's own top stays put. Anchoring on the step instead
+  // is what keeps "nothing between the anchor and the viewport's bottom edge
+  // changes size" true there as well.
+  const rows = el.querySelectorAll<HTMLElement>('[data-transcript-row], [data-transcript-anchor]')
   const bottomEdge = el.getBoundingClientRect().bottom
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]
@@ -453,6 +462,11 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   // the observer's own callback, well after this render has committed.
   const requestOlderRef = useRef(requestOlder)
   requestOlderRef.current = requestOlder
+  // The same fetch from inside a work block whose turn started above the
+  // loaded window ("Load earlier steps"). Stable through the ref, because
+  // `Transcript` is memoised; `false` because it is a click, like the button
+  // above the transcript, not the sentinel's automatic call.
+  const loadEarlierSteps = useCallback(() => requestOlderRef.current(false), [])
 
   // The zero-height marker rendered immediately before `.loadOlder`, only
   // while `messages.hasPreviousPage` — so the observer disappears with the
@@ -1186,8 +1200,13 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
             )}
             <Transcript
               messages={messages.messages}
+              turns={messages.turns}
+              sessionStatus={data.status}
+              workingDir={data.workingDir}
               sessionId={sessionId}
               projectId={data.projectId}
+              onLoadOlder={messages.hasPreviousPage ? loadEarlierSteps : undefined}
+              loadingOlder={messages.isLoadingOlder}
               // Only once the turn is over: while it is queued or running the
               // message is still pending or being worked on as Talk.
               onRunAsCode={busy ? undefined : runAsCode}

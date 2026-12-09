@@ -101,9 +101,19 @@ const backlog = [
 // export this file does not care about keeps working correctly for whoever
 // else's import resolves to this registration.
 const realService = await import(`${B}/features/sessions/service.ts`)
+/** What `recentTurns` reports for the session; empty unless a test sets it. */
+let turnsNow: Record<string, unknown>[] = []
+/** Held while set: lets a test publish something mid-snapshot. */
+let turnsGate: Promise<void> | null = null
+let turnsAsked: (() => void) | null = null
 mock.module(`${B}/features/sessions/service.ts`, () => ({
   ...realService,
   listMessages: async (_id: string, after: number) => backlog.filter((m) => m.seq > after),
+  recentTurns: async () => {
+    turnsAsked?.()
+    if (turnsGate) await turnsGate
+    return turnsNow
+  },
 }))
 
 const { sessionsRouter } = await import(`${B}/features/sessions/routes.ts`)
@@ -154,6 +164,61 @@ test('the stream replays history before going live', async () => {
   expect(frames.map((f) => f.event)).toEqual(['message', 'message'])
   expect((frames[0]!.data as { message: { seq: number } }).message.seq).toBe(0)
   expect((frames[1]!.data as { message: { seq: number } }).message.seq).toBe(1)
+})
+
+test("after the replay comes the state of the newest turns, so a missed start or end is caught up", async () => {
+  turnsNow = [
+    {
+      id: 'p1',
+      promptSeq: 0,
+      startedAt: '2026-12-09T10:00:00.000Z',
+      endedAt: '2026-12-09T10:02:14.000Z',
+      outcome: 'completed',
+      detail: null,
+    },
+  ]
+  try {
+    const res = await fetch(`${base}/sessions/${SESSION_ID}/events?after=0`)
+    const frames = await readFrames(res.body!, 2)
+    // The one message the client lacks, then the snapshot — before anything live.
+    expect(frames.map((f) => f.event)).toEqual(['message', 'turns'])
+    expect(frames[1]!.data).toEqual({ kind: 'turns', sessionId: SESSION_ID, turns: turnsNow })
+  } finally {
+    turnsNow = []
+  }
+})
+
+test('a turn that ends while the snapshot is being read still arrives, after the snapshot', async () => {
+  // The race the ordering in /events exists for: subscribed first, the read
+  // second, anything live held until the replay is out — so a turn edge
+  // published in between is neither lost nor delivered ahead of the snapshot
+  // it is newer than.
+  let release: () => void = () => {}
+  turnsGate = new Promise<void>((r) => {
+    release = r
+  })
+  const asked = new Promise<void>((r) => {
+    turnsAsked = r
+  })
+  turnsNow = [{ id: 'p1', promptSeq: 0, startedAt: 'a', endedAt: null, outcome: null, detail: null }]
+  try {
+    const res = await fetch(`${base}/sessions/${SESSION_ID}/events?after=1`)
+    const pending = readFrames(res.body!, 2)
+    await asked
+    const ended = { id: 'p1', promptSeq: 0, startedAt: 'a', endedAt: 'b', outcome: 'completed', detail: null }
+    await events.publishSessionEvent({ kind: 'turns', sessionId: SESSION_ID, turns: [ended] } as never)
+    // Give the published event time to reach the held queue before releasing.
+    await new Promise((r) => setTimeout(r, 200))
+    release()
+    const frames = await pending
+    expect(frames.map((f) => f.event)).toEqual(['turns', 'turns'])
+    expect((frames[0]!.data as { turns: { endedAt: unknown }[] }).turns[0]!.endedAt).toBeNull()
+    expect((frames[1]!.data as { turns: { endedAt: unknown }[] }).turns[0]!.endedAt).toBe('b')
+  } finally {
+    turnsGate = null
+    turnsAsked = null
+    turnsNow = []
+  }
 })
 
 test('after= skips what the client already has', async () => {
