@@ -306,6 +306,7 @@ test('"How to update" closes the popover and opens the drawer showing the README
   expect(drawerOpen()).toBe(true)
   const dialog = drawer()
   expect(dialog?.getAttribute('role')).toBe('dialog')
+  expect(dialog?.getAttribute('data-swipe-direction')).toBe('right')
   expect(dialog?.textContent).toContain(en.updates.drawerTitle)
   const h1 = [...(dialog?.querySelectorAll('h1') ?? [])].map((h) => h.textContent?.trim())
   expect(h1).toContain('agentoo')

@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.196 — 2026-12-09
+
+### Fixed
+- The update instructions behind "How to update" (in the notification bell and System → Updates) now open in a panel that slides in from the right, as intended, instead of a sheet rising from the bottom of the screen.
+
 ## 1.5.195 — 2026-12-09
 
 ### New
