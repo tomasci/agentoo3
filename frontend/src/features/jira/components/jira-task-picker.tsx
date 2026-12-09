@@ -544,8 +544,11 @@ function PickerBody({
 
       {/* `grid-rows-[minmax(0,1fr)]`: without it the single row is as tall as
           its content, and the list would grow past the dialog instead of
-          scrolling inside its own pane. */}
-      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+          scrolling inside its own pane. `grid-cols-[minmax(0,1fr)]` is the same
+          fix sideways for the one-pane layout below `md`: an implicit column is
+          `auto`, as wide as the longest unwrapped summary, so titles never
+          truncated and each row's preview button was pushed past the edge. */}
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
         <div className={cn('flex min-h-0 flex-col md:border-r', mobilePreview && 'max-md:hidden')}>
           {showError ? (
             <ListError

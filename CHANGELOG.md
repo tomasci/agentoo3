@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.192 — 2026-12-09
+
+### Improved
+- The Jira task picker now fits narrow windows and phones: long titles are shortened, and each task's preview button stays on screen.
+
 ## 1.5.190 — 2026-12-09
 
 ### New
