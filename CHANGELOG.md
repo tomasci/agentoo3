@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.194 — 2026-12-09
+
+### Improved
+- In Telegram, the 📎 Jira tasks button now sits right next to Open in app wherever that button is in a session topic of a project with Jira: under every answer, on the welcome message and on the status message while the agent works. No need to type /app or /task to reach the task picker.
+
 ## 1.5.193 — 2026-12-09
 
 ### New

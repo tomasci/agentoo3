@@ -21,10 +21,12 @@ import {
   BOT_USERNAME,
   buttonsOf,
   callback,
+  callbackDataOf,
   createContext,
   createFakeClock,
   createFakeTelegram,
   createWorld,
+  ended,
   fileDto,
   htmlProblem,
   jiraFileDto,
@@ -37,9 +39,11 @@ import {
   SESSION2_ID,
   seededRandom,
   sessionDto,
+  statusEvent,
   T0,
   type TgCall,
   topicRow,
+  turnEvent,
   update,
   userRow,
 } from './telegram-bot-harness'
@@ -807,6 +811,107 @@ describe('/app in a topic, with Jira', () => {
 })
 
 // The bot's own send path for a user who typed something is untouched by this feature.
+describe('the picker beside "Open in app" under a topic’s messages', () => {
+  const OPEN = { text: 'Open in app', web_app: { url: APP_URL } }
+  const PICKER = { text: '📎 Jira tasks', web_app: { url: TASK_URL } }
+  /** The keyboard's first row: where "Open in app" is. */
+  const firstRow = (params: Record<string, unknown>) =>
+    (params.reply_markup as { inline_keyboard: unknown[][] }).inline_keyboard[0]
+  const answerOf = (calls: TgCall[]) =>
+    last(calls.filter((c) => c.method === 'sendMessage' && c.params.disable_notification !== true))
+  const statusOf = (calls: TgCall[]) =>
+    last(calls.filter((c) => c.method === 'sendMessage' && c.params.disable_notification === true))
+
+  test('an answer in a Jira project: the picker on the same row as Open in app, modes below', async () => {
+    const s = outboundSetup()
+    s.world.jiraProjects.add(PROJECT_ID)
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'done' })])
+
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+
+    const answer = answerOf(s.tg.calls).params
+    expect(firstRow(answer)).toEqual([OPEN, PICKER])
+    expect(callbackDataOf(answer)).toEqual([`m:${s.a.id}:a`, `m:${s.a.id}:c`, `m:${s.a.id}:q`])
+  })
+
+  test('an answer in a project without Jira: Open in app alone, as before', async () => {
+    const s = outboundSetup()
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'done' })])
+
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+
+    expect(firstRow(answerOf(s.tg.calls).params)).toEqual([OPEN])
+  })
+
+  test('a Jira setup that cannot be read costs only the picker button, not the answer', async () => {
+    const s = outboundSetup()
+    s.world.jiraProjects.add(PROJECT_ID)
+    s.world.failNext('jira.getProjectJira', new Error('database is down'))
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'done' })])
+
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+
+    expect(answerOf(s.tg.calls).params.text).toBe('done')
+    expect(firstRow(answerOf(s.tg.calls).params)).toEqual([OPEN])
+  })
+
+  test('the status message while the agent works: Stop, Open in app and the picker, one row', async () => {
+    const s = outboundSetup()
+    s.world.jiraProjects.add(PROJECT_ID)
+
+    await s.event(statusEvent(SESSION_ID, 'running'))
+
+    expect(statusOf(s.tg.calls).params.reply_markup).toEqual({
+      inline_keyboard: [
+        [{ text: t('en', 'btn.stop'), callback_data: `st:${s.a.id}` }, OPEN, PICKER],
+      ],
+    })
+  })
+
+  test('the status asks once per turn whether there is Jira, not on every edit', async () => {
+    const s = outboundSetup()
+    s.world.jiraProjects.add(PROJECT_ID)
+
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.event(statusEvent(SESSION_ID, 'running'))
+    await s.clock.advance(60_000)
+    await s.outbound.tick()
+    await s.ctx.sender.idle()
+
+    expect(s.world.callsOf('jira.getProjectJira')).toHaveLength(1)
+  })
+
+  test('the status in a project without Jira: Stop and Open in app, as before', async () => {
+    const s = outboundSetup()
+
+    await s.event(statusEvent(SESSION_ID, 'running'))
+
+    expect(statusOf(s.tg.calls).params.reply_markup).toEqual({
+      inline_keyboard: [[{ text: t('en', 'btn.stop'), callback_data: `st:${s.a.id}` }, OPEN]],
+    })
+  })
+
+  test('the keyboard redrawn after a mode switch keeps the picker beside Open in app', async () => {
+    const topic = boundTopic({ mode: 'auto' })
+    const s = await running({ topics: [topic], jira: true })
+
+    await s.deliver(callback(ALICE, `m:${topic.id}:c`, { thread: THREAD }))
+
+    expect(firstRow(last(s.tg.of('editMessageReplyMarkup')).params)).toEqual([OPEN, PICKER])
+  })
+
+  test('no public address: neither button, whatever the Jira setup', async () => {
+    const s = outboundSetup()
+    s.world.jiraProjects.add(PROJECT_ID)
+    s.ctx.publicBaseUrl = null
+    s.world.turns.set(SESSION_ID, [ended(5, { finalText: 'done' })])
+
+    await s.event(turnEvent(SESSION_ID, 5, 'completed'))
+
+    expect(buttonsOf(answerOf(s.tg.calls).params).filter((b) => b.web_app)).toEqual([])
+  })
+})
+
 describe('a typed message in a topic', () => {
   test('still goes through sendMessage with its text, and takes what was waiting', async () => {
     const s = await running({ topics: [boundTopic()], jira: true })

@@ -26,6 +26,7 @@ import { createCompactionLinks } from './compaction-links'
 import type { BotContext } from './context'
 import type { Destination } from './deliver'
 import { type Locale, localeOf, t, tHtml } from './i18n'
+import { keyboardHasJira, projectHasJira } from './jira-state'
 import { jiraTasksButton, openAppKeyboard, openSessionKeyboard, topicKeyboard } from './keyboards'
 import { createLinker } from './link'
 import { createLobby, type LobbyHooks } from './lobby'
@@ -167,6 +168,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
         publicBaseUrl: ctx.publicBaseUrl,
         projectId,
         sessionId: topic.sessionId,
+        jira: await keyboardHasJira(services, log, projectId),
       })
     } catch (error) {
       log.debug(`No keyboard for topic ${topic.id}: ${describeError(error)}`)
@@ -250,7 +252,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     }
     // The task picker's button is an extra: a project whose Jira could not be
     // read still gets the one /app is for.
-    const jira = await projectHasJira(location.projectId).catch((error) => {
+    const jira = await projectHasJira(services, location.projectId).catch((error) => {
       log.warn(`Could not read the Jira setup of ${location.projectId}: ${describeError(error)}`)
       return false
     })
@@ -260,12 +262,6 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       openSessionKeyboard(ctx.publicBaseUrl, location.projectId, topic.sessionId, locale, { jira }),
       'app.session',
     )
-  }
-
-  /** Whether the project has a Jira connection to pick tasks from. Throws what
-   * the service threw: the caller decides whether not knowing is an answer. */
-  async function projectHasJira(projectId: string): Promise<boolean> {
-    return (await services.jira.getProjectJira(projectId)).connectionId !== null
   }
 
   /** /task in a topic: the button that opens the Jira task picker for this
@@ -286,7 +282,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
 
     let jira: boolean
     try {
-      jira = await projectHasJira(location.projectId)
+      jira = await projectHasJira(services, location.projectId)
     } catch (error) {
       log.warn(`Could not read the Jira setup of ${location.projectId}: ${describeError(error)}`)
       await replyHtml(ctx, to, tHtml(locale, 'task.failed'))

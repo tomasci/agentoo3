@@ -22,6 +22,7 @@ import type { BotContext } from './context'
 import { deliverMarkdown } from './deliver'
 import { escapeAttribute, escapeHtml, topicName } from './format'
 import { type Locale, t, tHtml } from './i18n'
+import { keyboardHasJira } from './jira-state'
 import { topicKeyboard, topicLink } from './keyboards'
 import { createKeyedQueue } from './keyed-queue'
 import { replyHtml } from './messaging'
@@ -211,6 +212,7 @@ export function createLinker(ctx: BotContext, hooks: LinkHooks): Linker {
       publicBaseUrl: ctx.publicBaseUrl,
       projectId: project.id,
       sessionId,
+      jira: await keyboardHasJira(services, log, project.id),
     })
     const to = { chatId, threadId: binding.messageThreadId }
     const params = { project: project.name, session: titleOf(request) ?? request.untitled }
