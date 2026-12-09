@@ -24,6 +24,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { I18nextProvider } from 'react-i18next'
 import { buildTranscript } from '../src/features/sessions/lib/transcript'
+import { buildFeed } from '../src/features/sessions/lib/turns'
 import { Transcript } from '../src/features/sessions/components/transcript'
 
 type M = Parameters<typeof Transcript>[0]['messages'][number]
@@ -69,6 +70,17 @@ const turn = () => {
     msg({ type: 'result', title: 'Turn complete', payload: { subtype: 'success' } }),
   ]
 }
+
+/** The top-level items the transcript renders — the feed (lib/turns.ts),
+ *  where a turn's steps are one work block rather than a row each. */
+const feedKinds = (messages: M[]) =>
+  buildFeed({
+    messages,
+    nodes: buildTranscript(messages),
+    turns: [],
+    sessionStatus: null,
+    workingDir: null,
+  }).map((item) => (item.kind === 'node' ? item.node.kind : item.kind))
 
 async function render(messages: M[]) {
   const container = document.createElement('div')
@@ -162,6 +174,15 @@ const ownText = (el: Element) =>
  * (`ui/collapsible`'s own contract), the prompt bubble carries its own text,
  * the answer block holds two children.
  */
+/** A trace row's own disclosure root, found by its label (the trigger's
+ *  title holds the whole of it). */
+const stepRoot = (el: Element, label: string) => {
+  const trigger = triggers(el).find((b) => b.getAttribute('title') === label)
+  const root = trigger?.closest('[data-slot="collapsible"]')
+  if (!root) throw new Error(`no trace row labelled ${JSON.stringify(label)}`)
+  return root as HTMLElement
+}
+
 const isWrapper = (el: Element) =>
   el.tagName === 'DIV' &&
   !el.hasAttribute('data-slot') &&
@@ -172,8 +193,10 @@ const isWrapper = (el: Element) =>
 
 test('the grid holds exactly one child per top-level node, and each holds one node', async () => {
   const messages = turn()
-  const nodes = buildTranscript(messages)
-  expect(nodes.map((node) => node.kind)).toEqual(['prompt', 'task', 'answer', 'event'])
+  const nodes = feedKinds(messages)
+  // The prompt, the turn's work block, and the answer below it — the
+  // delegation and the result went into the block.
+  expect(nodes).toEqual(['prompt', 'block', 'answer'])
 
   const container = await render(messages)
   const rows = [...grid(container).children]
@@ -194,14 +217,16 @@ test('each top-level node sits under its own wrapper, one level below the grid',
   // one level below the grid": deriving the roots by unwrapping a level
   // presumes the wrapper this test exists to prove, and passes just as happily
   // when there is none — it simply unwraps the node root instead and finds its
-  // first child. The two top-level disclosures are named by their own trigger
-  // text; the nested pair is titled differently on purpose.
-  const rootOf = (title: string) => {
-    const trigger = triggers(g).find((b) => b.textContent?.includes(title))
-    if (!trigger) throw new Error(`no disclosure titled ${JSON.stringify(title)}`)
-    return trigger.closest('[data-slot="collapsible"]') as HTMLElement
+  // first child. The work block names itself (`data-work-block`); the prompt
+  // and the answer by their own text.
+  const byText = (text: string, cls: string) => {
+    const el = [...g.querySelectorAll(`div.${cls}`)].find((d) => d.textContent?.includes(text))
+    if (!el) throw new Error(`no ${cls} element holding ${JSON.stringify(text)}`)
+    return el as HTMLElement
   }
-  const roots = ['design the runner', 'Turn complete'].map(rootOf)
+  const block = g.querySelector('[data-work-block]') as HTMLElement | null
+  if (!block) throw new Error('no work block')
+  const roots = [byText('build it', 'ml-auto'), block]
 
   // Wrapped: no node root's parent is the grid itself...
   expect(roots.map((root) => ref(root.parentElement))).not.toContain(ref(g))
@@ -215,16 +240,15 @@ test('each top-level node sits under its own wrapper, one level below the grid',
 
 test('the wrapping did not disturb which node is which, or their order', async () => {
   const container = await render(turn())
-  const [prompt, task, answer, result] = [...grid(container).children].map(
+  const [prompt, block, answer] = [...grid(container).children].map(
     (row) => row.firstElementChild as HTMLElement,
   )
-  if (!prompt || !task || !answer || !result) throw new Error('expected four rows')
+  if (!prompt || !block || !answer) throw new Error('expected three rows')
 
   expect(prompt.textContent).toContain('build it')
-  expect(task.getAttribute('data-slot')).toBe('collapsible')
-  expect(task.textContent).toContain('design the runner')
+  expect(block.getAttribute('data-slot')).toBe('collapsible')
+  expect(block.hasAttribute('data-work-block')).toBe(true)
   expect(answer.textContent).toContain('done')
-  expect(result.getAttribute('data-slot')).toBe('collapsible')
 })
 
 // --- and no wrapper below that -------------------------------------------------
@@ -233,17 +257,17 @@ test('nested rows are NOT wrapped: siblings inside a task group share one parent
   const container = await render(turn())
   await openAll(container)
 
-  const task = [...grid(container).children][1]?.firstElementChild
-  if (!task) throw new Error('no task row')
+  // The delegation's two steps, labelled with what each said.
+  const nested = ['inner a', 'inner b'].map((label) => stepRoot(container, label))
+  expect(nested.map((el) => el.getAttribute('data-slot'))).toEqual(['collapsible', 'collapsible'])
+  const task = stepRoot(container, 'design the runner')
+  expect(nested.map((el) => task.contains(el))).toEqual([true, true])
 
-  const nested = triggers(task)
-    .filter((b) => /nested (one|two)/.test(b.textContent ?? ''))
-    .map((b) => b.closest('[data-slot="collapsible"]') as HTMLElement)
-  expect(nested.map((el) => el?.getAttribute('data-slot'))).toEqual(['collapsible', 'collapsible'])
-
-  const [a, b] = nested
+  const [a, b] = nested.map((el) => el.parentElement)
   if (!a || !b) throw new Error('nested rows missing')
-  // A per-nested-row wrapper would give each its own parent with one child.
+  // Each sits in its own list item, and the two items share one list: no
+  // per-row wrapper of the kind a top-level row gets.
+  expect([a.tagName, b.tagName]).toEqual(['LI', 'LI'])
   expect(ref(a.parentElement)).toBe(ref(b.parentElement))
   expect(a.parentElement?.children.length).toBe(2)
 })
@@ -256,7 +280,7 @@ test('the whole tree contains exactly as many wrappers as there are top-level no
 
   // One per top-level node, counted after opening: nothing the disclosures
   // mounted on the way in added another.
-  expect([...g.children].filter(isWrapper).length).toBe(buildTranscript(messages).length)
+  expect([...g.children].filter(isWrapper).length).toBe(feedKinds(messages).length)
 
   // And none below that. A structural sweep for wrappers over the whole tree
   // is no use — `CollapsibleContent`'s own body is a single-child div too, and
@@ -264,16 +288,20 @@ test('the whole tree contains exactly as many wrappers as there are top-level no
   // (`[data-slot="collapsible"]`) are the one thing that occurs at every depth
   // *and* announces itself, so they can be found without knowing where they
   // are, and each asked whether its parent wraps it alone. Document order: the
-  // task group, its two nested steps, the result.
+  // work block, the delegation row inside it, and its two nested steps.
   const wrapping = [...container.querySelectorAll('[data-slot="collapsible"]')].map((root) => [
-    triggers(root)[0]?.textContent?.includes('nested') ? 'nested' : 'top-level',
+    root.hasAttribute('data-work-block')
+      ? 'block'
+      : triggers(root)[0]?.textContent?.includes('inner')
+        ? 'nested'
+        : 'step',
     root.parentElement ? isWrapper(root.parentElement) : false,
   ])
   expect(wrapping).toEqual([
-    ['top-level', true],
+    ['block', true],
+    ['step', false],
     ['nested', false],
     ['nested', false],
-    ['top-level', true],
   ])
 })
 

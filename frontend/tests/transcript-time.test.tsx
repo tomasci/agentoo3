@@ -111,37 +111,49 @@ const digits = (s: string | null) => s?.replace(/\D/g, '') ?? ''
 const AT = (i: number) => `2026-09-04T1${i}:0${i}:00Z`
 
 // --- 1. every row kind, including nested ones ---------------------------------
+//
+// A turn's steps are rows of its work block's trace. The one-line row carries
+// no time — the trace is a list of what was done — so a step's time is the
+// first thing its opened detail shows, delegated steps included.
 
-test('all four row kinds render a time, nested rows included', async () => {
+/** A trace row (`<li>`) by its label, which the row's trigger carries whole
+ *  as its title. */
+const stepRow = (el: Element, label: string) => {
+  const trigger = triggers(el).find((b) => b.closest('li') && b.getAttribute('title') === label)
+  const row = trigger?.closest('li')
+  if (!row) throw new Error(`no trace row labelled ${JSON.stringify(label)}`)
+  return row as HTMLElement
+}
+
+test('every row kind renders a time: prompt, answer, and each trace row once opened, nested ones included', async () => {
   const container = await render(turn(AT))
   await openAll(container)
 
-  const [prompt, task, answer, result] = rows(container)
-  if (!prompt || !task || !answer || !result) throw new Error('expected four top-level rows')
+  const [prompt, block, answer] = rows(container)
+  if (!prompt || !block || !answer) throw new Error('expected three top-level rows')
 
   // Shapes, so the rest of the assertions are about the row they claim to be.
   expect(prompt.textContent).toContain('build it')
-  expect(task.getAttribute('data-slot')).toBe('collapsible')
+  expect(block.hasAttribute('data-work-block')).toBe(true)
   expect(answer.textContent).toContain('done')
-  expect(result.getAttribute('data-slot')).toBe('collapsible')
 
   expect(times(prompt)).toEqual([hhmm(AT(0))])
   expect(times(answer)).toEqual([hhmm(AT(3))])
-  expect(times(result)).toEqual([hhmm(AT(4))])
 
-  // The task group's own time, then the nested step's — two stamps, in order.
-  expect(task.textContent).toContain('architect: reading schema')
-  expect(times(task)).toEqual([hhmm(AT(1)), hhmm(AT(2))])
+  // The delegation's own time, then its nested step's — two stamps, in order.
+  // The turn's result is no row, so its time is nowhere.
+  expect(block.textContent).toContain('looking')
+  expect(times(block)).toEqual([hhmm(AT(1)), hhmm(AT(2))])
+  expect(times(container)).toEqual([hhmm(AT(0)), hhmm(AT(1)), hhmm(AT(2)), hhmm(AT(3))])
 })
 
 test('the nested row is genuinely inside the task group, not a sibling', async () => {
   const container = await render(turn(AT))
   await openAll(container)
-  const task = rows(container)[1]
-  if (!task) throw new Error('no task row')
 
-  const nested = triggers(task).find((b) => b.textContent?.includes('reading schema'))
-  if (!nested) throw new Error('nested row not rendered')
+  const task = stepRow(container, 'design the runner')
+  const nested = stepRow(container, 'looking')
+  expect(task.contains(nested)).toBe(true)
   expect(times(nested)).toEqual([hhmm(AT(2))])
 })
 
@@ -149,18 +161,26 @@ test('the nested row is not in the DOM until the group is opened, then it is', a
   // `ui/collapsible`'s own Panel (Base UI) unmounts entirely while closed
   // (`keepMounted` defaults to false) rather than staying in the tree with a
   // `hidden` attribute the way the old Ark-based collapsible did — so what
-  // must change on click is presence, not visibility.
+  // must change on click is presence, not visibility. Two levels of it here:
+  // the work block, then the delegation's row inside it.
   const container = await render(turn(AT))
-  const task = rows(container)[1]
-  if (!task) throw new Error('no task row')
+  const block = rows(container)[1]
+  if (!block) throw new Error('no work block')
 
-  expect(task.querySelector(':scope > [data-slot="collapsible-content"]')).toBeNull()
-  expect(triggers(task)[0]?.getAttribute('aria-expanded')).toBe('false')
+  expect(block.querySelector(':scope > [data-slot="collapsible-content"]')).toBeNull()
+  expect(triggers(block)[0]?.getAttribute('aria-expanded')).toBe('false')
+
+  await act(async () => triggers(block)[0]?.click())
+  expect(block.querySelector(':scope > [data-slot="collapsible-content"]')).not.toBeNull()
+  const task = stepRow(container, 'design the runner')
+  const taskRoot = task.firstElementChild as HTMLElement
+  expect(taskRoot.querySelector(':scope > [data-slot="collapsible-content"]')).toBeNull()
+  expect(container.textContent).not.toContain('looking')
 
   await openAll(container)
-  const content = task.querySelector(':scope > [data-slot="collapsible-content"]')
+  const content = taskRoot.querySelector(':scope > [data-slot="collapsible-content"]')
   expect(content).not.toBeNull()
-  expect(content?.textContent).toContain('reading schema')
+  expect(content?.textContent).toContain('looking')
   expect(triggers(task)[0]?.getAttribute('aria-expanded')).toBe('true')
 })
 
@@ -194,8 +214,8 @@ for (const bad of ['', 'not-a-date', 'NaN', '2026-13-45T99:99:99Z', 'Invalid Dat
     expect(container.textContent).not.toContain('null')
     expect(container.textContent).not.toContain('undefined')
 
-    const [prompt, task, answer, result] = rows(container)
-    if (!prompt || !task || !answer || !result) throw new Error('expected four top-level rows')
+    const [prompt, block, answer] = rows(container)
+    if (!prompt || !block || !answer) throw new Error('expected three top-level rows')
 
     // The prompt caption keeps its "you" label and, since this prompt has
     // text, a copy button next to where the timestamp would have gone — no
@@ -208,22 +228,21 @@ for (const bad of ['', 'not-a-date', 'NaN', '2026-13-45T99:99:99Z', 'Invalid Dat
     // timestamp and no model — plus the markdown body.
     expect(answer.children).toHaveLength(2)
 
-    // No meta slot on either disclosure trigger: indicator, [badge,] title.
-    const resultTrigger = triggers(result)[0]
-    const taskTrigger = triggers(task)[0]
-    if (!resultTrigger || !taskTrigger) throw new Error('no trigger')
-    expect([...resultTrigger.children].map(childKind)).toEqual(['indicator', 'text'])
-    expect(resultTrigger.children).toHaveLength(2)
-    // The task trigger also carries its agent badge.
-    expect([...taskTrigger.children].map(childKind)).toEqual(['indicator', 'badge', 'text'])
-    expect(taskTrigger.children).toHaveLength(3)
+    // No opened trace row grew a caption with nothing in it: with no time and
+    // no model there is no caption at all.
+    expect(block.querySelectorAll('li')).toHaveLength(2)
+    expect(block.querySelectorAll('[data-step-caption]')).toHaveLength(0)
+    // And the block header, which would have said how long the turn took,
+    // falls back to saying only that it finished.
+    expect(block.textContent).not.toMatch(/\d+[hms]\b/)
   })
 }
 
 test('one bad createdAt does not suppress the good ones around it', async () => {
   const container = await render(turn((i) => (i === 3 ? 'not-a-date' : AT(i))))
   await openAll(container)
-  expect(times(container)).toEqual([hhmm(AT(0)), hhmm(AT(1)), hhmm(AT(2)), hhmm(AT(4))])
+  // The answer's is the one gone; the turn's result renders no row at all.
+  expect(times(container)).toEqual([hhmm(AT(0)), hhmm(AT(1)), hhmm(AT(2))])
 })
 
 // --- 3. the title attribute ---------------------------------------------------
@@ -261,50 +280,84 @@ test('the title attribute names the same instant as the visible text', async () 
   expect(new RegExp(`\\b(${h24}|${h12})\\b`).test(title)).toBe(true)
 })
 
-// --- 4. a long title must not push the time out ------------------------------
+// --- 4. a long label must not push anything out -------------------------------
 
-test('a very long row title keeps the time after it, both present', async () => {
-  const long = `deploy ${'x'.repeat(600)} finished`
+/** One unrecognised message with a long title: a raw row in a work block (no
+ *  prompt in the window, so the block is the tail of an earlier turn). */
+const longRow = async (long: string) => {
   n = 0
   const container = await render([
     msg({ type: 'assistant', title: long, createdAt: AT(1), payload: { tool: 1 } }),
   ])
+  const block = rows(container)[0]
+  if (!block) throw new Error('no work block')
+  await act(async () => triggers(block)[0]?.click())
+  const trigger = triggers(block).find((b) => b.closest('li'))
+  if (!trigger) throw new Error('no trace row')
+  return { container, trigger }
+}
 
-  const trigger = triggers(container)[0]
-  if (!trigger) throw new Error('no trigger')
+test('a very long row label stays on its one line, and the time is still there once opened', async () => {
+  const long = `deploy ${'x'.repeat(600)} finished`
+  const { container, trigger } = await longRow(long)
 
   const kids = [...trigger.children]
-  // indicator, title, meta — in that order, with nothing dropped.
+  // indicator, label, chevron — nothing dropped, and nothing else on the row.
   expect(kids).toHaveLength(3)
   expect(kids[0]?.tagName.toLowerCase()).toBe('svg')
-  expect(kids[1]?.textContent).toBe(long)
-  expect(kids[2]?.textContent).toBe(hhmm(AT(1)))
+  // Held to a bounded length by the model (lib/steps.ts) — a backend title is
+  // never this long, and the row shows one line of it anyway.
+  expect(kids[1]?.textContent?.startsWith('deploy xxx')).toBe(true)
+  expect(kids[1]?.textContent?.endsWith('…')).toBe(true)
+  expect(kids[2]?.tagName.toLowerCase()).toBe('svg')
+  // The label whole on hover, since the row cuts it to what fits.
+  expect(trigger.getAttribute('title')).toBe(kids[1]?.textContent ?? '')
 
-  // The time is a sibling of the title, not inside it: an overflowing title
-  // with `truncate` would clip anything nested in it.
-  expect(kids[1]?.contains(kids[2] as Node)).toBe(false)
+  await openAll(container)
+  expect(times(container)).toEqual([hhmm(AT(1))])
 })
 
-test('the title and meta trigger slots carry the classes their layout depends on', async () => {
+test('the label and meta row slots carry the classes their layout depends on', async () => {
   // Tailwind's own utility classes are literal strings in this DOM (unlike the
   // CSS-module classes the pre-shadcn design system resolved to nothing under
   // `bun test`), so the layout rule can be checked directly on the rendered
   // element instead of by reading a stylesheet.
-  const long = `deploy ${'x'.repeat(600)} finished`
   n = 0
+  const long = `/srv/${'x'.repeat(600)}/finished.txt`
   const container = await render([
-    msg({ type: 'assistant', title: long, createdAt: AT(1), payload: { tool: 1 } }),
+    msg({
+      type: 'assistant',
+      title: 'orchestrator: Read',
+      createdAt: AT(1),
+      payload: {
+        message: { content: [{ type: 'tool_use', id: 'r', name: 'Read', input: { file_path: long } }] },
+      },
+    }),
+    msg({
+      type: 'user',
+      createdAt: AT(1),
+      payload: { message: { content: [{ type: 'tool_result', tool_use_id: 'r', content: 'a\nb\n' }] } },
+    }),
   ])
-  const trigger = triggers(container)[0]
-  if (!trigger) throw new Error('no trigger')
-  const [, title, meta] = [...trigger.children] as HTMLElement[]
-  if (!title || !meta) throw new Error('expected a title and a meta slot')
+  const block = rows(container)[0]
+  if (!block) throw new Error('no work block')
+  await act(async () => triggers(block)[0]?.click())
+  const trigger = triggers(block).find((b) => b.closest('li'))
+  if (!trigger) throw new Error('no trace row')
+  const [, label, meta] = [...trigger.children] as HTMLElement[]
+  if (!label || !meta) throw new Error('expected a label and a meta slot')
 
   expect(trigger.classList.contains('flex')).toBe(true)
-  expect(title.classList.contains('truncate')).toBe(true)
-  expect(title.classList.contains('min-w-0')).toBe(true)
-  expect(title.classList.contains('flex-1')).toBe(true)
+  expect(label.classList.contains('truncate')).toBe(true)
+  expect(label.classList.contains('min-w-0')).toBe(true)
+  expect(label.classList.contains('flex-1')).toBe(true)
   expect(meta.classList.contains('shrink-0')).toBe(true)
+  // Capped as well, so a long meta cannot squeeze the label to nothing.
+  expect(meta.classList.contains('max-w-[40%]')).toBe(true)
+  expect(meta.classList.contains('truncate')).toBe(true)
+  // The meta is a sibling of the label, not inside it: an overflowing label
+  // with `truncate` would clip anything nested in it.
+  expect(label.contains(meta)).toBe(false)
 })
 
 // --- 5. buildTranscript carries createdAt onto every node kind ----------------
@@ -453,8 +506,10 @@ test('a task nested inside a task carries a time at every depth', async () => {
   ])
   await openAll(container)
 
+  // No prompt in this window: the block is the tail of an earlier turn, and
+  // the outer delegation is its one row.
   const outer = rows(container)[0]
-  if (!outer) throw new Error('no outer task')
-  expect(outer.textContent).toContain('deep step')
+  if (!outer) throw new Error('no work block')
+  expect(outer.textContent).toContain('deep')
   expect(times(outer)).toEqual([hhmm(AT(1)), hhmm(AT(2)), hhmm(AT(3))])
 })

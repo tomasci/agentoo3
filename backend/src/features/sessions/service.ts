@@ -1,4 +1,17 @@
-import { and, count, desc, eq, getTableColumns, gt, gte, inArray, lt, max, sql } from 'drizzle-orm'
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  max,
+  sql,
+} from 'drizzle-orm'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import {
@@ -47,6 +60,7 @@ import type {
   SessionMessagePageDto,
   SessionsOverviewDto,
   SessionsOverviewWindow,
+  SessionTurnDto,
   UpdateSessionInput,
 } from './schema'
 
@@ -67,6 +81,7 @@ export function toMessageDto(row: MessageRow, files: MessageFileDto[] = []): Ses
     type: row.type,
     parentToolUseId: row.parentToolUseId,
     title: row.title,
+    turnId: row.turnId,
     pending: row.pending,
     payload: row.payload,
     files,
@@ -139,6 +154,105 @@ export async function messageDto(messageId: string): Promise<SessionMessageDto |
   if (!row) return null
   const filesByMessage = await filesForMessages([row.id])
   return toMessageDto(row, filesByMessage.get(row.id))
+}
+
+// --- turns ------------------------------------------------------------------
+
+/** The turn columns of a prompt row, and nothing else: a page asks for these
+ * for up to a hundred turns, and a prompt's payload is not needed for any of
+ * them. */
+const turnColumns = {
+  id: messages.id,
+  seq: messages.seq,
+  turnStartedAt: messages.turnStartedAt,
+  turnEndedAt: messages.turnEndedAt,
+  turnOutcome: messages.turnOutcome,
+  turnDetail: messages.turnDetail,
+}
+
+type TurnRow = {
+  id: string
+  seq: number
+  turnStartedAt: Date | null
+  turnEndedAt: Date | null
+  turnOutcome: SessionTurnDto['outcome']
+  turnDetail: string | null
+}
+
+export function toTurnDto(row: TurnRow): SessionTurnDto {
+  return {
+    id: row.id,
+    promptSeq: row.seq,
+    startedAt: row.turnStartedAt?.toISOString() ?? null,
+    endedAt: row.turnEndedAt?.toISOString() ?? null,
+    outcome: row.turnOutcome,
+    detail: row.turnDetail,
+  }
+}
+
+/**
+ * The turns a page of messages touches: every prompt in it, plus every turn
+ * one of its other messages names. The second half is why this exists — a
+ * long turn runs past a page, and the page holding its tail has to be able to
+ * say how long that turn took and how it ended without its prompt.
+ *
+ * Scoped to `sessionId` as well as the ids, so a `turnId` that somehow named
+ * another session's prompt could never pull that session's turn in.
+ */
+async function turnsForRows(sessionId: string, rows: MessageRow[]): Promise<SessionTurnDto[]> {
+  const ids = new Set<string>()
+  for (const row of rows) {
+    if (row.type === 'prompt') ids.add(row.id)
+    else if (row.turnId) ids.add(row.turnId)
+  }
+  if (ids.size === 0) return []
+  const found = await db
+    .select(turnColumns)
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.type, 'prompt'),
+        inArray(messages.id, [...ids]),
+      ),
+    )
+    .orderBy(messages.seq)
+  return found.map(toTurnDto)
+}
+
+/** One prompt's turn, as a page would list it; null when the row is gone. */
+export async function turnDto(promptMessageId: string): Promise<SessionTurnDto | null> {
+  const [row] = await db
+    .select(turnColumns)
+    .from(messages)
+    .where(and(eq(messages.id, promptMessageId), eq(messages.type, 'prompt')))
+    .limit(1)
+  return row ? toTurnDto(row) : null
+}
+
+/**
+ * The newest `limit` turns that have started, newest last.
+ *
+ * Sent to a stream as it connects: a turn that started or ended while the
+ * browser was disconnected announced it on a channel nobody was listening to,
+ * and the message replay that closes the gap only covers messages. Only one
+ * turn runs at a time per session, so the newest few are the only ones a
+ * reconnecting tab can be holding stale.
+ */
+export async function recentTurns(sessionId: string, limit = 20): Promise<SessionTurnDto[]> {
+  const rows = await db
+    .select(turnColumns)
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.type, 'prompt'),
+        isNotNull(messages.turnStartedAt),
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(limit)
+  return rows.reverse().map(toTurnDto)
 }
 
 type SessionRow = typeof sessions.$inferSelect
@@ -1079,7 +1193,11 @@ export async function listMessagePage(
     const hasOlder = rows.length > limit
     const page = rows.slice(0, limit).reverse()
     const filesByMessage = await filesForMessages(page.map((r) => r.id))
-    return { messages: page.map((r) => toMessageDto(r, filesByMessage.get(r.id))), hasOlder }
+    return {
+      messages: page.map((r) => toMessageDto(r, filesByMessage.get(r.id))),
+      turns: await turnsForRows(sessionId, page),
+      hasOlder,
+    }
   }
 
   // Unbounded: `after` mode itself, or neither cursor and no `limit` at all —
@@ -1092,6 +1210,7 @@ export async function listMessagePage(
   const filesByMessage = await filesForMessages(rows.map((r) => r.id))
   return {
     messages: rows.map((r) => toMessageDto(r, filesByMessage.get(r.id))),
+    turns: await turnsForRows(sessionId, rows),
     hasOlder: false,
   }
 }

@@ -147,6 +147,16 @@ const rows = (container: Element) =>
     (row) => row.firstElementChild as HTMLElement,
   )
 
+/** One row of a work block's trace, by its visible label: the `<li>` that
+ *  holds the row's trigger and, once opened, its detail. */
+const stepRow = (container: Element, label: string): HTMLElement => {
+  const row = triggers(container)
+    .filter((b) => b.closest('li') && b.getAttribute('title') === label)
+    .map((b) => b.closest('li'))[0]
+  if (!row) throw new Error(`no trace row labelled ${JSON.stringify(label)}`)
+  return row as HTMLElement
+}
+
 /** Every button whose accessible name (aria-label) is `name`. */
 const named = (el: Element, name: string) =>
   [...el.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === name)
@@ -321,12 +331,15 @@ test('an event row "a\\nb", its thinking, and a delegated task prompt render no 
     }),
   ])
   await openAll(container)
-  const [event, thinking, task] = rows(container)
-  if (!event || !thinking || !task) throw new Error('expected three rows')
+  // No prompt in this window, so all three are steps of one work block whose
+  // turn started above it.
+  const [block] = rows(container)
+  if (!block) throw new Error('expected the work block')
+  expect(block.hasAttribute('data-work-block')).toBe(true)
 
-  expect(event.textContent).toContain('a\nb')
-  expect(thinking.textContent).toContain('c\nd')
-  expect(task.textContent).toContain('e\nf')
+  expect(stepRow(container, 'a').textContent).toContain('a\nb')
+  expect(block.textContent).toContain('c\nd')
+  expect(stepRow(container, 'design').textContent).toContain('e\nf')
   expect(container.querySelectorAll('br')).toHaveLength(0)
 })
 
@@ -335,15 +348,22 @@ test('an event row "a\\nb", its thinking, and a delegated task prompt render no 
 test('prompt, answer and an event row with text each expose exactly one copy button', async () => {
   const container = await render(turn())
   await openAll(container)
-  const [p, event, tools, answer, res] = rows(container)
-  if (!p || !event || !tools || !answer || !res) throw new Error('expected five rows')
+  // The prompt, the turn's work block, the answer below it.
+  const [p, block, answer] = rows(container)
+  if (!p || !block || !answer) throw new Error('expected three rows')
+  expect(rows(container)).toHaveLength(3)
+
+  const event = stepRow(container, 'Reading schema.ts')
+  const tools = [...block.querySelectorAll('li')].find((li) => li !== event)
+  if (!tools) throw new Error('no tool row')
 
   expect(copyButtons(p)).toHaveLength(1)
   expect(copyButtons(event)).toHaveLength(1)
   expect(copyButtons(answer)).toHaveLength(1)
-  // A tool-call-only row and the result row have no text, so no button.
+  // A tool-call-only step has no text, so no button; the turn's result is
+  // bookkeeping and is not a step at all.
   expect(copyButtons(tools)).toHaveLength(0)
-  expect(copyButtons(res)).toHaveLength(0)
+  expect(block.querySelectorAll('li')).toHaveLength(2)
   expect(copyButtons(container)).toHaveLength(3)
 })
 
@@ -374,7 +394,7 @@ test('a task row exposes no copy button; its nested text step has its own', asyn
     }),
   ])
   await openAll(container)
-  const task = only(rows(container), 'task row')
+  const task = stepRow(container, 'design')
   expect(task.textContent).toContain('Design it.')
   expect(copyButtons(container)).toHaveLength(0)
 
@@ -397,9 +417,10 @@ test('a task row exposes no copy button; its nested text step has its own', asyn
   ])
   await openAll(c2)
   const button = only(copyButtons(c2), 'copy button')
-  const nestedTrigger = triggers(c2).find((b) => b.textContent?.includes('nested step'))
-  const nestedRoot = nestedTrigger?.closest('[data-slot="collapsible"]')
+  // The nested step is labelled with what it said.
+  const nestedRoot = stepRow(c2, 'inner').querySelector('[data-slot="collapsible"]')
   expect(nestedRoot?.contains(button)).toBe(true)
+  expect(stepRow(c2, 'design').contains(button)).toBe(true)
 })
 
 test('an attachment-only prompt (empty text) exposes no copy button', async () => {
@@ -432,7 +453,8 @@ async function copiedFrom(row: 'prompt' | 'event' | 'answer', path: 'clipboard' 
   const calls = path === 'exec' ? mockExecCommand() : undefined
   const container = await render(turn())
   await openAll(container)
-  const [p, event, , answer] = rows(container)
+  const [p, , answer] = rows(container)
+  const event = stepRow(container, 'Reading schema.ts')
   const target = { prompt: p, event, answer }[row]
   if (!target) throw new Error(`no ${row} row`)
   const button = only(copyButtons(target), 'copy button')
@@ -464,8 +486,7 @@ test('the event row copy button does not toggle its disclosure', async () => {
   mockWriteText()
   const container = await render(turn())
   await openAll(container)
-  const event = rows(container)[1]
-  if (!event) throw new Error('no event row')
+  const event = stepRow(container, 'Reading schema.ts')
   await click(only(copyButtons(event), 'copy button'))
   expect(triggers(event)[0]?.getAttribute('aria-expanded')).toBe('true')
   // Not nested inside the trigger (a button in a button is invalid HTML).

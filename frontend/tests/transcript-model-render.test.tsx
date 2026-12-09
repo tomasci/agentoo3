@@ -201,7 +201,7 @@ test('an answer with a model but an unparsable time shows the model alone', asyn
 
 // --- collapsed rows ------------------------------------------------------------
 
-test('a collapsed assistant row carries its own model in the trigger', async () => {
+test('a trace row carries its own model in its opened detail, not on the one-line row', async () => {
   n = 0
   const container = await render([
     assistant('claude-opus-5', 'reading the schema'),
@@ -209,17 +209,21 @@ test('a collapsed assistant row carries its own model in the trigger', async () 
     assistant('claude-opus-5', 'still reading'),
   ])
 
-  const [first] = rows(container)
-  if (!first) throw new Error('expected a collapsed row')
+  // No prompt in this window: both are steps of one work block.
+  const [block] = rows(container)
+  if (!block?.hasAttribute('data-work-block')) throw new Error('expected a work block')
+  await openAll(container)
+  const [first] = [...block.querySelectorAll('li')]
+  if (!first) throw new Error('expected a trace row')
   const trigger = triggers(first)[0]
   if (!trigger) throw new Error('no trigger')
-  expect(models(trigger)).toEqual(['claude-opus-5'])
-  // indicator, title, meta — the model went inside the meta slot rather than
-  // adding a fourth child.
-  expect(trigger.children).toHaveLength(3)
+  // The row stays one line — icon, label, chevron — with no model on it…
+  expect(models(trigger)).toEqual([])
+  // …and the model is the first thing its detail says.
+  expect(models(first)).toEqual(['claude-opus-5'])
 })
 
-test('a result row names no model, because nothing produced it', async () => {
+test("the turn's result is not a row at all, so nothing names a model for it", async () => {
   n = 0
   const container = await render([
     msg({ type: 'prompt', payload: { text: 'go' } }),
@@ -227,9 +231,11 @@ test('a result row names no model, because nothing produced it', async () => {
     result(),
   ])
 
-  const resultRow = rows(container)[2]
-  if (!resultRow) throw new Error('expected a result row')
-  expect(labels(resultRow)).toHaveLength(0)
+  // The prompt and its answer: a turn with no steps gets no block, and the
+  // result that closed it is bookkeeping, not a step.
+  expect(rows(container)).toHaveLength(2)
+  expect(models(container)).toEqual(['claude-opus-5'])
+  expect(models(rows(container)[1] as HTMLElement)).toEqual(['claude-opus-5'])
 })
 
 test('a prompt row names no model', async () => {
@@ -279,10 +285,16 @@ test('an orchestrator and its subagent each show their own model, not one hoiste
   // Both, once each, in stream order — not one value repeated onto both rows.
   expect(models(container)).toEqual(['claude-haiku-4-5', 'claude-opus-5'])
 
-  const [, task, answer] = rows(container)
-  if (!task || !answer) throw new Error('expected a task row and an answer row')
-  // The subagent's label lives inside the group it belongs to.
+  const [, block, answer] = rows(container)
+  if (!block || !answer) throw new Error('expected a work block and an answer row')
+  // The subagent's label lives inside the delegation it belongs to, in the
+  // turn's block; the orchestrator's on the answer below it.
+  const task = [...block.querySelectorAll('li')].find((li) =>
+    li.textContent?.includes('check the capture'),
+  )
+  if (!task) throw new Error('expected the delegation row')
   expect(models(task)).toEqual(['claude-haiku-4-5'])
+  expect(models(block)).toEqual(['claude-haiku-4-5'])
   expect(models(answer)).toEqual(['claude-opus-5'])
 })
 
@@ -341,18 +353,20 @@ test('the model label is not counted as a timestamp, nor the other way round', a
 
 // --- the gap between the two rendering paths -------------------------------------
 
-test('a collapsed assistant row with a model but an unparsable time still shows the model', async () => {
+test('a trace row with a model but an unparsable time still shows the model', async () => {
   // The answer branch renders its meta wrapper when *either* a time or a
-  // model is present. The collapsed branch gates the whole slot on the time
-  // alone, so the same message loses its model here — the row it appears on
-  // should not decide whether the label exists.
+  // model is present; an opened trace row's caption has to follow the same
+  // rule, or the same message would lose its model depending on where it
+  // lands.
   n = 0
   const container = await render([
     assistant('claude-opus-5', 'reading the schema', { createdAt: 'not-a-date' }),
     assistant('claude-opus-5', 'still reading', { createdAt: 'not-a-date' }),
   ])
+  await openAll(container)
 
-  const [first] = rows(container)
-  if (!first) throw new Error('expected a collapsed row')
+  const [first] = [...container.querySelectorAll('li')]
+  if (!first) throw new Error('expected a trace row')
   expect(models(first)).toEqual(['claude-opus-5'])
+  expect(first.textContent).not.toContain('Invalid Date')
 })

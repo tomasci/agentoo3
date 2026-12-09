@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { turnOutcomeEnum } from '@/db/schema'
 import { fileOriginSchema, sessionFileStatusSchema } from '@/features/attachments/schema'
 import { checkBranchName } from '@/lib/branch-name'
 
@@ -277,6 +278,20 @@ export const sessionMessageSchema = z.object({
   // transcript.
   parentToolUseId: z.string().nullable(),
   title: z.string().nullable().openapi({ description: 'Heading for the collapsed row' }),
+  // Optional as well as nullable: a browser still holding JS from before this
+  // field existed must not start rejecting pages, and a new browser talking to
+  // an instance still finishing a rollout gets none at all.
+  turnId: z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .openapi({
+      description:
+        'The prompt whose turn wrote this message (that prompt is listed in the page envelope ' +
+        '`turns`). Null on a prompt itself, on anything written outside a turn, and on every ' +
+        'message stored before turns were recorded per message.',
+    }),
   pending: z.boolean(),
   payload: z.unknown().openapi({ description: 'The SDK message, verbatim' }),
   files: z.array(messageFileSchema).openapi({
@@ -291,8 +306,48 @@ export type SessionMessageDto = z.infer<typeof sessionMessageSchema>
 // A backward page is always handed back ascending, same as the after-mode
 // (whole-transcript) response — one ordering for the whole endpoint, so a
 // client never re-sorts depending on which cursor it used.
+/**
+ * One turn: a prompt being worked on, from the moment a worker claimed it to
+ * the verdict it ended with. Read off the prompt row's own turn columns (see
+ * db/schema.ts), so the transcript can show how long a turn took and how it
+ * ended without the prompt itself being in the loaded window.
+ */
+export const sessionTurnSchema = z
+  .object({
+    id: z.string().uuid().openapi({ description: 'The prompt message this turn answered' }),
+    promptSeq: z.number().int(),
+    startedAt: z.string().nullable().openapi({
+      description: 'When a worker claimed the prompt. Null while it is still waiting.',
+    }),
+    endedAt: z.string().nullable().openapi({
+      description: 'When the turn ended. Null while it runs, or before it started.',
+    }),
+    outcome: z
+      .enum(turnOutcomeEnum.enumValues)
+      .nullable()
+      .openapi({
+        description:
+          "How the turn ended. 'continuing' and 'drained' are followed by another turn on the " +
+          'same session; everything else is that conversation coming to rest.',
+      }),
+    detail: z.string().nullable().openapi({
+      description: 'Why it ended the way it did, in a sentence, when there is something to say.',
+    }),
+  })
+  .openapi('SessionTurn')
+export type SessionTurnDto = z.infer<typeof sessionTurnSchema>
+
 export const messagePageSchema = z.object({
   messages: z.array(sessionMessageSchema),
+  // Optional for the same rollout reason as `turnId` above.
+  turns: z
+    .array(sessionTurnSchema)
+    .optional()
+    .openapi({
+      description:
+        'Every turn this page touches: the prompts in it, and the turns its other messages ' +
+        'name in `turnId` — including a turn whose prompt is older than the page.',
+    }),
   hasOlder: z.boolean().openapi({
     description:
       'Whether messages exist below the oldest one in this page, i.e. there is another ' +

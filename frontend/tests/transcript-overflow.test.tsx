@@ -35,6 +35,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { I18nextProvider } from 'react-i18next'
 import { buildTranscript } from '../src/features/sessions/lib/transcript'
+import { buildFeed } from '../src/features/sessions/lib/turns'
 import { Transcript } from '../src/features/sessions/components/transcript'
 import en from '../src/shared/i18n/locales/en.json'
 
@@ -226,15 +227,17 @@ const markdownPres = (container: Element) => [...container.querySelectorAll('pre
 test('the fixture reaches every Code site the transcript has', async () => {
   // Guards the two tests below: they assert a property of a set, and a set that
   // silently stopped being populated would pass them without testing anything.
-  // Nine `Code` blocks: three tool-input object values (command, timeout, and
-  // the failing call's own command), one array input, two results (plain and
-  // is_error), the shell command, and two payload dumps — the `mystery`
-  // message and, less obviously, the turn's `result` row, whose
-  // `{ subtype: 'success' }` is nothing MessageBody recognises either.
+  // Eight `Code` blocks, every one inside the turn's work block: two
+  // tool-input object values (the MCP call's command and timeout), the
+  // failing Bash call's command, one array input, two results (plain and
+  // is_error), the shell command, and the `mystery` message's payload dump.
+  // The turn's `result` used to add a ninth (a dump of its payload); it is
+  // bookkeeping, not a step, and no longer renders at all.
   const container = await render(turn())
   await openAll(container)
   const blocks = codeBlocks(container)
-  expect(blocks.length).toBe(9)
+  expect(blocks.length).toBe(8)
+  expect(blocks.every((pre) => pre.closest('[data-work-block]'))).toBe(true)
   // And the no-arguments branch rendered its note instead of an eighth.
   expect(container.textContent ?? '').toMatch(/noArguments|no arguments/i)
 })
@@ -285,15 +288,19 @@ test('a wide markdown table is wrapped in its own scroll box, not left bare', as
 
 test('every top-level row carries data-transcript-row, in document order', async () => {
   const messages = turn()
-  const nodes = buildTranscript(messages)
-  expect(nodes.map((node) => node.kind)).toEqual([
+  // The top-level rows are the feed's, not the tree's: the prompt, the one
+  // block every step of the turn went into, and the answer under it.
+  const nodes = buildFeed({
+    messages,
+    nodes: buildTranscript(messages),
+    turns: [],
+    sessionStatus: null,
+    workingDir: null,
+  })
+  expect(nodes.map((item) => (item.kind === 'node' ? item.node.kind : item.kind))).toEqual([
     'prompt',
-    'event',
-    'task',
-    'task',
-    'event',
+    'block',
     'answer',
-    'event',
   ])
 
   const container = await render(messages)
@@ -314,9 +321,10 @@ test('no nested row carries it, even with every task group open', async () => {
   const before = container.querySelectorAll('[data-transcript-row]').length
   await openAll(container)
 
-  // Opening mounts the nested step and the nested scout group; neither is a
-  // top-level row, and neither may acquire the attribute.
-  expect(container.textContent ?? '').toContain('nested step')
+  // Opening mounts the nested step (labelled with what it said) and the
+  // nested scout group; neither is a top-level row, and neither may acquire
+  // the attribute.
+  expect(container.textContent ?? '').toContain('inner')
   expect(container.textContent ?? '').toContain('look around')
   expect(container.querySelectorAll('[data-transcript-row]').length).toBe(before)
 
@@ -375,23 +383,26 @@ test('every disclosure root refuses to be widened by its own title', async () =>
   for (const root of roots) expect(root.classList.contains('min-w-0')).toBe(true)
 })
 
-test('the tool name wraps anywhere — the one keyword that changes min-content', async () => {
-  // Deliberately `wrap-anywhere` (`overflow-wrap: anywhere`), not
-  // `break-words` (`overflow-wrap: break-word`): the latter permits the same
-  // breaks when painting but is defined not to affect the intrinsic
-  // min-content size, so an MCP tool name (`mcp__server__tool`, a single
-  // unbroken token up to 128 characters) would still contribute its full
-  // length to the grid track and still push the row wide. Only `anywhere`
-  // changes the measurement.
+test("a tool call's row label is cut to one line, so not even an MCP name can widen the row", async () => {
+  // A trace row names its tool call in one line — the tool and the argument
+  // that says what it did — and an MCP tool name (`mcp__server__tool`, a
+  // single unbroken token up to 128 characters) is part of that line. It
+  // cannot push the row wide because the label is `truncate` (overflow
+  // hidden, clipped with an ellipsis) inside a `min-w-0` flex item: its
+  // min-content contribution is zero, whatever it holds. The whole label is
+  // on the trigger's title for hover.
   const container = await render(turn())
   await openAll(container)
-  const toolNames = [...container.querySelectorAll('span')].filter((el) =>
-    /^(mcp__|ArrayInput|Bash|ListAgents)/.test(el.textContent ?? ''),
+  const labels = [...container.querySelectorAll('li button[data-slot="collapsible-trigger"]')].map(
+    (trigger) => trigger.children[1] as HTMLElement,
   )
-  expect(toolNames.length).toBeGreaterThanOrEqual(4)
-  for (const name of toolNames) {
-    expect(name.classList.contains('wrap-anywhere')).toBe(true)
-    expect(name.classList.contains('break-words')).toBe(false)
+  const mcp = labels.find((label) => label.textContent?.includes('do_a_thing_with_a_really_long_name'))
+  if (!mcp) throw new Error('the MCP call has no row')
+  expect(labels.length).toBeGreaterThanOrEqual(4)
+  for (const label of labels) {
+    expect(label.classList.contains('truncate')).toBe(true)
+    expect(label.classList.contains('min-w-0')).toBe(true)
+    expect(label.classList.contains('flex-1')).toBe(true)
   }
 })
 
@@ -487,10 +498,16 @@ const phoneTurns = (): M[] => {
   ]
 }
 
-/** The answer cards, picked out by buildTranscript's own node kinds rather
- *  than by a class, since rows render in node order. */
+/** The answer cards, picked out by the feed's own item kinds rather than by
+ *  a class, since rows render in feed order. */
 const answerRows = (container: Element, messages: M[]) => {
-  const kinds = buildTranscript(messages).map((node) => node.kind)
+  const kinds = buildFeed({
+    messages,
+    nodes: buildTranscript(messages),
+    turns: [],
+    sessionStatus: null,
+    workingDir: null,
+  }).map((item) => (item.kind === 'node' ? item.node.kind : item.kind))
   return [...grid(container).children]
     .filter((_, i) => kinds[i] === 'answer')
     .map((row) => {
@@ -573,13 +590,13 @@ test("a tool input's raw JSON key breaks anywhere", async () => {
   expect(inheritedWrap(term)).toBe('anywhere')
 })
 
-test("an event row's model id is capped and truncated, not left to crush the title", async () => {
-  // `phoneTurns()` carries LONG_MODEL on its answers only; this is the event
-  // row's meta slot, which renders the timestamp plus the model of an
-  // `assistant` message. Uncapped (`shrink-0` alone), Chromium at 390px laid
-  // that meta out 600px wide and squeezed the row title to 0px — so the slot
-  // is pinned to the same `max-w-[40%] truncate` cap as `note`, with the full
-  // id kept reachable in the inner span's tooltip.
+test("a trace row's model id stays off the one-line row, and breaks anywhere where it does show", async () => {
+  // `phoneTurns()` carries LONG_MODEL on its answers only; this is a trace
+  // row's. Laid out on the row itself (as the old per-message rows did, in
+  // their meta slot), Chromium at 390px made it 600px wide and squeezed the
+  // title to 0px. A trace row keeps it off the one line entirely and shows it
+  // in the row's opened detail, where it wraps like any other unbroken run,
+  // with the full id in its tooltip.
   // A private `en` instance (never react-i18next's process-wide default — see
   // tests/transcript-attachments.test.tsx): the tooltip is an interpolated
   // string, and an uninitialised `t()` returns the bare key without the id.
@@ -613,16 +630,13 @@ test("an event row's model id is capped and truncated, not left to crush the tit
       </I18nextProvider>,
     )
   })
-  const trigger = triggers(container).find((b) =>
-    (b.textContent ?? '').includes('orchestrator: running tools'),
-  )
-  if (!trigger) throw new Error('event row not rendered')
-  const model = [...trigger.querySelectorAll('span')].find((el) => el.textContent === LONG_MODEL)
-  if (!model) throw new Error('model id not rendered in the event row')
-  const meta = model.parentElement
-  // The trigger's own trailing slot, not some wrapper further in.
-  expect(meta?.parentElement).toBe(trigger)
-  expect(meta?.classList.contains('max-w-[40%]')).toBe(true)
-  expect(meta?.classList.contains('truncate')).toBe(true)
+  await openAll(container)
+  const row = container.querySelector('li')
+  if (!row) throw new Error('trace row not rendered')
+  const trigger = triggers(row)[0]
+  expect(trigger?.textContent ?? '').not.toContain(LONG_MODEL)
+  const model = [...row.querySelectorAll('span')].find((el) => el.textContent === LONG_MODEL)
+  if (!model) throw new Error('model id not rendered in the opened row')
+  expect(model.classList.contains('wrap-anywhere')).toBe(true)
   expect(model.getAttribute('title')).toBe(`Model: ${LONG_MODEL}`)
 })

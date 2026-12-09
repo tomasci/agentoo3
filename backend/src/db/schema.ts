@@ -248,6 +248,17 @@ export const messages = pgTable(
     // stored so history renders identically without re-deriving it.
     title: text('title'),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    // The prompt whose turn wrote this row, stamped by the worker at insert.
+    // Seq alone cannot say: a message sent mid-turn is a prompt row with a seq
+    // in the middle of the running turn's events, and a background task can
+    // report after its turn closed. Null on a prompt row itself, on anything
+    // written outside a turn, and on every row from before this column.
+    //
+    // No foreign key on purpose: both rows always belong to the same session
+    // and go with it on its cascade, and an ON DELETE action here would need
+    // its own index to keep session deletes from scanning the table per row —
+    // the cost continuesMessageId below documents.
+    turnId: uuid('turn_id'),
 
     // The five columns below are meaningful only on a 'prompt' row — the same
     // "nullable and only meaningful for one type" shape `pending` above and
@@ -296,6 +307,12 @@ export const messages = pgTable(
     index('messages_continues_message_idx')
       .on(t.continuesMessageId)
       .where(sql`${t.continuesMessageId} is not null`),
+    // A session's prompts, newest first: what every stream connect asks for
+    // (recentTurns, sessions/service.ts) and what the Telegram bot's catch-up
+    // reads. Prompts are a sliver of a session's rows, so without this the
+    // walk back over messages_session_seq_key reads every tool call and result
+    // in between, on every connect of every tab. Partial, for the same reason.
+    index('messages_prompt_seq_idx').on(t.sessionId, t.seq).where(sql`${t.type} = 'prompt'`),
   ],
 )
 

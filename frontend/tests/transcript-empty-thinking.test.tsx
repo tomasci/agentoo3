@@ -257,9 +257,13 @@ async function render(messages: M[]) {
 }
 
 const rows = (el: Element) => [...el.querySelectorAll('[data-transcript-row]')]
-const THINKING_HEADER = 'sessions.transcript.thinking'
+/** Thinking is a step of its own in a work block's trace, labelled "Thought"
+ *  (or "Thought for Ns"); this counts those rows. Under cimode the label is
+ *  its key, and the row's trigger carries it whole as its title. */
 const headerCount = (el: Element) =>
-  [...el.querySelectorAll('span')].filter((s) => s.textContent === THINKING_HEADER).length
+  [...el.querySelectorAll('li button[data-slot="collapsible-trigger"]')].filter((b) =>
+    (b.getAttribute('title') ?? '').startsWith('sessions.work.step.thought'),
+  ).length
 
 test('rendered: an empty-thinking message shows no row and no JSON dump', async () => {
   n = 0

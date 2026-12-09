@@ -266,31 +266,51 @@ async function render(messages: M[]) {
 const trigger = (el: Element) =>
   el.querySelector('button[data-slot="collapsible-trigger"]') as HTMLElement
 
-/** The tone dot inside a badge is `StatusDot`'s own `aria-hidden` span — see
- * `shared/components/status-dot.tsx`. Asserted by the class that carries the
- * tone's meaning rather than by a screenshot: `bg-primary` is 'accent',
- * `bg-muted-foreground` is 'neutral', and no row here has any other tone to
- * confuse the two with. */
-const dot = (el: Element) => el.querySelector('[aria-hidden="true"].rounded-full') as HTMLElement
+/** Open every disclosure, including ones that only appear once a parent opens. */
+async function openAll(container: Element) {
+  for (let pass = 0; pass < 5; pass++) {
+    const shut = [
+      ...container.querySelectorAll('button[data-slot="collapsible-trigger"][aria-expanded="false"]'),
+    ] as HTMLElement[]
+    if (shut.length === 0) return
+    for (const b of shut) await act(async () => b.click())
+  }
+  throw new Error('disclosures did not settle open')
+}
 
-test('a fully unknown partial group renders a neutral badge and a translated placeholder, not the running accent', async () => {
+/** The delegation's row in the work block's trace: with no prompt in the
+ * window, everything here is the tail of a turn that started above it. */
+async function delegationRow(container: Element) {
+  const block = container.querySelector('[data-work-block]')
+  if (!block) throw new Error('expected a work block')
+  await act(async () => trigger(block).click())
+  const row = block.querySelector('li')
+  if (!row) throw new Error('expected a trace row')
+  return row as HTMLElement
+}
+
+test('a fully unknown partial group renders a translated placeholder, and claims no agent, prompt or activity', async () => {
   n = 0
   const container = await render([
     msg({ type: 'assistant', parentToolUseId: 'tu1', title: 'architect: reading schema' }),
   ])
-  const row = trigger(container)
+  const row = await delegationRow(container)
+  const rowTrigger = trigger(row)
   const pendingLabel = i18n.t('sessions.transcript.pendingTask')
 
-  expect(row.textContent).toContain(pendingLabel)
-  expect(dot(container)?.classList.contains('bg-muted-foreground')).toBe(true)
-  expect(dot(container)?.classList.contains('bg-primary')).toBe(false)
-  // No prompt section: nothing here claims to know what was asked for.
+  expect(rowTrigger.textContent).toBe(pendingLabel)
+  // No agent named on the row's right, and no spinner: nothing seen says this
+  // is still running, and nothing says who it is.
+  expect(rowTrigger.children).toHaveLength(3)
+  expect(row.querySelector('[data-slot="spinner"]')).toBeNull()
+  // Opened, still no prompt section: nothing here claims to know what was asked for.
+  await openAll(container)
   expect(container.textContent).not.toContain(
     i18n.t('sessions.transcript.delegatedPrompt', { agent: pendingLabel }),
   )
 })
 
-test('a task_progress ping that names the agent switches the row back to the normal running accent', async () => {
+test('a task_progress ping that names the agent gives the row its title and agent', async () => {
   n = 0
   const container = await render([
     msg({ type: 'assistant', parentToolUseId: 'tu1', title: 'architect: reading' }),
@@ -305,8 +325,9 @@ test('a task_progress ping that names the agent switches the row back to the nor
       },
     }),
   ])
-  const row = trigger(container)
-  expect(row.textContent).toContain('architect')
-  expect(row.textContent).toContain('investigate')
-  expect(dot(container)?.classList.contains('bg-primary')).toBe(true)
+  const row = await delegationRow(container)
+  const rowTrigger = trigger(row)
+  const [, label, meta] = [...rowTrigger.children]
+  expect(label?.textContent).toBe('investigate')
+  expect(meta?.textContent).toBe('architect')
 })

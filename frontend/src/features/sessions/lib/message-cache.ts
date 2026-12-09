@@ -1,5 +1,6 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query'
 import type { GetApiSessionsIdMessagesStatus200 } from '@/shared/api/generated/types/GetApiSessionsIdMessages'
+import type { SessionTurn } from '@/shared/api/generated/types/SessionTurn'
 import type { SessionMessage } from '../hooks/use-sessions'
 import { promptModeOf } from './prompt-mode'
 
@@ -65,6 +66,10 @@ function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
   return (
     a.pending === b.pending &&
     a.title === b.title &&
+    // Written once with the row, so normally equal — except across a rolling
+    // deploy, where an instance from before the field existed sends the same
+    // message without it; the copy that has it must not be dropped as a replay.
+    (a.turnId ?? null) === (b.turnId ?? null) &&
     a.type === b.type &&
     a.parentToolUseId === b.parentToolUseId &&
     a.createdAt === b.createdAt &&
@@ -251,4 +256,99 @@ export function appendStreamedMessage(
     pages[lastIndex] = { ...last, messages: mergedTail }
     return { ...existing, pages }
   })
+}
+
+const startedMs = (turn: SessionTurn): number => {
+  const t = turn.startedAt ? Date.parse(turn.startedAt) : Number.NaN
+  return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t
+}
+
+/**
+ * Which of two reports of the same turn to keep. A turn only ever moves
+ * forward — waiting, started, ended — except when a prompt is claimed again
+ * (the reconciler's 'abandoned' revived by a new send), which restarts it with
+ * a later start. So: the later start wins, then the further-along state, and
+ * on a tie the incoming report, which is never older than what it replaces.
+ *
+ * Compared rather than "last write wins" because two sources race here: a
+ * page fetched while a turn ran, and the live `turns` event that ended it.
+ * Whichever lands second must not undo the end.
+ */
+export function preferTurn(current: SessionTurn, incoming: SessionTurn): SessionTurn {
+  const a = startedMs(current)
+  const b = startedMs(incoming)
+  if (a !== b) return b > a ? incoming : current
+  const rank = (turn: SessionTurn) => (turn.endedAt ? 2 : turn.startedAt ? 1 : 0)
+  return rank(incoming) >= rank(current) ? incoming : current
+}
+
+/**
+ * Every turn the loaded pages know about, by id, newest report of each — see
+ * `preferTurn`. Sorted by the prompt's position, which is the order turns run.
+ */
+export function mergeTurns(pages: readonly { turns?: SessionTurn[] }[]): SessionTurn[] {
+  const byId = new Map<string, SessionTurn>()
+  for (const page of pages) {
+    for (const turn of page.turns ?? []) {
+      const current = byId.get(turn.id)
+      byId.set(turn.id, current ? preferTurn(current, turn) : turn)
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.promptSeq - b.promptSeq)
+}
+
+/**
+ * A turn's start or end, as the stream reported it, merged into the live tail
+ * page's `turns` — the same page `appendStreamedMessage` writes to, guarded
+ * against the same `loadOlder` race for the same reason. `mergeTurns` reads
+ * every page, so it does not matter that an older page may hold an older
+ * report of the same turn: `preferTurn` picks between them.
+ */
+export function appendStreamedTurns(
+  queryClient: QueryClient,
+  sessionId: string,
+  turns: SessionTurn[],
+): void {
+  if (turns.length === 0) return
+  if (isFetchingOlderPage(queryClient, sessionId)) {
+    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+      if (isFetchingOlderPage(queryClient, sessionId)) return
+      unsubscribe()
+      appendStreamedTurns(queryClient, sessionId, turns)
+    })
+    return
+  }
+  queryClient.setQueryData<MessagesData>(sessionMessagesKey(sessionId), (existing) => {
+    // Nothing loaded yet: the first page will carry the turns it touches.
+    if (!existing) return existing
+    const lastIndex = existing.pages.length - 1
+    const last = existing.pages[lastIndex]
+    if (!last) return existing
+    let list = last.turns ?? []
+    for (const turn of turns) {
+      const at = list.findIndex((t) => t.id === turn.id)
+      const current = list[at]
+      if (current) {
+        const kept = preferTurn(current, turn)
+        if (kept === current || sameTurn(current, kept)) continue
+        list = list.slice()
+        list[at] = kept
+      } else {
+        list = [...list, turn]
+      }
+    }
+    if (list === last.turns) return existing
+    const pages = existing.pages.slice()
+    pages[lastIndex] = { ...last, turns: list }
+    return { ...existing, pages }
+  })
+}
+
+function sameTurn(a: SessionTurn, b: SessionTurn): boolean {
+  return (
+    a.startedAt === b.startedAt &&
+    a.endedAt === b.endedAt &&
+    a.outcome === b.outcome &&
+    a.detail === b.detail
+  )
 }

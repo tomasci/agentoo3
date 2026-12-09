@@ -1422,6 +1422,10 @@ export function createOutbound(ctx: BotContext): Outbound {
       case 'files':
         // For the web composer's list of what is waiting; the bot has none.
         return
+      case 'turns':
+        // The web transcript's turn timings. The bot follows a turn through
+        // the claimed prompt and the `turn` event above instead.
+        return
     }
   }
 

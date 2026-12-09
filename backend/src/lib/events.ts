@@ -12,7 +12,7 @@
 import Redis from 'ioredis'
 import type { turnOutcomeEnum } from '@/db/schema'
 import { env } from '@/env'
-import type { SessionMessageDto } from '@/features/sessions/schema'
+import type { SessionMessageDto, SessionTurnDto } from '@/features/sessions/schema'
 import { logger } from './logger'
 
 // Split out so `subscribeAllSessions` can strip it back off a channel name: the
@@ -69,6 +69,13 @@ export type SessionEvent =
       outcome: TurnOutcome
       detail: string | null
     }
+  // A turn's current state, in the shape a page of messages lists it: sent
+  // when a worker claims a prompt and again when the turn ends, and as a
+  // snapshot of the newest turns when a stream connects (see /events). Separate
+  // from `turn` above, which only ever says "ended" and has consumers of its
+  // own: a browser showing how long a turn has been running needs the start
+  // too, and the timestamps rather than the bare outcome.
+  | { kind: 'turns'; sessionId: string; turns: SessionTurnDto[] }
   // The title changed. Only the title, deliberately: it is the one session
   // field a client shows that nothing else announces, whereas status and the
   // transcript already have their own events.
@@ -156,13 +163,25 @@ export async function publishControl(sessionId: string, event: ControlEvent): Pr
  * subscriber gets its own. SSE readers are few (one per open browser tab) and
  * short-lived, which is the case this trades for simplicity.
  */
+/**
+ * The unsubscribe function, plus `ready`: settles once Redis has confirmed the
+ * subscription (or failed to), for a caller that has to know nothing published
+ * from then on can be missed — /events reads its turn snapshot only after it.
+ * Never rejects. Callers that do not care can ignore it, as before.
+ */
+export type SessionSubscription = (() => void) & { ready: Promise<void> }
+
 export function subscribeSession(
   sessionId: string,
   onEvent: (event: SessionEvent) => void,
-): () => void {
+): SessionSubscription {
   const sub = subscriberConnection()
   sub.on('error', (error) => logger.warn(`Redis subscriber: ${error.message}`))
-  void sub.subscribe(sessionChannel(sessionId))
+  const ready = sub.subscribe(sessionChannel(sessionId)).then(
+    () => undefined,
+    (error: unknown) =>
+      logger.warn(`Could not subscribe to session ${sessionId}: ${String(error)}`),
+  )
   sub.on('message', (_channel, payload) => {
     try {
       onEvent(JSON.parse(payload) as SessionEvent)
@@ -170,9 +189,12 @@ export function subscribeSession(
       logger.warn(`Dropped a malformed session event for ${sessionId}`)
     }
   })
-  return () => {
-    void sub.quit().catch(() => sub.disconnect())
-  }
+  return Object.assign(
+    () => {
+      void sub.quit().catch(() => sub.disconnect())
+    },
+    { ready },
+  )
 }
 
 /**

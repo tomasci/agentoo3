@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { SessionTurn } from '@/shared/api/generated/types/SessionTurn'
 import { logger } from '@/shared/lib/logger'
 import type { SessionMessage } from '../hooks/use-sessions'
 
@@ -42,6 +43,9 @@ export const streamedMessageSchema = z.object({
   type: z.string(),
   parentToolUseId: z.string().nullable(),
   title: z.string().nullable(),
+  // Optional for the same rollout reason as `files`: an instance from before
+  // turns were recorded per message publishes no such key.
+  turnId: z.string().nullish(),
   pending: z.boolean(),
   payload: z.unknown().nullish(),
   files: z.array(z.unknown()).optional(),
@@ -83,4 +87,40 @@ export function parseStreamedMessage(data: string): SessionMessage | undefined {
   // (`message.files ?? []`), so trusting the validated shape here is no
   // looser than what the reader already does with it.
   return result.data as unknown as SessionMessage
+}
+
+/**
+ * One turn as a `turns` frame carries it — the same shape a page lists in its
+ * own `turns` (`SessionTurn`). Validated for the same reason a message frame
+ * is: a malformed one is dropped and logged here rather than written into the
+ * cache that decides whether a block reads as running.
+ */
+const streamedTurnSchema = z.object({
+  id: z.string(),
+  promptSeq: z.int(),
+  startedAt: z.string().nullable(),
+  endedAt: z.string().nullable(),
+  // Not the closed enum: an outcome a newer backend adds must not get the
+  // whole frame thrown away. `lib/turns.ts` reads an unknown one as finished.
+  outcome: z.string().nullable(),
+  detail: z.string().nullable(),
+})
+
+/** Parses one raw SSE `turns` frame, or `undefined` when it does not hold up. */
+export function parseStreamedTurns(data: string): SessionTurn[] | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(data)
+  } catch (error) {
+    logger.warn('Dropping an SSE turns frame that was not valid JSON', error)
+    return undefined
+  }
+  const result = z
+    .array(streamedTurnSchema)
+    .safeParse((parsed as { turns?: unknown } | null)?.turns)
+  if (!result.success) {
+    logger.warn('Dropping a malformed SSE turns frame', result.error.issues)
+    return undefined
+  }
+  return result.data as SessionTurn[]
 }

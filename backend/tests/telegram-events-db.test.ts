@@ -96,6 +96,21 @@ dbTest(
         outcome: 'stopped_api_error',
         detail: f.storedDetail,
       },
+      // The same ending for the web transcript, with the timestamps the
+      // `turn` event does not carry.
+      {
+        kind: 'turns',
+        sessionId: f.sessionId,
+        turns: [
+          expect.objectContaining({
+            id: f.promptId,
+            promptSeq: 3,
+            endedAt: expect.any(String),
+            outcome: 'stopped_api_error',
+            detail: f.storedDetail,
+          }),
+        ],
+      },
     ])
   },
 )
@@ -120,6 +135,19 @@ dbTest('endTurn with no detail publishes detail: null', () => {
       promptSeq: 5,
       outcome: 'completed',
       detail: null,
+    },
+    {
+      kind: 'turns',
+      sessionId: f.sessionId,
+      turns: [
+        expect.objectContaining({
+          id: f.noDetailPromptId,
+          promptSeq: 5,
+          endedAt: expect.any(String),
+          outcome: 'completed',
+          detail: null,
+        }),
+      ],
     },
   ])
 })
@@ -182,7 +210,20 @@ dbTest(
     expect(f.storedLastError).toContain('Stranded')
     // Order-independent: events.ts promises no order between a `turn` and the
     // `status` of the same moment.
-    expect(f.strandedEvents).toHaveLength(2)
+    expect(f.strandedEvents).toHaveLength(3)
+    expect(f.strandedEvents).toContainEqual({
+      kind: 'turns',
+      sessionId: f.sessionId,
+      turns: [
+        expect.objectContaining({
+          id: f.promptId,
+          promptSeq: 2,
+          endedAt: expect.any(String),
+          outcome: 'stranded',
+          detail: f.promptDetail,
+        }),
+      ],
+    })
     expect(f.strandedEvents).toContainEqual({
       kind: 'turn',
       sessionId: f.sessionId,
