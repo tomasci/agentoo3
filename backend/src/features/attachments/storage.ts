@@ -140,7 +140,8 @@ async function ensureIdeaUploadsDir(ideaId: string): Promise<string> {
   return ensureUploadsDir(ideaUploadsDir(ideaId), ideaAttachmentsDir(ideaId))
 }
 
-function textLike(mimeType: string): boolean {
+/** The types sniff.ts labels text: `text/*` (plain, markdown, csv), json, yaml. */
+export function isTextMimeType(mimeType: string): boolean {
   return (
     mimeType.startsWith('text/') ||
     mimeType === 'application/json' ||
@@ -242,7 +243,7 @@ async function writeBlob(
     await handle.close()
     handle = undefined
 
-    const lineCount = textLike(sniffed.mimeType)
+    const lineCount = isTextMimeType(sniffed.mimeType)
       ? sizeBytes === 0
         ? 0
         : newlines + (lastByte === 0x0a ? 0 : 1)

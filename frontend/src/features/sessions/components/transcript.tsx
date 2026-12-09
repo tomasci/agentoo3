@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { memo, type ReactNode, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { JiraTaskCopyChip } from '@/features/jira'
 import { formatBytes } from '@/features/system'
 import {
   Code,
@@ -433,6 +434,20 @@ function PromptAttachments({ sessionId, files }: { sessionId: string; files: Mes
     <AttachmentGroup className="mt-2">
       {files.map((file, i) => {
         const ready = readyAttachment(file)
+        // A Jira task's copy is a file like any other, told apart by its
+        // origin — which the link row keeps even after the file is gone, so a
+        // removed task still says which task it was (`JiraTaskCopyChip` with no
+        // file id) instead of the generic "file removed".
+        if (file.origin?.kind === 'jira') {
+          return (
+            <JiraTaskCopyChip
+              key={ready?.id ?? `removed-${i}`}
+              sessionId={sessionId}
+              fileId={ready?.id ?? null}
+              origin={file.origin}
+            />
+          )
+        }
         if (!ready) {
           return (
             <Attachment key={file.id ?? `removed-${i}`} orientation="vertical" state="idle">

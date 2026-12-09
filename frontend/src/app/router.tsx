@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter, Link, redirect } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { DockerSystemPage } from '@/features/docker'
+import { JiraPage } from '@/features/jira'
 import {
   AgentEditorPage,
   LibraryPage,
@@ -359,6 +360,16 @@ const updatesRoute = createRoute({
   component: UpdatesPage,
 })
 
+// The System tab's Jira page: the connections (site, account, token) projects
+// pick from in their own Settings. Global like SSH keys, so a system page —
+// `activeTabIdForPath` (shared/store/tabs.ts) already resolves it to the
+// system tab, like the pages above.
+const jiraRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/jira',
+  component: JiraPage,
+})
+
 // The prompt editor's old address, before it moved under /library. Kept as a
 // redirect, not deleted: a tab's path persists in localStorage
 // (shared/store/tabs.ts), so a tab or bookmark saved under the old URL still
@@ -411,6 +422,7 @@ export const routeTree = rootRoute.addChildren([
   portsRoute,
   usageRoute,
   telegramRoute,
+  jiraRoute,
   updatesRoute,
   legacyPromptRoute,
 ])

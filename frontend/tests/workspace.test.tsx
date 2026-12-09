@@ -274,6 +274,9 @@ test('the workspace opens as one system tab, showing system navigation only', as
     '/ports',
     '/usage',
     '/telegram',
+    // System → Jira (features/jira), right after Telegram: both are
+    // integrations the operator sets up once.
+    '/jira',
     '/settings',
     // System → Updates (features/updates), added last, after Configuration.
     '/updates',

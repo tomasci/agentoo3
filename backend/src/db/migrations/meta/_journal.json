@@ -148,6 +148,13 @@
       "when": 1796632194854,
       "tag": "0020_telegram_auto_mode_default",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796809120610,
+      "tag": "0021_jira_integration",
+      "breakpoints": true
     }
   ]
 }

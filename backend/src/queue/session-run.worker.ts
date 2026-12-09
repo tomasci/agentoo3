@@ -15,9 +15,11 @@ import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import { messageFiles, messages, projects, sessionFiles, sessions } from '@/db/schema'
 import { env, hasClaudeCredential } from '@/env'
-import { announcementFor } from '@/features/attachments/manifest'
+import { announcementFor, type ManifestFile } from '@/features/attachments/manifest'
+import { parseFileOrigin } from '@/features/attachments/origin'
 import { toManifestFile } from '@/features/attachments/service'
 import { resolveAutoMode } from '@/features/sessions/auto-mode'
+import { routerMessage } from '@/features/sessions/router-note'
 import { optionsFor } from '@/features/sessions/runner-options'
 import type { TurnMode } from '@/features/sessions/schema'
 import { messageDto, toMessageDto } from '@/features/sessions/service'
@@ -1128,6 +1130,10 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
   // and several messages queued during a long turn draining in order
   // afterwards.
   let announcement = ''
+  // What this turn announced, kept for the auto-mode router below: it reads text
+  // only, and a file or Jira task sent with nothing typed is all there is to
+  // route on.
+  let announced: ManifestFile[] = []
   await db.transaction(async (tx) => {
     await tx
       .update(messages)
@@ -1183,10 +1189,14 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
         messageId: userRow.id,
         fileId: f.id,
         originalFilename: f.originalFilename,
+        // Parsed rather than passed through: the column is JSON, and this copy
+        // is what keeps a Jira chip a Jira chip after the file is deleted.
+        origin: parseFileOrigin(f.origin),
       })),
     )
 
-    announcement = announcementFor(sessionUploadsDir(sessionId), toAnnounce.map(toManifestFile))
+    announced = toAnnounce.map(toManifestFile)
+    announcement = announcementFor(sessionUploadsDir(sessionId), announced)
   })
 
   // The prompt the browser is holding was published at send time, before any
@@ -1280,7 +1290,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       const decision = await resolveAutoMode({
         sessionId,
         promptId: userRow.id,
-        text: userText,
+        text: routerMessage(userText, announced),
         signal: abortController.signal,
       })
       // Stop pressed while deciding: the decision was not recorded (see

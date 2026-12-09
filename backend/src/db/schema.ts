@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import type { FileOrigin } from '@/features/attachments/schema'
 import type { RequestedMode } from '@/features/sessions/schema'
 
 // --- projects -----------------------------------------------------------------
@@ -348,6 +349,11 @@ export const sessionFiles = pgTable(
     // timestamp, which would break on an interrupted turn, the auto-recovery
     // continuation path, or several messages queued during a long turn.
     announcedSeq: integer('announced_seq'),
+    // Where the file came from when a person did not upload it by hand (today:
+    // a Jira task saved as Markdown). Null for an ordinary upload. Read back
+    // through parseFileOrigin, never cast: it is JSON, and a row written by a
+    // version that knew more kinds than this one must degrade to "no origin".
+    origin: jsonb('origin').$type<FileOrigin>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     // Soft delete: a user-deleted file keeps its row so a past message that
     // referenced it (see message_files) still resolves to something instead
@@ -394,6 +400,11 @@ export const messageFiles = pgTable(
       .references(() => messages.id, { onDelete: 'cascade' }),
     fileId: uuid('file_id').references(() => sessionFiles.id, { onDelete: 'set null' }),
     originalFilename: text('original_filename'),
+    // Denormalised next to originalFilename for the same reason: once fileId is
+    // null this is all that still says the chip was Jira task AB-1234 and not
+    // just a file with a similar name. Copied from session_files.origin when
+    // the turn announces the file.
+    origin: jsonb('origin').$type<FileOrigin>(),
   },
   (t) => [
     index('message_files_message_idx').on(t.messageId),
@@ -1256,6 +1267,74 @@ export const telegramTopics = pgTable(
   ],
 )
 
+// --- jira ---------------------------------------------------------------------
+
+// One Jira site plus the credential agentoo uses on it. Global, like ssh_keys:
+// two projects on the same site share one row, so a renewed token is renewed
+// once. features/jira/ is the only code that reads api_token, and no response
+// has a field for it — this API has no authentication and every agent session
+// can call it, so a token that reached a response would reach every session.
+//
+// The token sits in the clear in this column, as the Telegram bot token does in
+// system_settings: the app has to present it to Jira, so it cannot be hashed,
+// and a key to encrypt it with would have to live next to it.
+export const jiraConnections = pgTable('jira_connections', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  // 'cloud' is the only kind there is. A column rather than an assumption so
+  // Jira Data Center, if it ever comes, is a new value and not a migration.
+  kind: text('kind').notNull().default('cloud'),
+  // The site's origin (https://acme.atlassian.net): no path, no trailing slash.
+  baseUrl: text('base_url').notNull(),
+  email: text('email').notNull(),
+  apiToken: text('api_token').notNull(),
+  // A scoped API token is refused by the site itself and only works through
+  // Atlassian's gateway (api.atlassian.com/ex/jira/<cloudId>). Verification
+  // finds out which this connection needs and records it, so every later call
+  // goes the right way without asking again.
+  cloudId: text('cloud_id'),
+  useGateway: boolean('use_gateway').notNull().default(false),
+  // Who the token belongs to, from the last successful check.
+  accountId: text('account_id'),
+  accountName: text('account_name'),
+  lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+  // Why the last check, or a call that used this connection, was refused. Null
+  // once a check succeeds.
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+// A project's Jira: which connection, and the scope its task picker is limited
+// to. One row per project, absent for a project with no Jira. A row whose
+// connection_id is null means the same thing: the connection it pointed at was
+// deleted, and the scope is kept so pointing the project at another one does
+// not mean typing it again.
+export const projectJira = pgTable(
+  'project_jira',
+  {
+    projectId: uuid('project_id')
+      .primaryKey()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    connectionId: uuid('connection_id').references(() => jiraConnections.id, {
+      onDelete: 'set null',
+    }),
+    // Jira project keys (AB, CD). Empty means every project on the site.
+    projectKeys: text('project_keys').array().notNull().default(sql`'{}'::text[]`),
+    // An extra JQL filter ANDed onto every list and search. No ORDER BY: the
+    // task picker supplies its own.
+    defaultJql: text('default_jql'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // Backs connection_id's ON DELETE SET NULL, and the per-connection project
+    // count on the Jira page (see migration 0014 for why a cascade without an
+    // index is a scan per row).
+    index('project_jira_connection_idx').on(t.connectionId),
+  ],
+)
+
 // --- relations ----------------------------------------------------------------
 
 export const projectsRelations = relations(projects, ({ one, many }) => ({
@@ -1268,6 +1347,18 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
 
 export const sshKeysRelations = relations(sshKeys, ({ many }) => ({
   projects: many(projects),
+}))
+
+export const jiraConnectionsRelations = relations(jiraConnections, ({ many }) => ({
+  projects: many(projectJira),
+}))
+
+export const projectJiraRelations = relations(projectJira, ({ one }) => ({
+  project: one(projects, { fields: [projectJira.projectId], references: [projects.id] }),
+  connection: one(jiraConnections, {
+    fields: [projectJira.connectionId],
+    references: [jiraConnections.id],
+  }),
 }))
 
 export const projectLibraryItemsRelations = relations(projectLibraryItems, ({ one }) => ({

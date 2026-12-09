@@ -310,7 +310,7 @@ sessionsRouter.openapi(
     },
     responses: {
       201: json(sessionMessageSchema, 'Accepted'),
-      400: json(errorSchema, 'No orchestrator'),
+      400: json(errorSchema, 'No orchestrator, or an empty message with nothing attached to send'),
       404: json(errorSchema, 'Not found'),
       409: json(errorSchema, 'Project is not ready'),
     },

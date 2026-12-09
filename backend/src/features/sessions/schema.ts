@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { sessionFileStatusSchema } from '@/features/attachments/schema'
+import { fileOriginSchema, sessionFileStatusSchema } from '@/features/attachments/schema'
 import { checkBranchName } from '@/lib/branch-name'
 
 export const sessionStatusSchema = z.enum([
@@ -250,6 +250,11 @@ export const messageFileSchema = z.object({
   status: sessionFileStatusSchema
     .nullable()
     .openapi({ description: 'Null when id is null — see id' }),
+  origin: fileOriginSchema.nullable().openapi({
+    description:
+      'Set for a Jira task copy. Copied onto the link when the turn announced it, like ' +
+      'originalFilename, so the chip still says which task this was after the file is gone.',
+  }),
 })
 export type MessageFileDto = z.infer<typeof messageFileSchema>
 
@@ -349,7 +354,10 @@ export const modeDecisionSchema = z.object({
 export type ModeDecisionPayload = z.infer<typeof modeDecisionSchema>
 
 export const sendMessageSchema = z.object({
-  text: z.string().min(1).max(100_000),
+  // Empty is allowed only when something is attached and waiting for this
+  // message (a file or a Jira task): sending a task on its own is the point.
+  // The service enforces that, since only it can see the session's files.
+  text: z.string().max(100_000),
   // Optional with a default, so a body that is just { text } — every client
   // written before this field existed, and the API's own automation callers —
   // keeps parsing, and as Code. Auto is opted into, never defaulted here.

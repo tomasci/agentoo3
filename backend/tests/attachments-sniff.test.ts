@@ -60,3 +60,34 @@ test('.csv, .md, .yaml/.yml map to their subtypes; everything else (including .l
 test('empty file is accepted as text/plain', () => {
   expect(sniff(new Uint8Array(0), 'empty.txt')).toEqual({ ok: true, mimeType: 'text/plain' })
 })
+
+// A head is the first 8 KiB of a file, so for a longer one it ends wherever the
+// byte count says, which is inside a character about as often as the character
+// is wide. A Cyrillic Jira task document was refused as "not valid UTF-8" half
+// the time because of it.
+test('a long non-ASCII text file is not refused because the head cut a character in two', () => {
+  const HEAD = 8192
+  for (const offset of [0, 1]) {
+    // `offset` shifts the two-byte characters so that one of the two alignments
+    // puts the cut between the halves of one.
+    const bytes = new TextEncoder().encode(`${'a'.repeat(offset)}${'ы'.repeat(HEAD)}`)
+    const result = sniff(bytes.subarray(0, HEAD), 'AB-1.md')
+    expect(result).toMatchObject({ ok: true, mimeType: 'text/markdown' })
+  }
+  // Three- and four-byte characters, every possible cut.
+  for (const char of ['語', '😀']) {
+    for (let offset = 0; offset < 4; offset += 1) {
+      const bytes = new TextEncoder().encode(`${'a'.repeat(offset)}${char.repeat(HEAD)}`)
+      expect(sniff(bytes.subarray(0, HEAD), 'x.txt').ok).toBe(true)
+    }
+  }
+})
+
+test('a full-size head that is genuinely invalid UTF-8 is still refused', () => {
+  const bytes = new Uint8Array(8192).fill(0x61)
+  bytes[100] = 0xff
+  expect(sniff(bytes, 'x.txt').ok).toBe(false)
+  // And a short head with a cut-off character is not forgiven: it is the whole file.
+  const short = new TextEncoder().encode('ы').subarray(0, 1)
+  expect(sniff(short, 'x.txt').ok).toBe(false)
+})

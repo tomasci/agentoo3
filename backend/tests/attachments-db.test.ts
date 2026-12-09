@@ -263,7 +263,14 @@ dbTest('the link row survives the hard delete, so the message can still name the
 dbTest('the message renders a removed-file placeholder instead of silently showing nothing', () => {
   const f = fact('orphanedMessageLink')
   expect(f.files).toEqual([
-    { id: null, originalFilename: 'attached.log', mimeType: null, sizeBytes: null, status: null },
+    {
+      id: null,
+      originalFilename: 'attached.log',
+      mimeType: null,
+      sizeBytes: null,
+      status: null,
+      origin: null,
+    },
   ])
 })
 

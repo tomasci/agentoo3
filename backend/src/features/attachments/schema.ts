@@ -2,6 +2,34 @@ import { z } from '@hono/zod-openapi'
 
 export const sessionFileStatusSchema = z.enum(['ready', 'missing', 'unreadable'])
 
+/** Jira's own three status buckets, plus 'unknown' for a status Jira sent
+ * without one — the colour a chip shows, never the status's display name. */
+export const jiraStatusCategorySchema = z.enum(['new', 'indeterminate', 'done', 'unknown'])
+export type JiraStatusCategory = z.infer<typeof jiraStatusCategorySchema>
+
+/**
+ * Where a session file came from, when it was not uploaded by hand. Today the
+ * only kind is a Jira task saved as Markdown (POST /sessions/{id}/jira-issues);
+ * `kind` is there so a second source does not need a new column.
+ *
+ * These fields describe the issue as it was when the copy was taken. They are
+ * never refreshed: the file is a snapshot, and so is this.
+ */
+export const fileOriginSchema = z.object({
+  kind: z.literal('jira'),
+  key: z.string().openapi({ description: 'Issue key, e.g. AB-1234' }),
+  summary: z.string(),
+  status: z.string().nullable().openapi({ description: "The status's display name" }),
+  statusCategory: jiraStatusCategorySchema,
+  issueType: z.string().nullable(),
+  url: z.string().openapi({ description: 'The issue on the Jira site, for "Open in Jira"' }),
+  issueUpdatedAt: z.string().nullable().openapi({
+    description: "Jira's own last-updated time for the issue at the time of the copy",
+  }),
+  fetchedAt: z.string().openapi({ description: 'When agentoo fetched this copy' }),
+})
+export type FileOrigin = z.infer<typeof fileOriginSchema>
+
 export const sessionFileSchema = z.object({
   id: z.string().uuid(),
   sessionId: z.string().uuid(),
@@ -17,9 +45,20 @@ export const sessionFileSchema = z.object({
   }),
   lineCount: z.number().int().nullable(),
   pageCount: z.number().int().nullable(),
+  origin: fileOriginSchema.nullable().openapi({
+    description: 'Null for a file uploaded by hand; set for a Jira task copy',
+  }),
   createdAt: z.string(),
 })
 export type SessionFileDto = z.infer<typeof sessionFileSchema>
+
+export const sessionFileTextSchema = z.object({
+  text: z.string(),
+  truncated: z.boolean().openapi({
+    description: 'True when the file is longer than the cap this endpoint serves inline',
+  }),
+})
+export type SessionFileTextDto = z.infer<typeof sessionFileTextSchema>
 
 export const sessionFilesUsageSchema = z.object({
   fileCount: z.number().int(),

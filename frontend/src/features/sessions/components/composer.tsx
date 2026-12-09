@@ -1,7 +1,17 @@
-import { CodeIcon, CornerDownLeftIcon, FileIcon, PlusIcon, SquareIcon, XIcon } from 'lucide-react'
+import {
+  CodeIcon,
+  CornerDownLeftIcon,
+  FileIcon,
+  PaperclipIcon,
+  PlusIcon,
+  SquareIcon,
+  TicketIcon,
+  XIcon,
+} from 'lucide-react'
 import type { DragEvent } from 'react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { JiraTaskChip, JiraTaskCopyChip, JiraTaskPicker } from '@/features/jira'
 import { apiErrorMessage } from '@/features/projects/lib/api-error'
 import { formatBytes } from '@/features/system'
 import {
@@ -21,6 +31,12 @@ import {
   AttachmentTitle,
 } from '@/shared/ui/attachment'
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/shared/ui/dropdown-menu'
+import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
@@ -30,7 +46,12 @@ import { Spinner } from '@/shared/ui/spinner'
 import { Toggle } from '@/shared/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/shared/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
-import type { AttachmentUpload, SessionFilesUsage } from '../hooks/use-session-files'
+import {
+  type AttachmentUpload,
+  jiraKeyOf,
+  jiraOriginOf,
+  type SessionFilesUsage,
+} from '../hooks/use-session-files'
 import type { TurnMode } from '../hooks/use-sessions'
 import { attachmentDescription, isInlineImage, sessionFileUrl } from '../lib/attachments'
 import { pastedTextAttachment } from '../lib/paste'
@@ -48,6 +69,12 @@ export interface ComposerAttachments {
    * session — which one depends on the chip's own status, which is why this
    * takes the whole upload rather than just its id. */
   onRemove: (upload: AttachmentUpload) => void
+  /** Present exactly when the session's project has Jira set up: the `+`
+   * button then opens a menu (file, or Jira task) instead of going straight
+   * to the file dialog. `onAttach` is handed the keys the picker's Attach
+   * button was pressed with. Absent while that is still being looked up, or
+   * if the lookup failed — the one-click file button is the safe default. */
+  jira?: { projectId: string; onAttach: (keys: string[]) => void }
 }
 
 /**
@@ -153,6 +180,67 @@ function AttachmentTile({
         />
       )}
     </Attachment>
+  )
+}
+
+/**
+ * A Jira task in the tray, in whichever state it is in — being saved, failed, or
+ * saved — as the Jira tile (`features/jira`) rather than a file tile: ticket
+ * icon, key and summary instead of a filename and a size.
+ *
+ * Saving can be stopped (the tile goes at once; `cancel` in
+ * `use-session-files.ts` says what happens to the request), a failure
+ * dismissed, and a saved one removed — the same ×, three meanings, picked by
+ * the state, exactly as on a file tile. A saved one opens its stored copy when
+ * clicked: what the agent will be handed, which is what `JiraTaskCopyChip`
+ * reads back.
+ */
+function JiraAttachmentTile({
+  sessionId,
+  upload,
+  issueKey,
+  onCancel,
+  onRemove,
+}: {
+  sessionId: string
+  upload: AttachmentUpload
+  issueKey: string
+  onCancel: (id: string) => void
+  onRemove: (upload: AttachmentUpload) => void
+}) {
+  const { t } = useTranslation()
+  const origin = jiraOriginOf(upload)
+
+  if (upload.status === 'uploading') {
+    return (
+      <JiraTaskChip
+        issueKey={issueKey}
+        state="saving"
+        detail={t('jira.chip.saving')}
+        onRemove={() => onCancel(upload.id)}
+        removeLabel={t('jira.chip.cancel', { key: issueKey })}
+      />
+    )
+  }
+  if (upload.status === 'error' || !origin || !upload.serverFile) {
+    return (
+      <JiraTaskChip
+        issueKey={issueKey}
+        state="error"
+        detail={apiErrorMessage(upload.error, t('jira.chip.saveFailed'))}
+        onRemove={() => onRemove(upload)}
+        removeLabel={t('jira.chip.remove', { key: issueKey })}
+      />
+    )
+  }
+  return (
+    <JiraTaskCopyChip
+      sessionId={sessionId}
+      fileId={upload.serverFile.id}
+      origin={origin}
+      onRemove={() => onRemove(upload)}
+      removeLabel={t('jira.chip.remove', { key: issueKey })}
+    />
   )
 }
 
@@ -300,8 +388,29 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const editorRef = useRef<MarkdownEditorHandle>(null)
-  const { uploads, usage, usagePending, usageError, pendingCount, onAttach, onCancel, onRemove } =
-    attachments
+  const {
+    uploads,
+    usage,
+    usagePending,
+    usageError,
+    pendingCount,
+    onAttach,
+    onCancel,
+    onRemove,
+    jira,
+  } = attachments
+  const [pickerOpen, setPickerOpen] = useState(false)
+  // The tasks already waiting in the tray, for the picker to mark. A failed
+  // tile is not "in the tray" in any sense that matters — it holds nothing to
+  // send, and picking the task again is the retry.
+  const inTrayKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const upload of uploads) {
+      const key = upload.status === 'error' ? null : jiraKeyOf(upload)
+      if (key) keys.add(key)
+    }
+    return keys
+  }, [uploads])
 
   // Whether the box has grown past one line — a literal newline, or wrapped
   // text — and switched to the expanded layout (full-width text surface,
@@ -413,7 +522,12 @@ export function Composer({
     return true
   }
 
-  const showSend = value.trim().length > 0 || sending
+  // A message may be nothing but what is attached: a file or a Jira task sent
+  // on its own is the point of attaching one. So the button shows for a tray
+  // with something finished in it, not only for typed text; whether it can be
+  // pressed yet (nothing still saving) is `canSend`'s, as ever.
+  const hasReadyAttachment = uploads.some((upload) => upload.status === 'done')
+  const showSend = value.trim().length > 0 || hasReadyAttachment || sending
 
   // Enter sends; Shift+Enter is a newline. A prompt is usually one line, and
   // reaching for the mouse for every send is worse. One rule for both
@@ -446,7 +560,40 @@ export function Composer({
   // own (inherited from `Button`) in prop order and so wins — silently
   // renaming it unless restated here, the same fix `app/tab-bar.tsx` uses for
   // its own Tooltip-wrapped controls.
-  const attachButton = (
+  //
+  // With Jira set up for the project, `+` opens a menu instead: the same
+  // trigger, so the tooltip and the restated slot stay as above, but its click
+  // belongs to the menu. "File…" clicks the hidden input *inside its own click
+  // handler*, synchronously — a browser only opens a file dialog for a call
+  // that is still part of the user's click, and one deferred past a state
+  // update, an effect or a `setTimeout` is silently dropped.
+  const attachButton = jira ? (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          data-slot="button"
+          aria-label={t('sessions.attachments.attachMenu')}
+          render={<DropdownMenuTrigger render={<InputGroupButton size="icon-xs" />} />}
+        >
+          <PlusIcon />
+        </TooltipTrigger>
+        <TooltipContent>{t('sessions.attachments.attachMenuTooltip')}</TooltipContent>
+      </Tooltip>
+      {/* `w-auto min-w-44`: the content is as wide as its trigger by default,
+          and this trigger is a 24px icon button. Opens upward — the composer
+          sits at the bottom of the page. */}
+      <DropdownMenuContent align="start" side="top" className="w-auto min-w-44">
+        <DropdownMenuItem onClick={() => fileInput.current?.click()}>
+          <PaperclipIcon aria-hidden="true" />
+          {t('sessions.attachments.menuFile')}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => setPickerOpen(true)}>
+          <TicketIcon aria-hidden="true" />
+          {t('sessions.attachments.menuJira')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : (
     <Tooltip>
       <TooltipTrigger
         data-slot="button"
@@ -679,15 +826,27 @@ export function Composer({
       {uploads.length > 0 && (
         <div className="flex flex-col gap-1">
           <AttachmentGroup>
-            {uploads.map((upload) => (
-              <AttachmentTile
-                key={upload.id}
-                sessionId={sessionId}
-                upload={upload}
-                onCancel={onCancel}
-                onRemove={onRemove}
-              />
-            ))}
+            {uploads.map((upload) => {
+              const issueKey = jiraKeyOf(upload)
+              return issueKey ? (
+                <JiraAttachmentTile
+                  key={upload.id}
+                  sessionId={sessionId}
+                  upload={upload}
+                  issueKey={issueKey}
+                  onCancel={onCancel}
+                  onRemove={onRemove}
+                />
+              ) : (
+                <AttachmentTile
+                  key={upload.id}
+                  sessionId={sessionId}
+                  upload={upload}
+                  onCancel={onCancel}
+                  onRemove={onRemove}
+                />
+              )
+            })}
           </AttachmentGroup>
 
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -730,6 +889,20 @@ export function Composer({
           if (files.length > 0) onAttach(files, usage)
         }}
       />
+
+      {/* Outside the input group, so the compact/expanded reflow (which
+          swaps which addon holds the `+` button) never unmounts it. Closed, it
+          renders nothing and asks for nothing: its queries only start when it
+          opens. */}
+      {jira && (
+        <JiraTaskPicker
+          projectId={jira.projectId}
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          inTrayKeys={inTrayKeys}
+          onAttach={jira.onAttach}
+        />
+      )}
 
       {/* `input-group.tsx` fades the whole group (`has-disabled:opacity-50`,
           plus a lighter fill) whenever any descendant is `:disabled` — meant

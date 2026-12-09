@@ -46,6 +46,27 @@ function isWebp(head: Uint8Array): boolean {
   )
 }
 
+/**
+ * `bytes` without a UTF-8 character that was cut off at the end.
+ *
+ * Only for a head that may be the first N bytes of something longer: cutting at
+ * an arbitrary byte lands inside a multi-byte character about as often as that
+ * character is wide, and a strict decode then calls a perfectly good text file
+ * invalid. Any non-ASCII text over the head size was at risk (a Cyrillic or
+ * Chinese Markdown file, most of the time), so which files were refused looked
+ * random. A sequence that is invalid for any other reason still fails the decode.
+ */
+function withoutCutCharacter(bytes: Uint8Array): Uint8Array {
+  for (let back = 1; back <= Math.min(3, bytes.length); back += 1) {
+    const byte = bytes[bytes.length - back] as number
+    // A continuation byte: its lead byte is further back.
+    if ((byte & 0xc0) === 0x80) continue
+    const width = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1
+    return width > back ? bytes.subarray(0, bytes.length - back) : bytes
+  }
+  return bytes
+}
+
 function extensionOf(filename: string): string {
   const dot = filename.lastIndexOf('.')
   return dot === -1 ? '' : filename.slice(dot).toLowerCase()
@@ -112,7 +133,9 @@ function sniffContent(head: Uint8Array, filename: string): SniffResult {
   }
   let text: string
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(head)
+    // A full-size head is a prefix of the file, not the file: see withoutCutCharacter.
+    const decodable = head.length >= HEAD_BYTES ? withoutCutCharacter(head) : head
+    text = new TextDecoder('utf-8', { fatal: true }).decode(decodable)
   } catch {
     return { ok: false, reason: 'Not valid UTF-8 and no recognised binary format' }
   }

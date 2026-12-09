@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDockerDetection } from '@/features/docker'
+import { JiraCard } from '@/features/jira'
 import { useSshKeys } from '@/features/ssh-keys'
 import {
   Code,
@@ -317,6 +318,8 @@ export function ProjectOverview({
       )}
 
       <GitIdentityCard projectId={project.id} />
+
+      <JiraCard projectId={project.id} />
 
       <Card>
         <CardHeader>

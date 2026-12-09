@@ -14,6 +14,7 @@ import {
   Network,
   Send,
   Settings,
+  SquareKanban,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -184,6 +185,16 @@ function SystemNav({ glass }: { glass: boolean }) {
               >
                 <Send />
                 <span>{t('nav.telegram')}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={
+                  <Link to="/jira" activeProps={{ 'aria-current': 'page', 'data-active': '' }} />
+                }
+              >
+                <SquareKanban />
+                <span>{t('nav.jira')}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>

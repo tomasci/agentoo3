@@ -2,6 +2,17 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.190 — 2026-12-09
+
+### New
+- Jira integration. Add a Jira Cloud connection once in System → Jira (site, account email and API token; the token is checked with Jira and never shown again), then pick it in a project's Settings, optionally limited to some Jira projects or an extra JQL filter. Projects without Jira stay as they are.
+- In a project with Jira, the message box's + button offers File… or Jira task…. The task picker lists tasks assigned to you, ones you viewed recently, or all of them, and searches by key (AB-1234), number or words from the title. Tick several at once and preview any of them before attaching.
+- An attached task is saved into the session as a Markdown copy: description, details, subtasks, links and the latest comments. It is sent with your message, the agent is told about it, and it stays readable for the rest of the session. Attach more tasks with any later message. Click a task in the message box or under a sent message to see exactly the copy the agent got, with a link to open it in Jira.
+
+### Improved
+- A message can now be sent with only attachments, without typing anything.
+- Text files with non-English characters (Russian, for example) no longer fail to attach now and then.
+
 ## 1.5.189 — 2026-12-08
 
 ### New

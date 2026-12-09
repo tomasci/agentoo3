@@ -211,6 +211,9 @@ test('the System sidebar has no Prompts item: exactly the expected hrefs, in ord
     '/ports',
     '/usage',
     '/telegram',
+    // System → Jira (features/jira), right after Telegram: both are
+    // integrations the operator sets up once.
+    '/jira',
     '/settings',
     // System → Updates (features/updates), added last, after Configuration.
     '/updates',
