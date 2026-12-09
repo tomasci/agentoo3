@@ -152,7 +152,9 @@ export function digestSession(
     const payload = row.payload ?? {}
 
     if (row.type === 'prompt') {
-      const text = str(payload, 'text') ?? ''
+      // A prompt can be empty now: files or a Jira task sent with nothing typed.
+      // "Operator:" followed by nothing would read as a lost line.
+      const text = str(payload, 'text')?.trim() || '(no text; sent attached files or tasks)'
       const auto = payload.auto === true
       add(`${auto ? 'System (auto-continuation)' : 'Operator'}: ${text}`)
       continue

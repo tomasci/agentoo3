@@ -127,6 +127,36 @@ test('an Auto prompt decided at the same seq replaces the cached row in place, i
   expect(data?.pages[1]?.messages[1]).toEqual(decided)
 })
 
+test('a prompt republished with the files its turn linked replaces a copy that had none', () => {
+  const qc = client()
+  const key = sessionMessagesKey('s1')
+  // Already pending: false — the copy a tab refetched between the claim and the
+  // republish — so only `files` tells the two deliveries apart.
+  const claimed = msg(5, { type: 'prompt', payload: { text: '' }, files: [] })
+  qc.setQueryData(key, { pages: [page([claimed])], pageParams: [undefined] })
+
+  const linked = {
+    ...claimed,
+    files: [
+      {
+        id: 'f1',
+        originalFilename: 'AB-1.md',
+        mimeType: 'text/markdown',
+        sizeBytes: 10,
+        status: 'ready',
+        origin: null,
+      },
+    ],
+  } as M
+  appendStreamedMessage(qc, 's1', [linked])
+
+  expect(qc.getQueryData<MessagesData>(key)?.pages[0]?.messages[0]?.files).toEqual(linked.files)
+  // And the same delivery again is a replay, kept by reference.
+  const before = qc.getQueryData<MessagesData>(key)
+  appendStreamedMessage(qc, 's1', [{ ...linked, files: [...(linked.files ?? [])] }])
+  expect(qc.getQueryData<MessagesData>(key)).toBe(before)
+})
+
 test('an absent cache is seeded with one page rather than the arrival being dropped', () => {
   const qc = client()
   appendStreamedMessage(qc, 's1', [msg(0), msg(1)])

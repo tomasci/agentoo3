@@ -7,16 +7,18 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql, sum } from 'drizzle-orm
 import { db } from '@/db/client'
 import { ideaFiles, sessionFiles, sessions, storageAnomalies } from '@/db/schema'
 import { env } from '@/env'
-import { badRequest, conflict, notFound } from '@/lib/errors'
+import { badRequest, conflict, isUniqueViolation, notFound } from '@/lib/errors'
 import { attachmentsManifestPath, sessionUploadsDir } from '@/lib/paths'
 import { attachmentsGcQueue } from '@/queue'
 import type { ManifestFile } from './manifest'
 import { renderManifest } from './manifest'
+import { parseFileOrigin } from './origin'
 import { remediateAnomaly } from './reconcile'
 import type {
   AnomalyBulkAction,
   AnomalyListQuery,
   AnomalyRemediationDto,
+  FileOrigin,
   SessionFileDto,
   SessionFilesListDto,
   StorageAnomalyDto,
@@ -24,6 +26,7 @@ import type {
 } from './schema'
 import {
   AttachmentUploadError,
+  isTextMimeType,
   deleteFile as storageDeleteFile,
   open as storageOpen,
   put as storagePut,
@@ -43,6 +46,7 @@ function toDto(row: SessionFileRow): SessionFileDto {
     status: row.status,
     lineCount: row.lineCount,
     pageCount: row.pageCount,
+    origin: parseFileOrigin(row.origin),
     createdAt: row.createdAt.toISOString(),
   }
 }
@@ -58,6 +62,7 @@ export function toManifestFile(row: SessionFileRow): ManifestFile {
     lineCount: row.lineCount,
     pageCount: row.pageCount,
     createdAt: row.createdAt,
+    origin: parseFileOrigin(row.origin),
   }
 }
 
@@ -150,6 +155,25 @@ export function uploadErrorMessage(error: AttachmentUploadError): string {
         '(json, csv, markdown, yaml, log/plain).'
 }
 
+/** What an upload may carry beyond the bytes. */
+export interface UploadOptions {
+  /** Where the file came from, when it was not uploaded by hand. Saved with the
+   * row when this call creates it; an identical file already in the session
+   * keeps whatever origin it has (see UploadResult.deduped). */
+  origin?: FileOrigin
+}
+
+export interface UploadResult {
+  file: SessionFileDto
+  /** True when identical bytes were already in the session and that row is what
+   * `file` is: nothing was added. */
+  deduped: boolean
+  /** Only meaningful with `deduped`: whether a turn has already told the agent
+   * about that row. A deduped row that has not been announced is still waiting
+   * for the next message, so to the caller it is as good as new. */
+  announced: boolean
+}
+
 /**
  * Accept an upload for one session.
  *
@@ -168,7 +192,30 @@ export async function uploadFile(
   body: ReadableStream<Uint8Array>,
   declaredType: string | undefined,
   sizeHint: number | undefined,
+  options: UploadOptions = {},
 ): Promise<SessionFileDto> {
+  const { file } = await storeFile(
+    sessionId,
+    originalFilename,
+    body,
+    declaredType,
+    sizeHint,
+    options,
+  )
+  return file
+}
+
+/** `uploadFile`, saying whether it added a file or found the same bytes already
+ * there. Server-side callers that care (a Jira task attached twice) use this;
+ * everything else takes `uploadFile`, which is this minus the bookkeeping. */
+export async function storeFile(
+  sessionId: string,
+  originalFilename: string,
+  body: ReadableStream<Uint8Array>,
+  declaredType: string | undefined,
+  sizeHint: number | undefined,
+  options: UploadOptions = {},
+): Promise<UploadResult> {
   await requireSession(sessionId)
 
   const usage = await usageFor(sessionId)
@@ -211,40 +258,59 @@ export async function uploadFile(
   // Dedup within this session only: never global, never a hardlink across
   // sessions — a shared inode would break "deleting a session deletes its
   // files".
-  const [existing] = await db
-    .select()
-    .from(sessionFiles)
-    .where(
-      and(
-        eq(sessionFiles.sessionId, sessionId),
-        eq(sessionFiles.checksum, stored.checksum),
-        isNull(sessionFiles.deletedAt),
-      ),
-    )
-    .limit(1)
-  if (existing) {
+  const findExisting = async () => {
+    const [existing] = await db
+      .select()
+      .from(sessionFiles)
+      .where(
+        and(
+          eq(sessionFiles.sessionId, sessionId),
+          eq(sessionFiles.checksum, stored.checksum),
+          isNull(sessionFiles.deletedAt),
+        ),
+      )
+      .limit(1)
+    return existing
+  }
+  const deduped = async (existing: SessionFileRow): Promise<UploadResult> => {
     await storageDeleteFile(sessionId, stored.fileId)
-    return toDto(existing)
+    return { file: toDto(existing), deduped: true, announced: existing.announcedSeq !== null }
   }
 
-  const [row] = await db
-    .insert(sessionFiles)
-    .values({
-      id: stored.fileId,
-      sessionId,
-      originalFilename: stored.originalFilename,
-      storedName: stored.storedName,
-      mimeType: stored.mimeType,
-      sizeBytes: stored.sizeBytes,
-      checksum: stored.checksum,
-      lineCount: stored.lineCount,
-      pageCount: stored.pageCount,
-    })
-    .returning()
+  const existing = await findExisting()
+  if (existing) return deduped(existing)
+
+  let row: SessionFileRow | undefined
+  try {
+    const inserted = await db
+      .insert(sessionFiles)
+      .values({
+        id: stored.fileId,
+        sessionId,
+        originalFilename: stored.originalFilename,
+        storedName: stored.storedName,
+        mimeType: stored.mimeType,
+        sizeBytes: stored.sizeBytes,
+        checksum: stored.checksum,
+        lineCount: stored.lineCount,
+        pageCount: stored.pageCount,
+        origin: options.origin ?? null,
+      })
+      .returning()
+    row = inserted[0]
+  } catch (error) {
+    // Two requests for the same bytes (a double-clicked task, say) both pass the
+    // check above before either inserts; the partial unique index is what
+    // stops the second, and the right answer for it is the first's row.
+    if (!isUniqueViolation(error, 'session_files_session_checksum_key')) throw error
+    const winner = await findExisting()
+    if (!winner) throw error
+    return deduped(winner)
+  }
   if (!row) throw new Error('Insert returned no row')
 
   await regenerateManifest(sessionId)
-  return toDto(row)
+  return { file: toDto(row), deduped: false, announced: false }
 }
 
 export async function listFiles(sessionId: string): Promise<SessionFilesListDto> {
@@ -318,6 +384,57 @@ export async function getFileForDownload(
   if (!opened) throw notFound('File')
 
   return { dto: toDto(row), sizeBytes: opened.file.sizeBytes, stream: opened.stream }
+}
+
+/** How much of a text file the preview endpoint serves. The cap is on bytes
+ * read, so a megabyte of file never becomes more than a megabyte of response. */
+const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024
+
+/**
+ * The start of a text file, for showing it in the app (a Jira task copy in the
+ * composer or the transcript). Only for the types an agent would `Read` as text;
+ * the rest is what the download route is for.
+ */
+export async function getFileText(
+  sessionId: string,
+  fileId: string,
+): Promise<{ text: string; truncated: boolean }> {
+  const row = await requireOwnFile(sessionId, fileId)
+  if (row.status !== 'ready') throw notFound('File')
+  if (!isTextMimeType(row.mimeType)) throw badRequest('Not a text file')
+
+  const opened = await storageOpen(sessionId, fileId, { start: 0, end: TEXT_PREVIEW_MAX_BYTES - 1 })
+  if (!opened) throw notFound('File')
+  // The size on disk, not the recorded one: the cap is about what is there.
+  const truncated = opened.file.sizeBytes > TEXT_PREVIEW_MAX_BYTES
+
+  const chunks: Uint8Array[] = []
+  let length = 0
+  const reader = opened.stream.getReader()
+  try {
+    while (length < TEXT_PREVIEW_MAX_BYTES) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(value)
+      length += value.length
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  const bytes = new Uint8Array(Math.min(length, TEXT_PREVIEW_MAX_BYTES))
+  let offset = 0
+  for (const chunk of chunks) {
+    const piece = chunk.subarray(0, bytes.length - offset)
+    bytes.set(piece, offset)
+    offset += piece.length
+  }
+
+  // `stream: true` holds back an incomplete character at the end instead of
+  // turning it into U+FFFD, which is what a cut in the middle of one would
+  // otherwise leave behind. When the whole file was read, the end is the end,
+  // and a genuinely malformed tail is replaced as usual.
+  const text = new TextDecoder('utf-8').decode(bytes, { stream: truncated })
+  return { text, truncated }
 }
 
 /**

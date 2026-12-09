@@ -46,7 +46,7 @@ bun run hooks       # install lefthook git hooks
 src/
   app/                 router, root layout, shell chrome (sidebar, tab bar, status bar)
   features/            one directory per feature, self-contained
-    appearance/  automations/  docker/  editor/  health/  ideas/  library/
+    appearance/  automations/  docker/  editor/  health/  ideas/  jira/  library/
     notifications/
     projects/  sessions/  settings/  ssh-keys/  storage/  system/  updates/  whats-new/
   shared/

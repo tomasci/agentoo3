@@ -5,6 +5,7 @@ import { InfoIcon, OctagonXIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEditorStop } from '@/features/editor'
+import { useProjectJira } from '@/features/jira'
 import { apiErrorMessage } from '@/features/projects/lib/api-error'
 import { getApiSessionsIdQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsId'
 import {
@@ -212,6 +213,12 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   }, [unchecked, settledAt, sessionId])
 
   const files = useSessionFiles(sessionId)
+  // Whether the composer's `+` offers Jira. Asked here, not inside the
+  // composer, so it stays a component that renders what it is handed; and with
+  // the same empty-id fallback as the hooks above, since it runs before
+  // `session.data` is known. While it loads, or if it fails, there is simply no
+  // Jira option — the one-click file button is what the composer falls back to.
+  const projectJira = useProjectJira(session.data?.projectId ?? '')
   // Attachment ids are rehydrated and kept in sync with the tray entirely
   // inside this hook now (use-session-files.ts) — see its own comment.
   const uploads = useAttachmentUploads(sessionId)
@@ -671,11 +678,16 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
 
   const busy = BUSY.includes(session.data?.status ?? '')
 
+  // Something finished waiting in the tray — a file or a Jira task. With
+  // that, the text may be empty: the attachment is the message.
+  const hasReadyAttachment = uploads.uploads.some((u) => u.status === 'done')
+
   const submit = () => {
     const value = draft.text.trim()
     // Also refuses while an upload is still in flight — see Composer's own
-    // "why is send disabled" line, which reads this same count.
-    if (!value || uploads.pendingCount > 0) return
+    // "why is send disabled" line, which reads this same count. Whitespace on
+    // its own is still nothing: an empty message needs an attachment.
+    if ((!value && !hasReadyAttachment) || uploads.pendingCount > 0) return
     setError(null)
     // Cleared now, not in `onSuccess`. Enter sends and people carry straight on
     // typing the next prompt, but the clear used to wait for the round-trip to
@@ -1196,7 +1208,11 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
         turnMode={turnMode}
         onTurnModeChange={setTurnMode}
         sending={send.isPending}
-        canSend={!send.isPending && draft.text.trim().length > 0 && uploads.pendingCount === 0}
+        canSend={
+          !send.isPending &&
+          (draft.text.trim().length > 0 || hasReadyAttachment) &&
+          uploads.pendingCount === 0
+        }
         canStop={busy}
         stopping={interrupt.isPending}
         onStop={() =>
@@ -1219,6 +1235,9 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
           onAttach: uploads.attach,
           onCancel: uploads.cancel,
           onRemove: removeUpload,
+          jira: projectJira.data?.connectionId
+            ? { projectId: data.projectId, onAttach: uploads.attachJira }
+            : undefined,
         }}
       />
     </div>

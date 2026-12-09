@@ -325,6 +325,9 @@ test('the system sidebar lists Sessions first, and its brand link goes to /sessi
     '/ports',
     '/usage',
     '/telegram',
+    // System → Jira (features/jira), right after Telegram: both are
+    // integrations the operator sets up once.
+    '/jira',
     '/settings',
     // System → Updates (features/updates), added last, after Configuration.
     '/updates',

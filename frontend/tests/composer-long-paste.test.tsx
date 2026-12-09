@@ -6,7 +6,8 @@
 //   a `text/plain` `pasted-YYYY-MM-DD-HHmmss.txt` holding the text verbatim;
 //   at or below both bounds the paste is left alone, as before;
 //   a clipboard with files attaches only the files, never an extra text file;
-//   an attachment alone never shows or enables send;
+//   a finished attachment alone does show send (it can be the whole message),
+//   while one still uploading does not;
 //   the composer's `InputGroup` never carries the `has-disabled:` dimming
 //   classes, while the send/stop buttons stay natively disabled.
 //
@@ -276,27 +277,47 @@ for (const mode of ['raw', 'visual'] as const) {
       expect(calls.onAttach[0]?.files).toEqual(files)
     })
 
-    // --- 6. an attachment alone does not make send available ---------------------
+    // --- 6. an attachment alone: send once it is finished, not before -----------
 
-    test('after a claimed long paste into an empty box, no send button appears', async () => {
+    test('after a claimed long paste into an empty box, no send button appears — nothing has finished uploading', async () => {
       await mount(props(mode))
       await paste(mode, { text: LONG_CHARS })
       expect(calls.onAttach).toHaveLength(1)
       expect(byLabel(SEND)).toBeNull()
     })
 
-    test('a done text attachment with an empty box shows no send button', async () => {
+    const pastedUpload = (status: AttachmentUpload['status']): AttachmentUpload => {
       const file = new File([LONG_CHARS], 'pasted-2026-02-03-040506.txt', { type: 'text/plain' })
-      const done: AttachmentUpload = {
+      return {
         id: 'u1',
-        progress: 100,
-        status: 'done',
+        progress: status === 'done' ? 100 : 40,
+        status,
         name: file.name,
         size: file.size,
         mimeType: file.type,
         file,
       }
-      await mount(props(mode, { attachments: attachments({ uploads: [done], usage: usageA }) }))
+    }
+
+    test('a done text attachment with an empty box shows an enabled send button: the attachment can be the whole message', async () => {
+      await mount(
+        props(mode, { attachments: attachments({ uploads: [pastedUpload('done')], usage: usageA }) }),
+      )
+      const send = byLabel(SEND)
+      expect(send).not.toBeNull()
+      expect(send?.disabled).toBe(false)
+    })
+
+    test('an attachment still uploading, with an empty box, shows no send button', async () => {
+      await mount(
+        props(mode, {
+          attachments: attachments({
+            uploads: [pastedUpload('uploading')],
+            pendingCount: 1,
+            usage: usageA,
+          }),
+        }),
+      )
       expect(byLabel(SEND)).toBeNull()
     })
 

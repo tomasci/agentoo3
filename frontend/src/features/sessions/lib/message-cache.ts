@@ -54,6 +54,12 @@ export function sessionMessagesKey(sessionId: string) {
  * the prompt for its attachments — so it would be dropped as a replay and the
  * badge would stay on "Auto…" until a reload. A prompt's payload is small, and
  * only those two fields are compared.
+ *
+ * `files` is the other thing that changes after a prompt is written: the turn
+ * that announces attachments links them and republishes the prompt with them.
+ * Usually `pending` flips in the same event, but a tab that refetched between
+ * the claim and that republish already holds the prompt with `pending: false`
+ * and no files — and would drop the event that carries the chips.
  */
 function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
   return (
@@ -62,8 +68,19 @@ function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
     a.type === b.type &&
     a.parentToolUseId === b.parentToolUseId &&
     a.createdAt === b.createdAt &&
+    sameFiles(a.files, b.files) &&
     (a.type !== 'prompt' || samePromptMode(a.payload, b.payload))
   )
+}
+
+function sameFiles(a: SessionMessage['files'], b: SessionMessage['files']): boolean {
+  const x = a ?? []
+  const y = b ?? []
+  if (x.length !== y.length) return false
+  return x.every((file, i) => {
+    const other = y[i]
+    return other !== undefined && file.id === other.id && file.status === other.status
+  })
 }
 
 function samePromptMode(a: unknown, b: unknown): boolean {

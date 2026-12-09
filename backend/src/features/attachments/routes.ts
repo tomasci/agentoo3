@@ -14,6 +14,7 @@ import {
   gcEnqueuedSchema,
   sessionFileSchema,
   sessionFilesListSchema,
+  sessionFileTextSchema,
   storageAnomalySchema,
   storageSummarySchema,
   uploadFileBodySchema,
@@ -24,6 +25,7 @@ import {
   deleteAnomalyById,
   deleteFile,
   getFileForDownload,
+  getFileText,
   listAnomalies,
   listFiles,
   recheckAnomalyById,
@@ -140,6 +142,30 @@ attachmentsRouter.openapi(
     const { id, fileId } = c.req.valid('param')
     await deleteFile(id, fileId)
     return c.body(null, 204)
+  },
+)
+
+attachmentsRouter.openapi(
+  createRoute({
+    method: 'get',
+    path: '/sessions/{id}/files/{fileId}/text',
+    operationId: 'getSessionFileText',
+    tags: ['attachments'],
+    summary: "A text file's contents, for previewing it in the app",
+    description:
+      'Only for text types (Markdown, plain text, JSON, CSV, YAML): anything else is a 400. ' +
+      'Serves at most the first 1 MiB, with `truncated` saying whether there was more. This is ' +
+      'how a Jira task copy is previewed in the composer and the transcript.',
+    request: { params: fileIdParams },
+    responses: {
+      200: json(sessionFileTextSchema, 'The text'),
+      400: json(errorSchema, 'Not a text file'),
+      404: json(errorSchema, 'Not found in this session, or its bytes are gone'),
+    },
+  }),
+  async (c) => {
+    const { id, fileId } = c.req.valid('param')
+    return c.json(await getFileText(id, fileId), 200)
   },
 )
 

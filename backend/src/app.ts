@@ -11,6 +11,7 @@ import { editorRouter } from '@/features/editor/routes'
 import { envFilesRouter } from '@/features/env-files/routes'
 import { healthRouter } from '@/features/health/routes'
 import { ideasRouter } from '@/features/ideas/routes'
+import { jiraRouter } from '@/features/jira/routes'
 import { learningRouter } from '@/features/learning/routes'
 import { libraryRouter } from '@/features/library/routes'
 import { notificationsRouter } from '@/features/notifications/routes'
@@ -72,6 +73,7 @@ export function createApp() {
   app.route('/api', notificationsRouter)
   app.route('/api', updatesRouter)
   app.route('/api', telegramRouter)
+  app.route('/api', jiraRouter)
 
   app.doc('/api/openapi.json', {
     openapi: '3.1.0',

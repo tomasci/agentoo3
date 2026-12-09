@@ -335,7 +335,14 @@ test('a message that announced a live file resolves it off session_files', async
 
   const page = await listMessagePage(SESSION_ID, { limit: 1 })
   expect(page.messages[0]?.files).toEqual([
-    { id: 'f1', originalFilename: 'error.log', mimeType: 'text/plain', sizeBytes: 2048, status: 'ready' },
+    {
+      id: 'f1',
+      originalFilename: 'error.log',
+      mimeType: 'text/plain',
+      sizeBytes: 2048,
+      status: 'ready',
+      origin: null,
+    },
   ])
 })
 
@@ -364,7 +371,14 @@ test('a hard-deleted file renders a placeholder instead of vanishing from the me
 
   const page = await listMessagePage(SESSION_ID, { limit: 1 })
   expect(page.messages[0]?.files).toEqual([
-    { id: null, originalFilename: 'attached.log', mimeType: null, sizeBytes: null, status: null },
+    {
+      id: null,
+      originalFilename: 'attached.log',
+      mimeType: null,
+      sizeBytes: null,
+      status: null,
+      origin: null,
+    },
   ])
 })
 
@@ -374,8 +388,70 @@ test('a link written before originalFilename existed still renders a placeholder
 
   const page = await listMessagePage(SESSION_ID, { limit: 1 })
   expect(page.messages[0]?.files).toEqual([
-    { id: null, originalFilename: null, mimeType: null, sizeBytes: null, status: null },
+    { id: null, originalFilename: null, mimeType: null, sizeBytes: null, status: null, origin: null },
   ])
+})
+
+// --- where a file came from -----------------------------------------------------
+//
+// A Jira task copy carries its origin on the link (copied when the turn
+// announced it) and on the live file; the link's own copy wins, because it is
+// the one that survives the file. The real-Postgres version of this is in
+// jira-db.test.ts.
+
+const JIRA_ORIGIN = {
+  kind: 'jira',
+  key: 'AB-1234',
+  summary: 'Login fails',
+  status: 'Open',
+  statusCategory: 'new',
+  issueType: 'Bug',
+  url: 'https://acme.atlassian.net/browse/AB-1234',
+  issueUpdatedAt: null,
+  fetchedAt: '2026-03-05T08:00:00.000Z',
+}
+
+test("a message file's origin comes from its link, then from the live file", async () => {
+  messageFileLinks = [
+    { messageId: message(9).id, fileId: 'f1', originalFilename: 'AB-1234.md', origin: JIRA_ORIGIN },
+    { messageId: message(9).id, fileId: 'f2', originalFilename: 'AB-9.md' },
+  ]
+  sessionFileRows = [
+    { id: 'f1', originalFilename: 'AB-1234.md', mimeType: 'text/markdown', sizeBytes: 5, status: 'ready', origin: null },
+    {
+      id: 'f2',
+      originalFilename: 'AB-9.md',
+      mimeType: 'text/markdown',
+      sizeBytes: 5,
+      status: 'ready',
+      origin: { ...JIRA_ORIGIN, key: 'AB-9' },
+    },
+  ]
+
+  const page = await listMessagePage(SESSION_ID, { limit: 1 })
+  expect(page.messages[0]?.files.map((f) => f.origin?.key)).toEqual(['AB-1234', 'AB-9'])
+})
+
+test('a link whose file is gone still says which task it was', async () => {
+  messageFileLinks = [
+    { messageId: message(9).id, fileId: null, originalFilename: 'AB-1234.md', origin: JIRA_ORIGIN },
+  ]
+  sessionFileRows = []
+
+  const page = await listMessagePage(SESSION_ID, { limit: 1 })
+  expect(page.messages[0]?.files[0]).toMatchObject({ id: null, origin: { key: 'AB-1234' } })
+})
+
+test('an origin that does not parse reads as none, from the link and from the file', async () => {
+  messageFileLinks = [
+    { messageId: message(9).id, fileId: 'f1', originalFilename: 'x.md', origin: { kind: 'jira' } },
+  ]
+  sessionFileRows = [
+    { id: 'f1', originalFilename: 'x.md', mimeType: 'text/markdown', sizeBytes: 5, status: 'ready', origin: 'junk' },
+  ]
+
+  const page = await listMessagePage(SESSION_ID, { limit: 1 })
+  expect(page.messages[0]?.files[0]?.origin).toBeNull()
 })
 
 // --- the route: query params reach listMessagePage, and zod guards `limit` ----

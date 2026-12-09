@@ -346,15 +346,12 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
         mode,
         modeDecision: decision,
         continuation: payload.auto === true,
-        // `?? []`: the REST page this hook's own history load reads always
-        // carries this (see the schema), but a prompt appended live over the
-        // stream is published from the raw `messages` row the moment it is
-        // written (session-run.worker.ts publishes `message: row`) — before
-        // the same worker links `message_files` a little later, and nothing
-        // re-publishes the message once it does. So a freshly sent prompt in
-        // *this* tab shows no attachments until the transcript is next
-        // fetched from the server (reload, another tab); this is what keeps
-        // that gap from crashing the row instead.
+        // `?? []`: the REST page always carries this (see the schema), and
+        // so does the live event, but a prompt is first published at send
+        // time, before its turn links any `message_files`; the worker then
+        // republishes it with them (session-run.worker.ts), and
+        // `mergeSessionMessages` swaps that in. This only keeps a payload
+        // without the field from crashing the row.
         files: message.files ?? [],
         createdAt: message.createdAt,
       })

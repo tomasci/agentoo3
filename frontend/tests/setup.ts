@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { plugin } from 'bun'
+import { mock } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import {
   mergeChangelogMarkdown,
@@ -79,3 +80,21 @@ const changelogRu = parseChangelogMarkdown(
   fileURLToPath(new URL('../../README.md', import.meta.url)),
   'utf8',
 )
+
+// Jira, for every test that mounts a page which asks about it without being
+// about it: the session page reads the project's Jira to decide what its `+`
+// button does, and the project Settings page now carries a Jira card. Left
+// unmocked those requests go out to whatever answers on localhost (a 404 here,
+// a refused connection elsewhere) and print a console error, which the tests
+// that count console errors rightly fail on. The default answer is the common
+// one — nothing configured — and a test that is about Jira replaces it for its
+// own file with `mockModule` (tests/mock-module.ts), which puts this one back
+// afterwards.
+mock.module('@/shared/api/generated/clients/getProjectJira', () => ({
+  getProjectJira: async () => ({
+    data: { connectionId: null, connection: null, projectKeys: [], defaultJql: null },
+  }),
+}))
+mock.module('@/shared/api/generated/clients/listJiraConnections', () => ({
+  listJiraConnections: async () => ({ data: { connections: [] } }),
+}))

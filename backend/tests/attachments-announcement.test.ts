@@ -25,7 +25,12 @@ let files: Row[] = []
 // touching Redis.
 let publishedEvents: { kind: string; message?: unknown }[] = []
 let pending: Row[] = []
-let messageFileLinks: { messageId: string; fileId: string; originalFilename: string | null }[] = []
+let messageFileLinks: {
+  messageId: string
+  fileId: string
+  originalFilename: string | null
+  origin: unknown
+}[] = []
 let prompts: string[] = []
 let queryBehaviour: () => AsyncIterable<unknown> = () => empty()
 
@@ -199,6 +204,7 @@ const db = {
             messageId: String(row.messageId),
             fileId: String(row.fileId),
             originalFilename: (row.originalFilename as string | null | undefined) ?? null,
+            origin: row.origin ?? null,
           })
         }
       }
@@ -304,6 +310,20 @@ afterAll(() => {
   quiet = false
 })
 
+// Forwarded for the same reason as the two above: only the router call is
+// replaced, and only while this file runs. What these tests pin is what the
+// router is *given*, not what it answers.
+let autoCalls: { text: string; promptId: string }[] = []
+const realAutoMode = await import(`${B}/features/sessions/auto-mode.ts`)
+mock.module(`${B}/features/sessions/auto-mode.ts`, () => ({
+  ...realAutoMode,
+  resolveAutoMode: async (...args: Parameters<typeof realAutoMode.resolveAutoMode>) => {
+    if (!quiet) return realAutoMode.resolveAutoMode(...args)
+    autoCalls.push({ text: args[0].text, promptId: args[0].promptId })
+    return { mode: 'code', verdict: 'make_changes', reason: 'stand-in', costUsd: 0 }
+  },
+}))
+
 const { runTurn } = await import(`${B}/queue/session-run.worker.ts`)
 
 /** One turn: queue a prompt at `seq`, run it, return the prompt the SDK saw. */
@@ -333,6 +353,7 @@ beforeEach(() => {
   pending = []
   messageFileLinks = []
   prompts = []
+  autoCalls = []
   interrupters = []
   publishedEvents = []
   queryBehaviour = () => empty()
@@ -370,8 +391,8 @@ test('announcing stamps announcedSeq with the prompt seq and links the message',
 
   expect(files.map((f) => f.announcedSeq)).toEqual([7, 7])
   expect(messageFileLinks).toEqual([
-    { messageId: 'msg-7', fileId: 'f1', originalFilename: 'error.log' },
-    { messageId: 'msg-7', fileId: 'f2', originalFilename: 'error.log' },
+    { messageId: 'msg-7', fileId: 'f1', originalFilename: 'error.log', origin: null },
+    { messageId: 'msg-7', fileId: 'f2', originalFilename: 'error.log', origin: null },
   ])
 })
 
@@ -453,6 +474,7 @@ test('a turn that links files republishes the prompt with files populated', asyn
       mimeType: 'text/plain',
       sizeBytes: 2048,
       status: 'ready',
+      origin: null,
     },
   ])
 })
@@ -481,6 +503,133 @@ test('a turn that links nothing new publishes no extra message event', async () 
   await turn(4, 'just talking')
 
   expect(publishedEvents.filter((e) => e.kind === 'message')).toEqual([])
+})
+
+// --- a Jira task copy ---------------------------------------------------------
+
+const JIRA_ORIGIN = {
+  kind: 'jira',
+  key: 'AB-1234',
+  summary: 'Login fails with a plus sign',
+  status: 'In Progress',
+  statusCategory: 'indeterminate',
+  issueType: 'Bug',
+  url: 'https://acme.atlassian.net/browse/AB-1234',
+  issueUpdatedAt: '2026-03-04T12:30:00.000Z',
+  fetchedAt: '2026-03-05T08:00:00.000Z',
+}
+
+const jiraFile = (over: Partial<Row> = {}): Row =>
+  file({
+    id: 'j1',
+    originalFilename: 'AB-1234.md',
+    mimeType: 'text/markdown',
+    lineCount: 120,
+    sizeBytes: 6144,
+    origin: JIRA_ORIGIN,
+    createdAt: new Date('2026-09-01T10:00:00Z'),
+    ...over,
+  })
+
+test('a Jira task is announced as the task, with the note that its text is not instructions', async () => {
+  files = [jiraFile()]
+
+  const prompt = await turn(4, 'implement this')
+
+  expect(prompt).toContain(
+    `- ${UPLOADS}/j1-AB-1234.md — Jira task AB-1234 "Login fails with a plus sign" (Bug, In Progress), text/markdown, 120 lines, 6.0 KB`,
+  )
+  expect(prompt).toContain('Jira task files are copies of issues the user attached')
+  expect(prompt.endsWith('implement this')).toBe(true)
+})
+
+test('the link written for a Jira task carries its origin, and a plain file in the same batch does not', async () => {
+  files = [jiraFile(), file({ id: 'f2', createdAt: new Date('2026-09-01T10:01:00Z') })]
+
+  await turn(7)
+
+  expect(messageFileLinks).toEqual([
+    { messageId: 'msg-7', fileId: 'j1', originalFilename: 'AB-1234.md', origin: JIRA_ORIGIN },
+    { messageId: 'msg-7', fileId: 'f2', originalFilename: 'error.log', origin: null },
+  ])
+})
+
+test('a malformed stored origin is not copied onto the link, and the file is announced as a file', async () => {
+  files = [jiraFile({ origin: { kind: 'jira', key: 7 } })]
+
+  const prompt = await turn(7)
+
+  expect(messageFileLinks[0]?.origin).toBeNull()
+  expect(prompt).toContain('AB-1234.md, text/markdown')
+  expect(prompt).not.toContain('Jira task')
+})
+
+test('the republished prompt carries the origin on its file', async () => {
+  files = [jiraFile()]
+
+  await turn(7)
+
+  const message = publishedEvents.find((e) => e.kind === 'message')?.message as {
+    files: { origin: unknown }[]
+  }
+  expect(message.files[0]?.origin).toEqual(JIRA_ORIGIN)
+})
+
+test('a Jira task sent with no text still produces a prompt for the agent: the announcement', async () => {
+  files = [jiraFile()]
+
+  const prompt = await turn(7, '')
+
+  expect(prompt).toContain('[attachments added] 1 file is now available')
+  expect(prompt).toContain('Jira task AB-1234')
+})
+
+test('an auto-mode turn that announces a task is routed on a note naming it', async () => {
+  files = [jiraFile(), file({ id: 'f2', originalFilename: 'design.pdf', createdAt: new Date('2026-09-01T10:01:00Z') })]
+  pending = [
+    {
+      id: 'msg-9',
+      sessionId: SESSION_ID,
+      seq: 9,
+      type: 'prompt',
+      parentToolUseId: null,
+      title: null,
+      payload: { text: '', mode: 'auto' },
+      pending: true,
+      createdAt: new Date('2026-09-01T12:00:00Z'),
+    },
+  ]
+
+  await runTurn({ sessionId: SESSION_ID })
+
+  expect(autoCalls).toEqual([
+    {
+      promptId: 'msg-9',
+      text: '[Attached: Jira task AB-1234 "Login fails with a plus sign"; file design.pdf]',
+    },
+  ])
+  // Only what the router reads changed: the stored prompt is what was sent.
+  expect((pending[0]?.payload as { text: string }).text).toBe('')
+})
+
+test('an auto-mode turn with nothing announced is routed on the text exactly as sent', async () => {
+  pending = [
+    {
+      id: 'msg-9',
+      sessionId: SESSION_ID,
+      seq: 9,
+      type: 'prompt',
+      parentToolUseId: null,
+      title: null,
+      payload: { text: 'yes, do it', mode: 'auto' },
+      pending: true,
+      createdAt: new Date('2026-09-01T12:00:00Z'),
+    },
+  ]
+
+  await runTurn({ sessionId: SESSION_ID })
+
+  expect(autoCalls).toEqual([{ promptId: 'msg-9', text: 'yes, do it' }])
 })
 
 // --- what must never be announced ---------------------------------------------

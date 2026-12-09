@@ -1681,6 +1681,58 @@ Per Telegram's Bot Developer Terms §6.2.6, enabling topics in private chats add
 15% fee on Telegram Stars purchases in that bot. This bot sells nothing, so it
 never applies here.
 
+## Jira
+
+Read-only Jira Cloud. A **connection** (site address, email, API token) is added
+once and shared; each project picks one, or none, plus a scope: Jira project keys
+and an optional extra JQL filter. In a session's composer the person picks Jira
+tasks, and each one is fetched, written as Markdown, and **saved into the session
+as a file** (`AB-1234.md`) through the ordinary upload path (`storeFile` in
+`features/attachments/service.ts`). That is the whole design: the task is then
+announced to the agent on the next message, shown as a chip in the history, and
+kept on disk for the session, with no mechanism of its own. Nothing is ever
+written to Jira, and Jira's own attachments and images are listed in the document
+but not downloaded.
+
+- **Where the code is.** `features/jira/`: `client.ts` (HTTP, typed errors),
+  `connections.ts` (the live check), `project-settings.ts` (scope, and `callJira`,
+  the one place a Jira failure becomes an HTTP answer), `issues.ts` (list, search,
+  detail, attach), `jql.ts` (every query, as pure functions), `adf.ts` and
+  `markdown.ts` (the issue as Markdown). A saved file's `origin` (jsonb on
+  `session_files`, copied to `message_files` when a turn announces it) is what makes
+  it a Jira chip, and survives the file.
+- **The token is write-only.** The API has no authentication and every agent session
+  can call it, so no schema has a field for the token, the DTOs are built field by
+  field from a select that does not read the column, and the client puts nothing it
+  was given (URL, header, a fetch error's text, what Jira echoes back) into an error.
+  It is stored in the clear in `jira_connections.api_token`, as the Telegram bot token
+  is in `system_settings`, and so is in the database backups.
+- **Two ways in.** A classic API token works on the site itself. A *scoped* token is
+  refused there and works only through `api.atlassian.com/ex/jira/<cloudId>`. Adding
+  a connection tries the site, and on a 401/403 looks up the cloud id
+  (`/_edge/tenant_info`, public) and tries the gateway; which one worked is stored.
+  Nothing is saved that Jira did not accept. A 400 means Jira said no, a 503 that it
+  could not be asked.
+- **Search is the enhanced JQL endpoint** (`POST /rest/api/3/search/jql`): the older
+  `/search` was removed from Jira Cloud in 2025. It pages by token and gives no total,
+  so neither does this API. The picker's text is reduced to words and quoted before it
+  reaches a query; the project's own filter is the one piece of JQL taken as written,
+  and is only ever ANDed in parentheses (it may not contain `ORDER BY`).
+- **The document is stable.** It holds nothing that changes unless the issue does (no
+  fetch time), so attaching an unchanged task again produces the same bytes, which the
+  upload path already dedupes by checksum: the same file comes back, with
+  `alreadyInSession` true once a turn has announced it.
+- **Sending a task with no message** is allowed when something is waiting to go with it
+  (`requireSomethingToSend` in `features/sessions/service.ts`). In Auto mode the router
+  reads the message plus a line naming what was attached (`features/sessions/router-note.ts`),
+  since it sees only text.
+- **Trying it without Jira.** `tests/jira-fake.ts` is a small fake Jira Cloud; serve its
+  `handle` with `Bun.serve` (the file's header has the one-liner) and add a connection
+  with site address `http://127.0.0.1:<port>`, email `ann@example.com` and token
+  `ATATT3xFakeToken-for-tests_0123456789`. An explicit `http://` site is accepted for
+  exactly this. It means the API will call whatever address a connection names, so on a
+  shared machine treat adding a connection like adding an SSH key.
+
 ## Commands
 
 ```

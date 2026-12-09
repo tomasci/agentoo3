@@ -1,4 +1,17 @@
-import { and, count, desc, eq, getTableColumns, gt, gte, inArray, lt, max, sql } from 'drizzle-orm'
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  max,
+  sql,
+} from 'drizzle-orm'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
 import {
@@ -11,6 +24,7 @@ import {
   sessions,
 } from '@/db/schema'
 import { env } from '@/env'
+import { parseFileOrigin } from '@/features/attachments/origin'
 import { deleteSessionFiles } from '@/features/attachments/storage'
 import { listScopeContainers } from '@/features/docker/containers'
 import { removeEditor } from '@/features/editor/container'
@@ -108,6 +122,10 @@ async function filesForMessages(messageIds: string[]): Promise<Map<string, Messa
       mimeType: live?.mimeType ?? null,
       sizeBytes: live?.sizeBytes ?? null,
       status: live?.status ?? null,
+      // The link's own copy first, for the reason originalFilename has one: it
+      // is what survives the file. The live row is the fallback for a link made
+      // before the link carried an origin.
+      origin: parseFileOrigin(link.origin) ?? parseFileOrigin(live?.origin),
     }
     const existing = byMessage.get(link.messageId)
     if (existing) existing.push(dto)
@@ -873,6 +891,33 @@ export async function deleteSession(id: string): Promise<void> {
 // --- running ------------------------------------------------------------------
 
 /**
+ * A message with no text is allowed only when something is waiting to go with
+ * it: a file or a Jira task attached to the session and not yet announced to
+ * the agent. That is what makes "send this task and nothing else" work, and it
+ * keeps a bare Enter on an empty composer from queueing a turn with no prompt.
+ *
+ * Read at send time, so a file removed between this check and the turn starting
+ * leaves an empty prompt behind. That is harmless (the turn runs on what the
+ * agent already has) and not worth a lock to prevent.
+ */
+export async function requireSomethingToSend(sessionId: string, text: string): Promise<void> {
+  if (text.trim() !== '') return
+  const [waiting] = await db
+    .select({ id: sessionFiles.id })
+    .from(sessionFiles)
+    .where(
+      and(
+        eq(sessionFiles.sessionId, sessionId),
+        isNull(sessionFiles.deletedAt),
+        isNull(sessionFiles.announcedSeq),
+        eq(sessionFiles.status, 'ready'),
+      ),
+    )
+    .limit(1)
+  if (!waiting) throw badRequest('Write a message or attach a file or task')
+}
+
+/**
  * Append a prompt and make sure a turn is coming.
  *
  * The message is always recorded. Whether it starts a turn now or waits depends
@@ -893,6 +938,7 @@ export async function sendMessage(
 ): Promise<SessionMessageDto> {
   const [session] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1)
   if (!session) throw notFound('Session')
+  await requireSomethingToSend(sessionId, text)
 
   const project = await requireProject(session.projectId)
   if (project.status !== 'ready') {

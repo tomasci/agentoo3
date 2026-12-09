@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { atom, type PrimitiveAtom, useAtomValue, useStore } from 'jotai'
 import { useCallback, useEffect } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { JiraOrigin } from '@/features/jira'
+import { attachSessionJiraIssue } from '@/shared/api/generated/clients/attachSessionJiraIssue'
+import { deleteApiSessionsIdFilesFileid } from '@/shared/api/generated/clients/deleteApiSessionsIdFilesFileid'
 import { postApiSessionsIdFiles } from '@/shared/api/generated/clients/postApiSessionsIdFiles'
 import { deleteApiSessionsIdFilesFileidMutationOptions } from '@/shared/api/generated/hooks/useDeleteApiSessionsIdFilesFileid'
 import {
@@ -8,6 +12,8 @@ import {
   getApiSessionsIdFilesQueryOptions,
 } from '@/shared/api/generated/hooks/useGetApiSessionsIdFiles'
 import type { GetApiSessionsIdFilesStatus200 } from '@/shared/api/generated/types/GetApiSessionsIdFiles'
+import { toast } from '@/shared/components'
+import { logger } from '@/shared/lib/logger'
 import { readDraft, updateDraft } from '../lib/drafts'
 
 // The 200 response is `{ files, usage }` — a session file, and its usage
@@ -65,7 +71,30 @@ export interface AttachmentUpload {
    * division of labour `session-page.tsx`'s own `send` mutation uses. */
   error?: unknown
   precheckFailed?: boolean
+  /**
+   * Set on a Jira task attached from the picker, from the moment it is asked
+   * for — before the server has said anything about it, so the tile can show
+   * which task is being saved. A task is a session file like any other (it
+   * goes through the same tray, the same draft and the same send), so this is
+   * the only thing that marks the tile as one until `serverFile.origin` takes
+   * over. A tile rehydrated after a reload has no `jiraKey`, only the origin —
+   * which is why readers go through `jiraKeyOf`/`jiraOriginOf` below.
+   */
+  jiraKey?: string
   serverFile?: SessionFile
+}
+
+/** The Jira task a tray tile stands for — still being saved, failed, or saved
+ * — or `null` for an ordinary file. */
+export function jiraKeyOf(upload: AttachmentUpload): string | null {
+  return upload.jiraKey ?? jiraOriginOf(upload)?.key ?? null
+}
+
+/** What a saved task tile's file says about its task, or `null` for anything
+ * else (including a task still being saved, which has no file yet). */
+export function jiraOriginOf(upload: AttachmentUpload): JiraOrigin | null {
+  const origin = upload.serverFile?.origin
+  return origin?.kind === 'jira' ? origin : null
 }
 
 let nextUploadId = 0
@@ -112,6 +141,16 @@ function sessionTrayAtom(sessionId: string): PrimitiveAtom<AttachmentUpload[]> {
  * unmounted.
  */
 const controllers = new Map<string, AbortController>()
+
+/**
+ * Tray ids of Jira tasks the reader took back out while their save was still
+ * in flight. A task has no upload to abort — the request is the server's own
+ * fetch from Jira and a write, and dropping the connection does not stop it —
+ * so the chip goes at once and the request is left to finish; what it saved is
+ * then deleted again (see `attachJira`), because a file left in the session
+ * would ride along with the next message that nobody asked to send it with.
+ */
+const discardedTasks = new Set<string>()
 
 /**
  * Every session id whose *first* rehydration check — "is the in-memory tray
@@ -233,6 +272,7 @@ function writeTray(
  * session per page-load — see the effect below.
  */
 export function useAttachmentUploads(sessionId: string) {
+  const { t } = useTranslation()
   const store = useStore()
   const trayAtom = sessionTrayAtom(sessionId)
   const uploads = useAtomValue(trayAtom, { store })
@@ -318,7 +358,136 @@ export function useAttachmentUploads(sessionId: string) {
     [sessionId, invalidate, write, patchProgress],
   )
 
-  const cancel = useCallback((id: string) => controllers.get(id)?.abort(), [])
+  /**
+   * Attaches Jira tasks by key — each one the server fetches from Jira, renders
+   * to Markdown and stores as a session file, so what comes back is a
+   * `SessionFile` (with an `origin` naming the task) and from there the tile is
+   * an ordinary done upload: it sits in the tray until the message goes, is
+   * linked to it, and is deleted if the reader removes it first.
+   *
+   * Every key gets its tile at once, in the same `uploading` state a file
+   * being uploaded has — so `pendingCount` already counts it and send waits for
+   * it with no rule of its own — and the requests run in parallel. Four ways a
+   * request can end:
+   *
+   * - saved: the tile becomes `done` and holds the file;
+   * - `alreadyInSession`: an identical copy already went with an earlier
+   *   message, so the server added nothing and there is nothing to send — the
+   *   tile goes and a toast says why;
+   * - the same file id as a tile already in the tray (attaching a task twice
+   *   returns the one pending copy): the second tile is dropped;
+   * - failed: the tile becomes an error tile the reader can dismiss.
+   *
+   * A key already in the tray is skipped — the picker marks those rows, but a
+   * second route in (a double click, a resend) should not make two tiles.
+   */
+  const attachJira = useCallback(
+    (keys: string[]) => {
+      for (const key of keys) {
+        const inTray = store.get(trayAtom).some((u) => jiraKeyOf(u) === key && u.status !== 'error')
+        if (inTray) continue
+
+        const id = `upload-${nextUploadId++}`
+        write((prev) => [
+          ...prev,
+          {
+            id,
+            name: key,
+            size: 0,
+            mimeType: 'text/markdown',
+            progress: 0,
+            status: 'uploading',
+            jiraKey: key,
+          },
+        ])
+
+        attachSessionJiraIssue({
+          path: { id: sessionId },
+          body: { key },
+          throwOnError: true,
+        })
+          .then(({ data }) => {
+            const cancelled = discardedTasks.delete(id)
+            if (data.alreadyInSession) {
+              write((prev) => prev.filter((u) => u.id !== id))
+              if (!cancelled) {
+                toast.add({ title: t('jira.chip.alreadyInSession', { key }), type: 'info' })
+              }
+              return
+            }
+            const file = data.file
+            if (cancelled) {
+              // Saved after the reader took the tile back. Gone again — unless
+              // another tile holds this very file, which is theirs to keep.
+              // That includes one still being saved for the same task: the
+              // server answers a second request for a pending copy with the
+              // first one's file, so taking the task back and picking it again
+              // before the first answer lands must not delete what the second
+              // is about to be handed.
+              const heldElsewhere = store
+                .get(trayAtom)
+                .some(
+                  (u) =>
+                    u.serverFile?.id === file.id || (u.status === 'uploading' && u.jiraKey === key),
+                )
+              if (!heldElsewhere) {
+                deleteApiSessionsIdFilesFileid({
+                  path: { id: sessionId, fileId: file.id },
+                  throwOnError: true,
+                })
+                  .then(() => invalidate())
+                  .catch((error) =>
+                    logger.warn(
+                      `Could not remove the cancelled Jira task ${key}: ${String(error)}`,
+                    ),
+                  )
+              }
+              return
+            }
+            write((prev) =>
+              prev.some((u) => u.id !== id && u.serverFile?.id === file.id)
+                ? prev.filter((u) => u.id !== id)
+                : prev.map((u) =>
+                    u.id === id
+                      ? {
+                          ...u,
+                          status: 'done',
+                          progress: 100,
+                          name: file.originalFilename,
+                          size: file.sizeBytes,
+                          mimeType: file.mimeType,
+                          serverFile: file,
+                        }
+                      : u,
+                  ),
+            )
+            void invalidate()
+          })
+          .catch((error) => {
+            if (discardedTasks.delete(id)) return
+            write((prev) => prev.map((u) => (u.id === id ? { ...u, status: 'error', error } : u)))
+          })
+      }
+    },
+    [sessionId, store, trayAtom, invalidate, write, t],
+  )
+
+  const cancel = useCallback(
+    (id: string) => {
+      const controller = controllers.get(id)
+      if (controller) {
+        controller.abort()
+        return
+      }
+      // No upload to abort: a Jira task still being saved. See `discardedTasks`.
+      const task = store.get(trayAtom).find((u) => u.id === id)
+      if (task?.jiraKey && task.status === 'uploading') {
+        discardedTasks.add(id)
+        write((prev) => prev.filter((u) => u.id !== id))
+      }
+    },
+    [store, trayAtom, write],
+  )
 
   const dismiss = useCallback(
     (id: string) => write((prev) => prev.filter((u) => u.id !== id)),
@@ -413,5 +582,5 @@ export function useAttachmentUploads(sessionId: string) {
 
   const pendingCount = uploads.filter((u) => u.status === 'uploading').length
 
-  return { uploads, attach, cancel, dismiss, clearSent, pendingCount }
+  return { uploads, attach, attachJira, cancel, dismiss, clearSent, pendingCount }
 }
