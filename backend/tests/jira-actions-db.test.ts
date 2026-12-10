@@ -388,6 +388,21 @@ dbTest('one turn may ask for so many changes and no more; reading and a person a
   expect(f.user).toBe(201)
 })
 
+// --- the Telegram bot's cards ---------------------------------------------------------------------
+
+dbTest('a draft’s Telegram card is stored per topic, moves to a newer message, and goes with its draft', () => {
+  const f = fact('cards')
+  expect(f.first).toEqual({ previousMessageId: null })
+  expect(f.listed).toEqual([
+    { chatId: 777_001, thread: 31, actionId: f.draftId, turnId: f.turn, messageId: 500, shown: 'v1' },
+  ])
+  expect(f.elsewhere).toBe(0)
+  expect(f.moved).toEqual({ previousMessageId: 500 })
+  expect(f.afterMove).toEqual([{ messageId: 600, turnId: f.later, shown: 'v3' }])
+  expect(f.afterDrop).toBe(0)
+  expect(f.afterActionDeleted).toBe(0)
+})
+
 // --- permissions -------------------------------------------------------------------------------
 
 dbTest('the permission check answers per Jira project, or across all when the project has no keys', () => {

@@ -348,12 +348,23 @@ function DoneBody({ action }: { action: JiraAction }) {
   return null
 }
 
-function ActionCard({ action }: { action: JiraAction }) {
+/**
+ * One change's card. `startEditing` opens a draft straight in its editor: what
+ * the draft's own page does (jira-draft-page.tsx), reached from the Telegram
+ * card's Edit button.
+ */
+export function ActionCard({
+  action,
+  startEditing = false,
+}: {
+  action: JiraAction
+  startEditing?: boolean
+}) {
   const { t } = useTranslation()
   const title = useTitle(action)
   const send = useSendJiraDraft(action.sessionId)
   const discard = useDiscardJiraDraft(action.sessionId)
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(startEditing && action.state === 'draft')
   const [error, setError] = useState<string | null>(null)
   const Icon = ICONS[action.kind]
   const isDraft = action.state === 'draft'

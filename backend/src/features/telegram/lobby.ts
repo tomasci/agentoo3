@@ -446,7 +446,10 @@ export function createLobby(
       callback.kind === 'mode' ||
       callback.kind === 'stop' ||
       callback.kind === 'sendNow' ||
-      callback.kind === 'compacted'
+      callback.kind === 'compacted' ||
+      callback.kind === 'jiraSend' ||
+      callback.kind === 'jiraDiscard' ||
+      callback.kind === 'jiraSendAll'
     )
       return
     const flow = flows.get(callback.flow, at.chatId)

@@ -2134,6 +2134,12 @@
       "backToSession": "Назад к сессии",
       "returning": "Возвращаемся в Telegram…"
     },
+    "draftPage": {
+      "title": "Черновик Jira",
+      "loadFailed": "Не удалось загрузить черновик",
+      "notFound": "Черновик не найден",
+      "notFoundDescription": "Этого черновика больше нет в сессии, или ссылка неверная."
+    },
     "actions": {
       "region": "Работа в Jira за этот ход",
       "opened": "Прочитано в Jira",

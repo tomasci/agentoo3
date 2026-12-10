@@ -19,6 +19,15 @@ export const sessionAppUrl = (publicBaseUrl: string, projectId: string, sessionI
 export const sessionJiraUrl = (publicBaseUrl: string, projectId: string, sessionId: string) =>
   `${sessionAppUrl(publicBaseUrl, projectId, sessionId)}/jira`
 
+/** A Jira draft's own page: its card, to edit before sending. Served by the
+ * frontend under the session's address, opened as a Mini App. */
+export const jiraDraftUrl = (
+  publicBaseUrl: string,
+  projectId: string,
+  sessionId: string,
+  actionId: string,
+) => `${sessionJiraUrl(publicBaseUrl, projectId, sessionId)}/drafts/${actionId}`
+
 /** A link to a topic of the bot's private chat. */
 export const topicLink = (botUsername: string, threadId: number) =>
   `https://t.me/${botUsername}/${threadId}`

@@ -13,7 +13,7 @@
 import type { RequestedMode } from '@/features/sessions/schema'
 import { AppError } from '@/lib/errors'
 import type { TelegramTopic } from './bindings'
-import { decodeCallback } from './callbacks'
+import { type Callback, decodeCallback } from './callbacks'
 import {
   type InlineKeyboardMarkup,
   type MessageGenerationStopped,
@@ -25,6 +25,7 @@ import {
 import { createCompactionLinks } from './compaction-links'
 import type { BotContext } from './context'
 import type { Destination } from './deliver'
+import { truncateText } from './format'
 import { type Locale, localeOf, t, tHtml } from './i18n'
 import { keyboardHasJira, projectHasJira } from './jira-state'
 import { jiraTasksButton, openAppKeyboard, openSessionKeyboard, topicKeyboard } from './keyboards'
@@ -695,6 +696,98 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     }
   }
 
+  /** Telegram shows at most 200 characters of a callback's answer. */
+  const toastText = (text: string) => truncateText(text.replace(/\s+/g, ' ').trim(), 190)
+
+  /**
+   * A Jira draft card's buttons: send it, discard it, or send every draft the
+   * card's turn left. What the button names is proved to be a draft of the
+   * session whose topic the card sits in, in this chat, before anything is
+   * done: a card forwarded from someone else's chat names a draft of a session
+   * this one has no topic for.
+   *
+   * The press is the person's, like the app's Send: the rule that keeps the
+   * agent from sending a draft in the turn that made it does not apply. The
+   * card itself is redrawn from the `jira_actions` event the change publishes,
+   * the same way as when the draft is sent from the app.
+   */
+  async function onJiraPressed(
+    callback: Extract<Callback, { kind: 'jiraSend' | 'jiraDiscard' | 'jiraSendAll' }>,
+    at: { chatId: number; threadId: number | undefined },
+    locale: Locale,
+    ack: (text?: string) => Promise<void>,
+  ) {
+    const topic =
+      at.threadId === undefined
+        ? null
+        : await services.bindings.findByThread(at.chatId, at.threadId)
+    const sessionId = topic?.sessionId
+    if (!topic || !sessionId) {
+      await ack(t(locale, 'toast.failed'))
+      return
+    }
+    const actions = await services.jiraActions.listActions(sessionId)
+
+    if (callback.kind === 'jiraSendAll') {
+      // The drafts this topic shows under that turn's answer and that still
+      // wait: what the button's count said.
+      const cards = await services.jiraCards.cardsForSession(sessionId)
+      const ids = new Set(
+        cards
+          .filter((card) => card.topicId === topic.id && card.turnId === callback.turnId)
+          .map((card) => card.actionId),
+      )
+      const drafts = actions.filter((a) => ids.has(a.id) && a.state === 'draft')
+      if (drafts.length === 0) {
+        await ack(t(locale, 'toast.jiraNotWaiting'))
+        return
+      }
+      // Answered first: several drafts are several calls to Jira, and a press
+      // not answered in time leaves a spinner and then an error. Each card
+      // shows how its own send ended.
+      await ack(t(locale, 'jira.sending'))
+      for (const draft of drafts) {
+        try {
+          await services.jiraActions.sendDraft(sessionId, draft.id, 'user')
+        } catch (error) {
+          // The draft keeps the reason; its card shows it.
+          if (!(error instanceof AppError)) throw error
+        }
+      }
+      return
+    }
+
+    const action = actions.find((a) => a.id === callback.actionId)
+    if (!action) {
+      await ack(t(locale, 'toast.failed'))
+      return
+    }
+    if (action.state !== 'draft') {
+      await ack(t(locale, 'toast.jiraNotWaiting'))
+      return
+    }
+    try {
+      if (callback.kind === 'jiraDiscard') {
+        await services.jiraActions.discardDraft(sessionId, action.id, 'user')
+        await ack(t(locale, 'toast.jiraDiscarded'))
+        return
+      }
+      const done = await services.jiraActions.sendDraft(sessionId, action.id, 'user')
+      await ack(
+        done.kind === 'create' && done.result
+          ? t(locale, 'toast.jiraCreated', { key: done.result.key })
+          : t(locale, 'toast.jiraSent'),
+      )
+    } catch (error) {
+      // Jira's (or the rules') own reason: the draft stays, with it on the card.
+      if (error instanceof AppError) {
+        await ack(toastText(error.message))
+        return
+      }
+      throw error
+    }
+  }
+
   async function onCallback(query: TelegramCallbackQuery) {
     const at = query.message
     if (!at || at.chat.id !== query.from.id || query.from.is_bot) return
@@ -732,6 +825,19 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
         await onSendNowPressed(
           callback.topicId,
           { chatId: at.chat.id, messageId: at.message_id },
+          locale,
+          ack,
+        )
+        return
+      }
+      if (
+        callback.kind === 'jiraSend' ||
+        callback.kind === 'jiraDiscard' ||
+        callback.kind === 'jiraSendAll'
+      ) {
+        await onJiraPressed(
+          callback,
+          { chatId: at.chat.id, threadId: at.message_thread_id },
           locale,
           ack,
         )

@@ -9,11 +9,13 @@
 // signature stops compiling.
 
 import type * as attachments from '@/features/attachments/service'
+import type * as jiraActions from '@/features/jira/actions'
 import type * as jira from '@/features/jira/project-settings'
 import type * as projects from '@/features/projects/service'
 import type * as sessions from '@/features/sessions/service'
 import type { subscribeAllSessions } from '@/lib/events'
 import type * as bindings from './bindings'
+import type * as jiraCards from './jira-cards-store'
 import type * as newSessions from './new-sessions'
 import type * as settings from './settings'
 
@@ -77,6 +79,11 @@ export interface BotServices {
   attachments: Pick<typeof attachments, 'listFiles' | 'uploadFile'>
   /** Whether a project has a Jira connection, for the task picker's entry points. */
   jira: Pick<typeof jira, 'getProjectJira'>
+  /** The agent's Jira drafts: read for their cards, sent or discarded from
+   * their buttons (as the person, like the app's buttons). */
+  jiraActions: Pick<typeof jiraActions, 'discardDraft' | 'listActions' | 'sendDraft'>
+  /** Which message shows which draft, in which topic. */
+  jiraCards: Pick<typeof jiraCards, 'cardsForSession' | 'dropCard' | 'placeCard' | 'setCardShown'>
   /** The library's orchestrator agents, the choices of the new-session flow. */
   agents: { listOrchestrators(): Promise<OrchestratorChoice[]> }
   settings: Pick<typeof settings, 'readPollerState' | 'readTelegramSettings' | 'writePollerState'>

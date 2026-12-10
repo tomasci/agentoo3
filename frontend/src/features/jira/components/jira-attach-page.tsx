@@ -50,8 +50,9 @@ function withOutcome(rows: Row[], keys: string[], outcome: Row['outcome']): Row[
 }
 
 /** Closes Telegram's webview. `false` when it could not — the SDK never
- * loaded, or refused — so the caller can leave the page another way. */
-async function closeMiniApp(): Promise<boolean> {
+ * loaded, or refused — so the caller can leave the page another way. Also the
+ * draft page's (jira-draft-page.tsx). */
+export async function closeMiniApp(): Promise<boolean> {
   const webApp = await loadTelegramWebApp()
   if (!webApp) {
     logger.warn('Telegram WebApp is not available; cannot close the Mini App')
@@ -196,7 +197,7 @@ function AttachResult({
 
 /** A whole-page message with something to do about it: the picker's own
  * states (loading, failed, no Jira) all look like this. */
-function PageMessage({
+export function PageMessage({
   icon,
   title,
   description,

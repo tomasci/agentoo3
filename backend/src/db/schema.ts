@@ -1409,6 +1409,40 @@ export const jiraActions = pgTable(
   ],
 )
 
+// A Jira draft's card in a Telegram topic: the message that shows it, with its
+// Send and Discard buttons (features/telegram/jira-cards.ts). Kept so the card
+// can follow the draft wherever it changes (sent from the app, revised by the
+// agent, edited on its page) and be edited in place, also after the bot
+// restarts. One live card per draft per topic: when the agent revises a draft
+// in a later turn, the card is posted again under that turn's answer and this
+// row moves to the new message (the old one is told it was replaced).
+export const telegramJiraCards = pgTable(
+  'telegram_jira_cards',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    topicId: uuid('topic_id')
+      .notNull()
+      .references(() => telegramTopics.id, { onDelete: 'cascade' }),
+    actionId: uuid('action_id')
+      .notNull()
+      .references(() => jiraActions.id, { onDelete: 'cascade' }),
+    // The turn whose answer the card was posted under: the cards a "Send all"
+    // button counts are the ones of the same turn.
+    turnId: uuid('turn_id').notNull(),
+    messageId: integer('message_id').notNull(),
+    // What the message shows now (text and buttons), so a card whose draft did
+    // not change in a way it displays is not edited for nothing.
+    shown: text('shown').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('telegram_jira_cards_topic_action_key').on(t.topicId, t.actionId),
+    // Backs the action_id cascade.
+    index('telegram_jira_cards_action_idx').on(t.actionId),
+  ],
+)
+
 // --- relations ----------------------------------------------------------------
 
 export const projectsRelations = relations(projects, ({ one, many }) => ({

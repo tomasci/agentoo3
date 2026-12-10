@@ -4,6 +4,7 @@
 // telegram-bot-*.test.ts files. Import './setup-env' before this.
 
 import type { SessionFileDto } from '../src/features/attachments/schema'
+import type { JiraActionDto } from '../src/features/jira/actions-schema'
 import type { ProjectDto } from '../src/features/projects/schema'
 import type {
   RequestedMode,
@@ -19,6 +20,7 @@ import {
 } from '../src/features/telegram/bindings'
 import { createTelegramClient, type FetchLike } from '../src/features/telegram/client'
 import type { BotContext } from '../src/features/telegram/context'
+import type { JiraCard } from '../src/features/telegram/jira-cards-store'
 import type { BotLogger, Clock } from '../src/features/telegram/runtime'
 import { createChatSender } from '../src/features/telegram/sender'
 import type { BotServices, OrchestratorChoice } from '../src/features/telegram/services'
@@ -507,6 +509,11 @@ export const WRITE_FNS = new Set([
   'sessions.sendMessage',
   'sessions.updateSession',
   'attachments.uploadFile',
+  'jiraActions.sendDraft',
+  'jiraActions.discardDraft',
+  'jiraCards.placeCard',
+  'jiraCards.setCardShown',
+  'jiraCards.dropCard',
   'settings.writePollerState',
 ])
 
@@ -566,6 +573,15 @@ export function createWorld(
   const files = new Map<string, SessionFileDto[]>()
   /** Projects with a Jira connection, what `jira.getProjectJira` answers. */
   const jiraProjects = new Set<string>()
+  /** The agent's Jira actions by session, what `jiraActions.listActions` answers.
+   * `sendDraft` and `discardDraft` change them like the real ones; a draft id in
+   * `jiraRefusals` is refused with that error instead. */
+  const jiraActions = new Map<string, JiraActionDto[]>()
+  const jiraRefusals = new Map<string, unknown>()
+  /** The bot's Jira cards: what `jiraCards` stores (chat and thread are read
+   * off the topic, as the real query joins them). */
+  const jiraCards: Omit<JiraCard, 'chatId' | 'messageThreadId'>[] = []
+  let nextCard = 1
   const agents: OrchestratorChoice[] = [{ name: 'orchestrator', description: 'Default' }]
   const uploads: { sessionId: string; name: string; bytes: number; mime?: string }[] = []
   /** Errors the next call of a service function throws, by "area.fn". */
@@ -948,7 +964,87 @@ export function createWorld(
             : null,
           projectKeys: [],
           defaultJql: null,
+          agentChanges: true,
+          agentInstructions: null,
         }
+      },
+    },
+    jiraActions: {
+      async listActions(sessionId: string) {
+        record('jiraActions.listActions', [sessionId])
+        return (jiraActions.get(sessionId) ?? []).map((a) => structuredClone(a))
+      },
+      async sendDraft(sessionId: string, actionId: string, actor: 'agent' | 'user') {
+        record('jiraActions.sendDraft', [sessionId, actionId, actor])
+        const action = jiraActions.get(sessionId)?.find((a) => a.id === actionId)
+        if (!action) throw notFound('Jira action')
+        if (action.state !== 'draft') throw conflict('This draft was already sent')
+        const refusal = jiraRefusals.get(actionId)
+        if (refusal) {
+          action.error = (refusal as Error).message
+          throw refusal
+        }
+        const key = typeof action.request.key === 'string' ? action.request.key : 'AB-101'
+        const url = `https://acme.atlassian.net/browse/${key}`
+        action.state = 'done'
+        action.sentBy = actor
+        action.error = null
+        action.result = {
+          key,
+          url,
+          summary: typeof action.request.summary === 'string' ? action.request.summary : 'Task',
+          status: 'To Do',
+          statusCategory: 'new',
+          fileId: null,
+          ...(action.kind === 'comment' && {
+            commentId: '10001',
+            commentUrl: `${url}?focusedCommentId=10001`,
+          }),
+        }
+        return structuredClone(action)
+      },
+      async discardDraft(sessionId: string, actionId: string, actor: 'agent' | 'user' = 'user') {
+        record('jiraActions.discardDraft', [sessionId, actionId, actor])
+        const action = jiraActions.get(sessionId)?.find((a) => a.id === actionId)
+        if (!action) throw notFound('Jira action')
+        if (action.state !== 'draft') throw conflict('This draft was discarded')
+        action.state = 'discarded'
+        return structuredClone(action)
+      },
+    },
+    jiraCards: {
+      async cardsForSession(sessionId: string) {
+        record('jiraCards.cardsForSession', [sessionId])
+        return jiraCards.flatMap((card) => {
+          const topic = topics.get(card.topicId)
+          if (!topic || topic.sessionId !== sessionId) return []
+          return [{ ...card, chatId: topic.chatId, messageThreadId: topic.messageThreadId }]
+        })
+      },
+      async placeCard(card) {
+        record('jiraCards.placeCard', [card])
+        const existing = jiraCards.find(
+          (c) => c.topicId === card.topicId && c.actionId === card.actionId,
+        )
+        if (existing) {
+          const previous = existing.messageId
+          // Moves to the end, as the real row's createdAt does.
+          jiraCards.splice(jiraCards.indexOf(existing), 1)
+          jiraCards.push({ ...existing, ...card, createdAt: new Date(now()) })
+          return { previousMessageId: previous === card.messageId ? null : previous }
+        }
+        jiraCards.push({ id: `card-${nextCard++}`, ...card, createdAt: new Date(now()) })
+        return { previousMessageId: null }
+      },
+      async setCardShown(id: string, shown: string) {
+        record('jiraCards.setCardShown', [id])
+        const card = jiraCards.find((c) => c.id === id)
+        if (card) card.shown = shown
+      },
+      async dropCard(id: string) {
+        record('jiraCards.dropCard', [id])
+        const at = jiraCards.findIndex((c) => c.id === id)
+        if (at >= 0) jiraCards.splice(at, 1)
       },
     },
     agents: {
@@ -997,6 +1093,9 @@ export function createWorld(
     uploads,
     files,
     jiraProjects,
+    jiraActions,
+    jiraRefusals,
+    jiraCards,
     throws,
     automationRuns,
     compactions,

@@ -2,6 +2,12 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.198 — 2026-12-10
+
+### New
+- The agent's Jira drafts now come to Telegram. In a session's topic, each new task, comment or description change the agent prepares is its own message under the agent's answer, showing what will be sent. Tap ✅ Create in Jira or Post comment to send it, 🗑 Discard to drop it, or ✏️ Edit to change the text first on the draft's page, which opens right inside Telegram. With several drafts, ▶ Send all sends them together.
+- The message updates itself wherever the draft changes: sent from the app or by the agent, edited, or discarded. A draft the agent rewrites appears again under its newer answer.
+
 ## 1.5.197 — 2026-12-10
 
 ### New

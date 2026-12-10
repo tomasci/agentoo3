@@ -10,6 +10,9 @@
 //   st:<topicId>             stop the turn running in a topic (the status message's button)
 //   sn:<topicId>             send what is waiting to go with the next message, on its own (the task confirmation's button)
 //   ck:<sessionId>           open the session a compaction produced, here (the note in the old topic)
+//   js:<actionId>            send this Jira draft (its card's button)
+//   jx:<actionId>            discard this Jira draft
+//   ja:<turnId>              send every Jira draft that turn made and is still waiting
 //   np:<flow>:<n>            /new: project number n of the snapshot
 //   nq:<flow>:<n>            /new: project page n
 //   na:<flow>:<n>            /new: agent number n of the snapshot
@@ -23,6 +26,9 @@
 // directly (a menu would not outlive the note it sits under, which is read days
 // later): the handler therefore proves the id is a compaction's result whose
 // source this chat has a topic for, instead of trusting it (compaction-links.ts).
+// The Jira ones name a draft (or a turn) directly for the same reason, and the
+// handler proves it belongs to the session of the topic the button was pressed
+// in before touching it (inbound.ts).
 
 import type { RequestedMode } from '@/features/sessions/schema'
 
@@ -33,6 +39,9 @@ export type Callback =
   | { kind: 'stop'; topicId: string }
   | { kind: 'sendNow'; topicId: string }
   | { kind: 'compacted'; sessionId: string }
+  | { kind: 'jiraSend'; actionId: string }
+  | { kind: 'jiraDiscard'; actionId: string }
+  | { kind: 'jiraSendAll'; turnId: string }
   | { kind: 'newProject'; flow: string; index: number }
   | { kind: 'newPage'; flow: string; page: number }
   | { kind: 'newAgent'; flow: string; index: number }
@@ -80,6 +89,15 @@ export function encodeCallback(callback: Callback): string {
       break
     case 'compacted':
       data = `ck:${callback.sessionId}`
+      break
+    case 'jiraSend':
+      data = `js:${callback.actionId}`
+      break
+    case 'jiraDiscard':
+      data = `jx:${callback.actionId}`
+      break
+    case 'jiraSendAll':
+      data = `ja:${callback.turnId}`
       break
     case 'newProject':
       data = `np:${callback.flow}:${callback.index}`
@@ -141,6 +159,15 @@ export function decodeCallback(data: string | undefined): Callback | null {
     // compaction made, is checked against the database by the handler.
     if (!UUID.test(first) || second !== undefined) return null
     return { kind: 'compacted', sessionId: first.toLowerCase() }
+  }
+
+  if (kind === 'js' || kind === 'jx' || kind === 'ja') {
+    // One id each. Whose draft (or turn) it is is checked by the handler.
+    if (!UUID.test(first) || second !== undefined) return null
+    const id = first.toLowerCase()
+    if (kind === 'js') return { kind: 'jiraSend', actionId: id }
+    if (kind === 'jx') return { kind: 'jiraDiscard', actionId: id }
+    return { kind: 'jiraSendAll', turnId: id }
   }
 
   if (!FLOW.test(first)) return null
