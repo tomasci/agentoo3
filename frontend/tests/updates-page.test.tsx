@@ -426,13 +426,14 @@ test('a failed GET shows the loadFailed alert and no definitions, and Check now 
 
 // ── How to update ───────────────────────────────────────────────────────────
 
-test('"How to update" opens the README drawer', async () => {
+test('"How to update" opens the README drawer as a side panel from the right', async () => {
   await mount()
   expect(drawer() == null).toBe(true)
   await click(howToButton())
   await settle()
   const dialog = drawer()
   expect(dialog != null).toBe(true)
+  expect(dialog?.getAttribute('data-swipe-direction')).toBe('right')
   expect(dialog?.textContent).toContain(en.updates.drawerTitle)
   const h1 = [...(dialog?.querySelectorAll('h1') ?? [])].map((h) => h.textContent?.trim())
   expect(h1).toContain('agentoo')
