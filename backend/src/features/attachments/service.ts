@@ -176,6 +176,11 @@ export interface UploadOptions {
    * row when this call creates it; an identical file already in the session
    * keeps whatever origin it has (see UploadResult.deduped). */
   origin?: FileOrigin
+  /** Store the file as already announced, at this prompt's seq: for a copy the
+   * agent made itself (a Jira task it opened or changed), which it already
+   * knows about and which must not wait in the tray for the next message. An
+   * identical file already in the session is left as it is. */
+  announcedSeq?: number
 }
 
 export interface UploadResult {
@@ -310,6 +315,7 @@ export async function storeFile(
         lineCount: stored.lineCount,
         pageCount: stored.pageCount,
         origin: options.origin ?? null,
+        announcedSeq: options.announcedSeq ?? null,
       })
       .returning(sessionFileSelection)
     row = inserted[0]
@@ -329,7 +335,7 @@ export async function storeFile(
   // the deduped returns above add nothing.
   await publishSessionEvent({ kind: 'files', sessionId })
   await regenerateManifest(sessionId)
-  return { file: toDto(row), deduped: false, announced: false }
+  return { file: toDto(row), deduped: false, announced: row.announcedSeq !== null }
 }
 
 export async function listFiles(sessionId: string): Promise<SessionFilesListDto> {

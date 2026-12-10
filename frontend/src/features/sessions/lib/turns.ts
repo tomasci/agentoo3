@@ -95,6 +95,9 @@ export interface WorkBlock {
 export type FeedItem =
   | { kind: 'node'; key: string; node: TranscriptNode }
   | { kind: 'block'; key: string; block: WorkBlock }
+  /** What the agent did in Jira during the turn, after its answer (see
+   * features/jira/components/jira-turn-actions.tsx). */
+  | { kind: 'jira'; key: string; turnId: string }
   | {
       kind: 'alert'
       key: string
@@ -111,6 +114,9 @@ export interface FeedInput {
    * running while this says something is. */
   sessionStatus: string | null
   workingDir: string | null
+  /** Turns that did something in Jira: each gets a `jira` item after its
+   * answer. */
+  jiraTurns?: ReadonlySet<string>
 }
 
 type EventNode = Extract<TranscriptNode, { kind: 'event' }>
@@ -508,6 +514,7 @@ export function buildFeed(input: FeedInput): FeedItem[] {
     // after the answer it follows, an error before nothing.
     after.sort((a, b) => seqOfItem(a) - seqOfItem(b))
     feed.push(...after)
+    if (input.jiraTurns?.has(id)) feed.push({ kind: 'jira', key: `jira:${id}`, turnId: id })
   }
   const seqOf = new Map(nodes.map((n) => [n.id, n.seq]))
   const seqOfItem = (item: FeedItem): number =>

@@ -5,7 +5,7 @@ import { InfoIcon, OctagonXIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEditorStop } from '@/features/editor'
-import { useProjectJira } from '@/features/jira'
+import { useJiraActions, useProjectJira } from '@/features/jira'
 import { apiErrorMessage } from '@/features/projects/lib/api-error'
 import { getApiSessionsIdQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsId'
 import {
@@ -161,6 +161,10 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   // replays the entire transcript down the stream on top of the REST fetch
   // that just did the same thing.
   useSessionStream(sessionId, messages.isSuccess)
+  // What the agent did in Jira, for the cards under each turn. Asked for in
+  // every session, not only those of a project with Jira now: a project whose
+  // Jira was removed still has the history of what was done.
+  const jiraActions = useJiraActions(sessionId)
 
   const markSeen = useMarkSessionSeen()
   // Guards a duplicate POST while one is actually in flight — cleared the
@@ -1211,6 +1215,7 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
               // message is still pending or being worked on as Talk.
               onRunAsCode={busy ? undefined : runAsCode}
               runAsCodeDisabled={send.isPending}
+              jiraActions={jiraActions.data}
             />
           </div>
         )}

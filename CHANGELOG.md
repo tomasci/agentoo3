@@ -2,6 +2,18 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.197 — 2026-12-10
+
+### New
+- The agent can now work in Jira for you, in projects with Jira. Ask in your own words: "create a BE bug task for this, for Maksym", "move AB-12 to QA", "post a report on the tasks". It can create tasks, comment on them, change their fields, assign them and move them between statuses, and it looks up people and statuses itself. When a name or status could mean more than one, it asks instead of guessing.
+- New tasks, comments and description changes start as drafts under the agent's reply, showing exactly what will be sent. Press Create in Jira or Post comment, edit the text first, discard it, or tell the agent to send it. With several drafts, Send all sends them together. Moving and assigning a task happen right away.
+- Text the agent writes in Jira ends with a "— Agentoo" line, so your team can tell it from what you typed yourself.
+- Every task the agent reads, creates or changes appears under its reply as a task card, with the same preview as tasks you attach, and stays in the session.
+- In a project's Settings → Jira: turn the agent's Jira changes on or off, write instructions for your team (which project and issue type a backend bug goes to, the description template, labels, the language to write in), and check what your Jira account may do in each Jira project.
+
+### Improved
+- The agent only changes Jira within the project's Jira projects, and only in Code mode. In Talk mode it can read Jira but not change it.
+
 ## 1.5.196 — 2026-12-09
 
 ### Fixed

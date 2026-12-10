@@ -1,5 +1,7 @@
-// A small typed client for the Jira Cloud REST API (v3), over raw `fetch`. Reads
-// only: nothing in agentoo writes to Jira.
+// A small typed client for the Jira Cloud REST API (v3), over raw `fetch`. It
+// reads issues for the task picker, and makes the handful of changes the agent
+// is allowed to make (create, edit, assign, move, comment — see actions.ts for
+// the rules around them; this file only speaks HTTP).
 //
 // Shaped after features/telegram/client.ts and for the same reasons. It imports
 // nothing from the app (no db, no env, no logger), so a caller that wants a log
@@ -117,6 +119,10 @@ export class JiraApiError extends Error {
   readonly operation: string
   readonly status: number
   readonly messages: string[]
+  /** Jira's per-field complaints (`errors`), field id → message, scrubbed and cut
+   * down like `messages`. A refused write names the field it is about here,
+   * which is what lets the agent fix the call. */
+  readonly fieldErrors: Record<string, string>
   /** Seconds Jira asks us to wait (429), when it said. */
   readonly retryAfter?: number
   /** 401 or 403: the credential was refused, or lacks the scope. */
@@ -125,7 +131,13 @@ export class JiraApiError extends Error {
   readonly isNotFound: boolean
   readonly isRateLimited: boolean
 
-  constructor(operation: string, status: number, messages: string[], retryAfter?: number) {
+  constructor(
+    operation: string,
+    status: number,
+    messages: string[],
+    retryAfter?: number,
+    fieldErrors: Record<string, string> = {},
+  ) {
     super(
       `Jira ${operation} failed: HTTP ${status}${messages.length ? ` — ${messages.join('; ')}` : ''}`,
     )
@@ -133,6 +145,7 @@ export class JiraApiError extends Error {
     this.operation = operation
     this.status = status
     this.messages = messages
+    this.fieldErrors = fieldErrors
     this.retryAfter = retryAfter
     this.isAuth = status === 401 || status === 403
     this.isNotFound = status === 404
@@ -288,6 +301,83 @@ const myselfSchema = z.looseObject({
 
 const tenantInfoSchema = z.looseObject({ cloudId: z.string() })
 
+const createdIssueSchema = z.looseObject({ id: idSchema, key: z.string() })
+
+const createdCommentSchema = z.looseObject({ id: idSchema })
+
+const rawUserSchema = z.looseObject({
+  accountId: z.string(),
+  accountType: optionalText,
+  displayName: optionalText,
+  emailAddress: optionalText,
+  active: z.boolean().nullish().catch(undefined),
+})
+
+/** An allowed value of a field: an option (`value`), a priority or a component
+ * (`name`), a version (`name`), or whatever else carries one of those. */
+const allowedValueSchema = z.looseObject({
+  id: idSchema,
+  name: optionalText,
+  value: optionalText,
+  key: optionalText,
+})
+
+const fieldMetaSchema = z.looseObject({
+  fieldId: optionalText,
+  key: optionalText,
+  name: optionalText,
+  required: z.boolean().nullish().catch(undefined),
+  hasDefaultValue: z.boolean().nullish().catch(undefined),
+  operations: z.array(z.string()).nullish().catch(undefined),
+  schema: z
+    .looseObject({ type: optionalText, items: optionalText, custom: optionalText })
+    .nullish()
+    .catch(undefined),
+  allowedValues: z.array(z.unknown()).nullish().catch(undefined),
+})
+
+const issueTypesPageSchema = z.looseObject({
+  issueTypes: z.array(z.unknown()).nullish().catch(undefined),
+})
+
+const fieldsPageSchema = z.looseObject({
+  fields: z.array(z.unknown()).nullish().catch(undefined),
+})
+
+const rawIssueTypeSchema = z.looseObject({
+  id: idSchema,
+  name: optionalText,
+  subtask: z.boolean().nullish().catch(undefined),
+  description: optionalText,
+})
+
+const transitionsSchema = z.looseObject({
+  transitions: z.array(z.unknown()).nullish().catch(undefined),
+})
+
+const rawTransitionSchema = z.looseObject({
+  id: idSchema,
+  name: optionalText,
+  hasScreen: z.boolean().nullish().catch(undefined),
+  isAvailable: z.boolean().nullish().catch(undefined),
+  to: z
+    .looseObject({
+      name: optionalText,
+      statusCategory: z.looseObject({ key: optionalText }).nullish().catch(undefined),
+    })
+    .nullish()
+    .catch(undefined),
+  // Keyed by field id, unlike the create metadata's list.
+  fields: z.record(z.string(), z.unknown()).nullish().catch(undefined),
+})
+
+const permissionsSchema = z.looseObject({
+  permissions: z
+    .record(z.string(), z.looseObject({ havePermission: z.boolean().nullish().catch(undefined) }))
+    .nullish()
+    .catch(undefined),
+})
+
 // --- what we hand back -----------------------------------------------------------
 
 export type StatusCategory = 'new' | 'indeterminate' | 'done' | 'unknown'
@@ -301,12 +391,16 @@ export interface JiraIssueRef {
 export interface JiraIssue {
   id: string
   key: string
+  /** The project the issue is in now, which is not always its key's prefix: an
+   * issue moved between projects still answers to its old key. */
+  projectKey: string | null
   summary: string
   status: string | null
   statusCategory: StatusCategory
   issueType: string | null
   priority: string | null
   assignee: string | null
+  assigneeAccountId: string | null
   reporter: string | null
   labels: string[]
   components: string[]
@@ -348,6 +442,54 @@ export interface JiraAccount {
   displayName: string
   emailAddress: string | null
 }
+
+/** An active person, as the assignable-user search returns them. Jira hides
+ * the email of most people from most others, so it is often null. */
+export interface JiraUser {
+  accountId: string
+  displayName: string
+  emailAddress: string | null
+}
+
+export interface JiraIssueTypeMeta {
+  id: string
+  name: string
+  subtask: boolean
+  description: string | null
+}
+
+/** What a create or a transition screen asks for one field. */
+export interface JiraFieldMeta {
+  fieldId: string
+  name: string
+  required: boolean
+  hasDefaultValue: boolean
+  /** `string`, `array`, `option`, `user`, `priority`, ...; null when Jira did not say. */
+  type: string | null
+  /** For an array, what it holds. */
+  items: string | null
+  /** The custom field type's key, for a custom field. */
+  custom: string | null
+  /** The first values Jira lists (MAX_ALLOWED_VALUES), or null when it lists
+   * none: free text, a user, a date. */
+  allowedValues: { id: string | null; name: string }[] | null
+  /** True when Jira listed more values than are kept. */
+  moreValues: boolean
+}
+
+export interface JiraTransition {
+  id: string
+  name: string
+  to: { name: string | null; statusCategory: StatusCategory }
+  /** Fields the transition's screen shows, the required ones among them. Jira
+   * cannot see a workflow validator's demands, so this is a floor, not the
+   * whole of what a transition can refuse. */
+  fields: JiraFieldMeta[]
+}
+
+/** How many allowed values of a field are kept. A select with hundreds of
+ * options is a list for a person to search, not one to hand the agent whole. */
+export const MAX_ALLOWED_VALUES = 50
 
 const STATUS_CATEGORIES = new Set<StatusCategory>(['new', 'indeterminate', 'done'])
 
@@ -400,12 +542,14 @@ function toIssue(raw: z.infer<typeof rawIssueSchema>): JiraIssue {
   return {
     id: raw.id === undefined ? raw.key : String(raw.id),
     key: raw.key,
+    projectKey: f?.project?.key ?? null,
     summary: f?.summary ?? '',
     status: f?.status?.name ?? null,
     statusCategory: statusCategoryOf(f?.status?.statusCategory?.key),
     issueType: f?.issuetype?.name ?? null,
     priority: f?.priority?.name ?? null,
     assignee: personName(f?.assignee),
+    assigneeAccountId: f?.assignee?.accountId ?? null,
     reporter: personName(f?.reporter),
     labels: f?.labels ?? [],
     components: (f?.components ?? []).map((c) => c.name).filter((n): n is string => !!n),
@@ -421,6 +565,33 @@ function toIssue(raw: z.infer<typeof rawIssueSchema>): JiraIssue {
     })),
     created: isoOf(f?.created),
     updated: isoOf(f?.updated),
+  }
+}
+
+function fieldMetaOf(raw: unknown, fallbackId?: string): JiraFieldMeta | null {
+  const parsed = fieldMetaSchema.safeParse(raw)
+  if (!parsed.success) return null
+  const f = parsed.data
+  const fieldId = f.fieldId ?? f.key ?? fallbackId
+  if (!fieldId) return null
+  const values = (f.allowedValues ?? [])
+    .map((v) => allowedValueSchema.safeParse(v))
+    .filter((v) => v.success)
+    .map((v) => ({
+      id: v.data.id === undefined ? null : String(v.data.id),
+      name: v.data.name ?? v.data.value ?? v.data.key ?? '',
+    }))
+    .filter((v) => v.name !== '')
+  return {
+    fieldId,
+    name: f.name ?? fieldId,
+    required: f.required === true,
+    hasDefaultValue: f.hasDefaultValue === true,
+    type: f.schema?.type ?? null,
+    items: f.schema?.items ?? null,
+    custom: f.schema?.custom ?? null,
+    allowedValues: f.allowedValues ? values.slice(0, MAX_ALLOWED_VALUES) : null,
+    moreValues: values.length > MAX_ALLOWED_VALUES,
   }
 }
 
@@ -460,7 +631,7 @@ interface CallOptions {
 
 interface Exchange {
   operation: string
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   url: string
   /** Whether the credential goes with it. Only the public tenant lookup omits it. */
   authenticated: boolean
@@ -626,8 +797,12 @@ export function createJiraClient(opts: JiraClientOptions) {
         status,
         errorMessagesOf(body, secrets),
         result.retryAfter,
+        fieldErrorsOf(body, secrets),
       )
     }
+    // Edit, assign and transition answer 204 with nothing at all: success, and
+    // nothing to parse.
+    if (status === 204 || body === '') return null
     if (body === null) {
       throw new JiraNetworkError(
         call.operation,
@@ -648,6 +823,26 @@ export function createJiraClient(opts: JiraClientOptions) {
 
   const get = (operation: string, path: string, options?: CallOptions) =>
     exchange({ operation, method: 'GET', url: `${apiRoot}${path}`, authenticated: true }, options)
+
+  const send = (
+    operation: string,
+    method: 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body: unknown,
+    options?: CallOptions,
+  ) =>
+    exchange(
+      {
+        operation,
+        method,
+        url: `${apiRoot}${path}`,
+        authenticated: true,
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+      },
+      options,
+    )
+
+  const issuePath = (key: string) => `/rest/api/3/issue/${encodeURIComponent(key)}`
 
   return {
     /** Who the token belongs to. The cheapest call that proves the credential. */
@@ -765,6 +960,220 @@ export function createJiraClient(opts: JiraClientOptions) {
         .reverse()
       return { comments, total: Math.max(page.total ?? comments.length, comments.length) }
     },
+
+    // --- writes, and the lookups that prepare them --------------------------------
+
+    /** Creates an issue from Jira's own `fields` object. */
+    createIssue: async (
+      fields: Record<string, unknown>,
+      options?: CallOptions,
+    ): Promise<{ id: string; key: string }> => {
+      const parsed = parseResult(
+        'create issue',
+        createdIssueSchema,
+        await send('create issue', 'POST', '/rest/api/3/issue', { fields }, options),
+      )
+      return { id: parsed.id === undefined ? parsed.key : String(parsed.id), key: parsed.key }
+    },
+
+    /** Sets `fields` on an issue (PUT, 204). */
+    editIssue: async (
+      key: string,
+      fields: Record<string, unknown>,
+      options?: CallOptions,
+    ): Promise<void> => {
+      await send('edit issue', 'PUT', issuePath(key), { fields }, options)
+    },
+
+    /** Assigns the issue to `accountId`, or leaves it unassigned with null. */
+    assignIssue: async (
+      key: string,
+      accountId: string | null,
+      options?: CallOptions,
+    ): Promise<void> => {
+      await send('assign issue', 'PUT', `${issuePath(key)}/assignee`, { accountId }, options)
+    },
+
+    /** The transitions the issue can take now, with what each one's screen asks. */
+    getTransitions: async (key: string, options?: CallOptions): Promise<JiraTransition[]> => {
+      const page = parseResult(
+        'transitions',
+        transitionsSchema,
+        await get(
+          'transitions',
+          `${issuePath(key)}/transitions?expand=transitions.fields`,
+          options,
+        ),
+      )
+      return (page.transitions ?? []).flatMap((raw) => {
+        const parsed = rawTransitionSchema.safeParse(raw)
+        if (!parsed.success || parsed.data.id === undefined) return []
+        const t = parsed.data
+        if (t.isAvailable === false) return []
+        return [
+          {
+            id: String(t.id),
+            name: t.name ?? String(t.id),
+            to: {
+              name: t.to?.name ?? null,
+              statusCategory: statusCategoryOf(t.to?.statusCategory?.key),
+            },
+            fields: Object.entries(t.fields ?? {})
+              .map(([id, field]) => fieldMetaOf(field, id))
+              .filter((f): f is JiraFieldMeta => f !== null),
+          },
+        ]
+      })
+    },
+
+    transitionIssue: async (
+      key: string,
+      transitionId: string,
+      fields: Record<string, unknown> | undefined,
+      options?: CallOptions,
+    ): Promise<void> => {
+      await send(
+        'transition issue',
+        'POST',
+        `${issuePath(key)}/transitions`,
+        {
+          transition: { id: transitionId },
+          ...(fields && Object.keys(fields).length > 0 && { fields }),
+        },
+        options,
+      )
+    },
+
+    /** Adds a comment (an ADF body) and returns its id. */
+    addComment: async (
+      key: string,
+      body: unknown,
+      options?: CallOptions,
+    ): Promise<{ id: string | null }> => {
+      const parsed = parseResult(
+        'add comment',
+        createdCommentSchema,
+        await send('add comment', 'POST', `${issuePath(key)}/comment`, { body }, options),
+      )
+      return { id: parsed.id === undefined ? null : String(parsed.id) }
+    },
+
+    /**
+     * People who can be assigned issues in `project`, or the issue `issueKey`,
+     * matching `query` (the start of a name or an email). Deactivated
+     * accounts and app accounts are left out: neither can take the work.
+     */
+    findAssignableUsers: async (
+      params: { query: string; project?: string; issueKey?: string; maxResults: number },
+      options?: CallOptions,
+    ): Promise<JiraUser[]> => {
+      const search = new URLSearchParams({
+        query: params.query,
+        maxResults: String(params.maxResults),
+      })
+      if (params.issueKey) search.set('issueKey', params.issueKey)
+      else if (params.project) search.set('project', params.project)
+      const raw = await get('people', `/rest/api/3/user/assignable/search?${search}`, options)
+      const list = parseResult('people', z.array(z.unknown()), raw)
+      return list.flatMap((entry) => {
+        const parsed = rawUserSchema.safeParse(entry)
+        if (!parsed.success) return []
+        const u = parsed.data
+        // App and customer accounts cannot do the work; people can.
+        if (u.accountType && u.accountType !== 'atlassian') return []
+        if (u.active === false) return []
+        return [
+          {
+            accountId: u.accountId,
+            displayName: u.displayName ?? u.emailAddress ?? u.accountId,
+            emailAddress: u.emailAddress ?? null,
+          },
+        ]
+      })
+    },
+
+    /** A person's display name, by accountId; null when Jira does not know them. */
+    userName: async (accountId: string, options?: CallOptions): Promise<string | null> => {
+      try {
+        const raw = await get(
+          'user',
+          `/rest/api/3/user?accountId=${encodeURIComponent(accountId)}`,
+          options,
+        )
+        const parsed = rawUserSchema.safeParse(raw)
+        return parsed.success ? (parsed.data.displayName ?? null) : null
+      } catch (error) {
+        if (error instanceof JiraApiError && error.isNotFound) return null
+        throw error
+      }
+    },
+
+    /** The issue types a project can create. */
+    createMetaIssueTypes: async (
+      projectKey: string,
+      options?: CallOptions,
+    ): Promise<JiraIssueTypeMeta[]> => {
+      const page = parseResult(
+        'issue types',
+        issueTypesPageSchema,
+        await get(
+          'issue types',
+          `/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes?maxResults=100`,
+          options,
+        ),
+      )
+      return (page.issueTypes ?? []).flatMap((raw) => {
+        const parsed = rawIssueTypeSchema.safeParse(raw)
+        if (!parsed.success || parsed.data.id === undefined || !parsed.data.name) return []
+        return [
+          {
+            id: String(parsed.data.id),
+            name: parsed.data.name,
+            subtask: parsed.data.subtask === true,
+            description: parsed.data.description ?? null,
+          },
+        ]
+      })
+    },
+
+    /** The fields creating an issue of this type in this project takes. */
+    createMetaFields: async (
+      projectKey: string,
+      issueTypeId: string,
+      options?: CallOptions,
+    ): Promise<JiraFieldMeta[]> => {
+      const page = parseResult(
+        'issue fields',
+        fieldsPageSchema,
+        await get(
+          'issue fields',
+          `/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes/${encodeURIComponent(issueTypeId)}?maxResults=200`,
+          options,
+        ),
+      )
+      return (page.fields ?? [])
+        .map((raw) => fieldMetaOf(raw))
+        .filter((f): f is JiraFieldMeta => f !== null)
+    },
+
+    /** Which of `permissions` the token's account has in `projectKey`, or, with
+     * null, in any project at all. */
+    myPermissions: async (
+      projectKey: string | null,
+      permissions: readonly string[],
+      options?: CallOptions,
+    ): Promise<Record<string, boolean>> => {
+      const search = new URLSearchParams({ permissions: permissions.join(',') })
+      if (projectKey) search.set('projectKey', projectKey)
+      const parsed = parseResult(
+        'permissions',
+        permissionsSchema,
+        await get('permissions', `/rest/api/3/mypermissions?${search}`, options),
+      )
+      return Object.fromEntries(
+        permissions.map((p) => [p, parsed.permissions?.[p]?.havePermission === true]),
+      )
+    },
   }
 }
 
@@ -799,6 +1208,26 @@ function errorMessagesOf(body: string | null, secrets: string[]): string[] {
     .map((m) => tidyMessage(m, secrets))
     .filter((m) => m !== '')
     .slice(0, MAX_MESSAGES)
+}
+
+/** Jira's `errors` object (field id → message), tidied like the messages. */
+function fieldErrorsOf(body: string | null, secrets: string[]): Record<string, string> {
+  if (!body) return {}
+  let json: unknown
+  try {
+    json = JSON.parse(body)
+  } catch {
+    return {}
+  }
+  const parsed = z
+    .looseObject({ errors: z.record(z.string(), z.string()).catch({}) })
+    .safeParse(json)
+  if (!parsed.success) return {}
+  return Object.fromEntries(
+    Object.entries(parsed.data.errors)
+      .slice(0, MAX_MESSAGES)
+      .map(([field, message]) => [tidyMessage(field, secrets), tidyMessage(message, secrets)]),
+  )
 }
 
 /**

@@ -91,6 +91,10 @@ export type SessionEvent =
   // their own. Published by POST /telegram/sessions/{id}/attached: the bot is a
   // separate process, and this channel is the one it already listens on.
   | { kind: 'telegram_attached'; sessionId: string; fileIds: string[] }
+  // The session's Jira actions changed: the agent opened a task or asked for a
+  // change, a draft was edited, sent or discarded. Carries nothing else, like
+  // `files`: GET /sessions/{id}/jira/actions is the one shape of the answer.
+  | { kind: 'jira_actions'; sessionId: string }
 
 export type ControlEvent = { kind: 'interrupt' }
 

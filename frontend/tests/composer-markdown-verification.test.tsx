@@ -76,6 +76,9 @@ await mockModule('@/shared/api/generated/clients/getApiSessionsIdFiles', () => (
     data: { files: [], usage: { fileCount: 0, sizeBytes: 0, maxFiles: 20, maxSessionBytes: 1e9 } },
   }),
 }))
+await mockModule('@/shared/api/generated/clients/listSessionJiraActions', () => ({
+  listSessionJiraActions: async () => ({ data: { actions: [] } }),
+}))
 await mockModule('@/shared/api/generated/clients/postApiSessionsIdMessages', () => ({
   postApiSessionsIdMessages: async (opts: { path: { id: string }; body?: unknown }) => {
     sends.push({ sessionId: opts.path.id, body: opts.body })

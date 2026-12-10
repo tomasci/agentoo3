@@ -48,10 +48,31 @@ const ROUTES: [method: string, path: string, operationId: string][] = [
   ['get', '/api/projects/{id}/jira/issues/{key}', 'getProjectJiraIssue'],
   ['post', '/api/sessions/{id}/jira-issues', 'attachSessionJiraIssue'],
   ['get', '/api/sessions/{id}/files/{fileId}/text', 'getSessionFileText'],
+  ['get', '/api/sessions/{id}/jira/search', 'searchSessionJira'],
+  ['post', '/api/sessions/{id}/jira/open', 'openSessionJiraIssue'],
+  ['get', '/api/sessions/{id}/jira/create-options', 'getSessionJiraCreateOptions'],
+  ['get', '/api/sessions/{id}/jira/transitions', 'getSessionJiraTransitions'],
+  ['get', '/api/sessions/{id}/jira/actions', 'listSessionJiraActions'],
+  ['post', '/api/sessions/{id}/jira/actions', 'submitSessionJiraAction'],
+  ['put', '/api/sessions/{id}/jira/actions/{actionId}', 'reviseSessionJiraDraft'],
+  ['post', '/api/sessions/{id}/jira/actions/{actionId}/send', 'sendSessionJiraDraft'],
+  ['post', '/api/sessions/{id}/jira/actions/{actionId}/discard', 'discardSessionJiraDraft'],
+  ['get', '/api/projects/{id}/jira/permissions', 'getProjectJiraPermissions'],
+]
+
+/**
+ * The people lookup, whose answer is teammates' accountIds: what assigning and
+ * mentioning take, and not a secret (Jira shows them to everyone on the site).
+ * Pinned like the rest, and checked for everything but `accountId`.
+ */
+const PEOPLE: [method: string, path: string, operationId: string] = [
+  'get',
+  '/api/sessions/{id}/jira/people',
+  'findSessionJiraPeople',
 ]
 
 test('every Jira route is in the document under its operationId', () => {
-  for (const [method, path, operationId] of ROUTES) {
+  for (const [method, path, operationId] of [...ROUTES, PEOPLE]) {
     expect(spec.paths[path]?.[method]?.operationId, `${method} ${path}`).toBe(operationId)
   }
 })
@@ -89,6 +110,15 @@ test('no response of any Jira route can carry the token or the gateway details',
         expect(props.has(name), `${method} ${path} ${status} has a "${name}" property`).toBe(false)
       }
     }
+  }
+})
+
+test('the people lookup carries teammates’ accountIds and nothing of the connection’s', () => {
+  const [method, path] = PEOPLE
+  const props = reachable(spec.paths[path]?.[method]?.responses?.['200'])
+  expect(props.has('accountId')).toBe(true)
+  for (const name of ['apiToken', 'api_token', 'token', 'cloudId', 'useGateway']) {
+    expect(props.has(name), name).toBe(false)
   }
 })
 

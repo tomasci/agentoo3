@@ -20,6 +20,17 @@ mock.module('@/lib/git', () => ({
   isGitRepo: async () => false,
   configureRepoSsh: async () => ({ ok: true, stderr: '' }),
 }))
+// No database here, so no project has Jira: its tools and prompt are
+// jira-actions-db.test.ts's to cover, against a real one.
+mock.module('@/features/jira/agent-prompt', () => ({
+  JIRA_MCP_SERVER: 'agentoo-jira',
+  JIRA_READ_TOOLS: [],
+  jiraMcpServer: () => {
+    throw new Error('no Jira in this test')
+  },
+  jiraPromptBlock: async () => '',
+  sessionJira: async () => null,
+}))
 mock.module('@/features/attachments/service', () => ({
   sessionAttachmentsSummary: async () => null,
 }))

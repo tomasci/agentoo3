@@ -197,6 +197,15 @@ const db = {
 }
 
 mock.module(`${B}/db/client.ts`, () => ({ db, closeDb: async () => {} }))
+// The worker asks at every turn's start what a person did to the agent's
+// Jira drafts (features/jira/actions.ts takeJiraNews). Nothing here has any,
+// and the fake db above answers every UPDATE with the claimed session row.
+const realJiraActions = await import(`${B}/features/jira/actions.ts`)
+mock.module(`${B}/features/jira/actions.ts`, () => ({
+  ...realJiraActions,
+  takeJiraNews: async () => ({ note: '', ids: [] }),
+  returnJiraNews: async () => {},
+}))
 
 // The event bus is quietened rather than replaced.
 //

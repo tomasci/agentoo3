@@ -15,6 +15,13 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 import type { FileOrigin } from '@/features/attachments/schema'
+import type {
+  JiraActionContext,
+  JiraActionKind,
+  JiraActionResult,
+  JiraActionState,
+  StoredJiraRequest,
+} from '@/features/jira/actions-schema'
 import type { RequestedMode } from '@/features/sessions/schema'
 
 // --- projects -----------------------------------------------------------------
@@ -1341,6 +1348,13 @@ export const projectJira = pgTable(
     // An extra JQL filter ANDed onto every list and search. No ORDER BY: the
     // task picker supplies its own.
     defaultJql: text('default_jql'),
+    // Whether the agent may change Jira for this project at all (create, edit,
+    // assign, move, comment). Reading is never turned off with this.
+    agentChanges: boolean('agent_changes').notNull().default(true),
+    // The team's own rules for the agent, in their words: which project and
+    // issue type a backend bug goes to, the template a description follows,
+    // the language tasks are written in. Put into the agent's prompt as given.
+    agentInstructions: text('agent_instructions'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1349,6 +1363,49 @@ export const projectJira = pgTable(
     // count on the Jira page (see migration 0014 for why a cascade without an
     // index is a scan per row).
     index('project_jira_connection_idx').on(t.connectionId),
+  ],
+)
+
+// What the agent did in Jira from a session, and the drafts waiting for a
+// person: one row per task it opened and per change it asked for. A draft is
+// the request itself, stored before it is sent (features/jira/actions.ts), so
+// editing a draft is editing this row's `request`, and sending it is running
+// that request. The transcript shows each row under the turn that made it.
+export const jiraActions = pgTable(
+  'jira_actions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    // The prompt whose turn made it, as messages.turnId (and with no foreign
+    // key for the same reason). Null when no turn was running.
+    turnId: uuid('turn_id'),
+    kind: text('kind').$type<JiraActionKind>().notNull(),
+    state: text('state').$type<JiraActionState>().notNull(),
+    // Validated against actions-schema.ts on the way in, and again on the way
+    // out (a row written by another version must not reach Jira unchecked).
+    request: jsonb('request').$type<StoredJiraRequest>().notNull(),
+    result: jsonb('result').$type<JiraActionResult>(),
+    // The task and the people it names, as words for the card: taken when the
+    // request was checked, never refreshed.
+    context: jsonb('context').$type<JiraActionContext>(),
+    // Why sending a draft failed the last time; cleared when it is sent.
+    error: text('error'),
+    sentBy: text('sent_by').$type<'agent' | 'user'>(),
+    // A person sent, edited or discarded this draft since the agent last
+    // heard: the next turn tells it (actions.ts takeJiraNews), the way it is
+    // told about files attached since. Cleared when it is told.
+    newsForAgent: boolean('news_for_agent').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+  },
+  (t) => [
+    // The session's list, oldest first; also backs the session_id cascade.
+    index('jira_actions_session_idx').on(t.sessionId, t.createdAt),
+    // What the next turn has to be told, found without reading the whole list.
+    index('jira_actions_news_idx').on(t.sessionId).where(sql`${t.newsForAgent}`),
   ],
 )
 

@@ -233,7 +233,14 @@ dbTest('a project with no Jira answers 200 with nothing set; an unknown project 
   expect(f.getMissing).toBe(404)
   expect(f.getEmpty).toEqual({
     status: 200,
-    body: { connectionId: null, connection: null, projectKeys: [], defaultJql: null },
+    body: {
+      connectionId: null,
+      connection: null,
+      projectKeys: [],
+      defaultJql: null,
+      agentChanges: true,
+      agentInstructions: null,
+    },
   })
 })
 
@@ -280,6 +287,8 @@ dbTest('a blank filter is stored as none, and the shortest body is accepted', ()
     connection: null,
     projectKeys: [],
     defaultJql: null,
+    agentChanges: true,
+    agentInstructions: null,
   })
   expect(f.getAfterMinimal).toEqual(f.putMinimal.body)
 })
@@ -297,6 +306,8 @@ dbTest('deleting a connection leaves its projects with no Jira, and their scope'
     connection: null,
     projectKeys: ['ZZ'],
     defaultJql: null,
+    agentChanges: true,
+    agentInstructions: null,
   })
   expect(f.issuesAfterDelete).toEqual({
     status: 409,
@@ -314,6 +325,8 @@ dbTest('removing a project\'s settings is idempotent, and a missing project is a
     connection: null,
     projectKeys: [],
     defaultJql: null,
+    agentChanges: true,
+    agentInstructions: null,
   })
 })
 

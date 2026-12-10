@@ -187,6 +187,15 @@ async function runUpdate(t: unknown, patch: Row): Promise<Row[]> {
 }
 
 mock.module(`${B}/db/client.ts`, () => ({ db, closeDb: async () => {} }))
+// The worker asks at every turn's start what a person did to the agent's
+// Jira drafts (features/jira/actions.ts takeJiraNews). Nothing here has any,
+// and the fake db above answers every UPDATE with the claimed session row.
+const realJiraActions = await import(`${B}/features/jira/actions.ts`)
+mock.module(`${B}/features/jira/actions.ts`, () => ({
+  ...realJiraActions,
+  takeJiraNews: async () => ({ note: '', ids: [] }),
+  returnJiraNews: async () => {},
+}))
 
 mock.module(`${B}/queue/index.ts`, () => ({
   // Additive stub for features/editor -- not exercised here, kept only so

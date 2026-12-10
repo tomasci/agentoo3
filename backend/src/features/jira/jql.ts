@@ -152,3 +152,25 @@ export const MAX_NUMBER_KEYS = 10
 export function keysForNumber(number: string, projectKeys: string[]): string[] {
   return projectKeys.slice(0, MAX_NUMBER_KEYS).map((key) => `${key}-${number}`)
 }
+
+/**
+ * Whether the brackets and quotes in `jql` balance. JQL from the agent is ANDed
+ * onto the scope in parentheses; a stray `)` in it would close them early and
+ * let the rest of the query reach past the project's keys.
+ */
+export function jqlIsBalanced(jql: string): boolean {
+  const unquoted = jql.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""')
+  if (/["']/.test(unquoted.replace(/""/g, ''))) return false
+  let depth = 0
+  for (const char of unquoted) {
+    if (char === '(') depth += 1
+    if (char === ')') depth -= 1
+    if (depth < 0) return false
+  }
+  return depth === 0
+}
+
+/** The agent's own JQL, inside the project's scope, newest update first. */
+export function agentSearchJql(jql: string, scope: Scope): string {
+  return compose([scopeClause(scope), `(${jql})`], 'updated DESC')
+}

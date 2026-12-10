@@ -1687,16 +1687,17 @@ never applies here.
 
 ## Jira
 
-Read-only Jira Cloud. A **connection** (site address, email, API token) is added
+Jira Cloud. A **connection** (site address, email, API token) is added
 once and shared; each project picks one, or none, plus a scope: Jira project keys
 and an optional extra JQL filter. In a session's composer the person picks Jira
 tasks, and each one is fetched, written as Markdown, and **saved into the session
 as a file** (`AB-1234.md`) through the ordinary upload path (`storeFile` in
 `features/attachments/service.ts`). That is the whole design: the task is then
 announced to the agent on the next message, shown as a chip in the history, and
-kept on disk for the session, with no mechanism of its own. Nothing is ever
-written to Jira, and Jira's own attachments and images are listed in the document
-but not downloaded.
+kept on disk for the session, with no mechanism of its own. Jira's own attachments
+and images are listed in the document but not downloaded. The agent can also read
+and change Jira itself, through tools of its own: see
+[The agent's Jira work](#the-agents-jira-work) below.
 
 - **Where the code is.** `features/jira/`: `client.ts` (HTTP, typed errors),
   `connections.ts` (the live check), `project-settings.ts` (scope, and `callJira`,
@@ -1747,6 +1748,69 @@ but not downloaded.
   `ATATT3xFakeToken-for-tests_0123456789`. An explicit `http://` site is accepted for
   exactly this. It means the API will call whatever address a connection names, so on a
   shared machine treat adding a connection like adding an SSH key.
+
+## The agent's Jira work
+
+In a project with Jira, every turn gets a stdio MCP server, **`agentoo-jira`**
+(`features/jira/agent-mcp.ts`), started by the worker's own Bun with three variables
+(`AGENTOO_API_BASE`, `AGENTOO_SESSION_ID`, `AGENTOO_JIRA_TOOLS`). It imports nothing
+from the app and holds no credential: each tool is one request to
+`/api/sessions/{id}/jira/...`, where the backend has the token and decides what is
+allowed. That is on purpose. The API has no authentication, so the agent could call
+those routes with curl just as well, and a rule kept in the tool would be a
+suggestion.
+
+- **Tools.** Reads: `search` (a key, words, or JQL ANDed inside the scope),
+  `open_task` (fetches the task, keeps its copy in the session and returns its text),
+  `find_people` (assignable people and their accountIds), `create_options` (issue
+  types, then a type's fields and allowed values), `transitions`, `drafts`. Changes:
+  `create_task`, `edit_task`, `assign_task`, `move_task`, `comment`, `send_draft`,
+  `discard_draft`. Every tool is listed in every mode, so the tool list (and a long
+  session's prompt cache) does not change between Talk and Code. In Talk only the read
+  tools are on the allow list, and the server itself refuses the rest
+  (`AGENTOO_JIRA_TOOLS=read`).
+- **Every change is one request**, `POST /sessions/{id}/jira/actions`
+  (`features/jira/actions.ts`, shapes in `actions-schema.ts`), stored as a row of
+  `jira_actions`. The rules live there:
+  - the project's `agent_changes` must be on (Settings → Jira, on by default);
+  - the issue, or the project a new one goes into, must be inside the project's Jira
+    keys when it has any (checked against the issue's real project, not its key);
+  - creating a task, commenting and touching a description are stored as **drafts**,
+    sent by a person (the card's button, `actor: 'user'`) or by the agent once a prompt
+    has arrived after the draft last changed (`actor: 'agent'`), so a draft cannot be
+    made and sent in one turn, and a version the agent just rewrote waits like a new
+    one; assigning and moving run at once;
+  - at most 30 changes per turn for the agent;
+  - sending claims the row (`draft` → `sending`), so two presses reach Jira once; a
+    failure puts it back with the reason in `error`.
+- **Text the agent writes** is Markdown, turned into Jira's format by
+  `markdown-to-adf.ts` (micromark with GFM, mapped onto only the nodes Jira accepts
+  where they sit). It closes with a grey "— Agentoo" line, added once however often a
+  text is edited or appended to. Mentions are `[~accountid:…]`; a description being
+  replaced keeps the `@Name` mentions it had. Replacing a description that holds
+  images, attachments or macros is refused, since Markdown cannot carry them.
+- **Errors.** A 403 on a write is "Jira did not allow this" and does not mark the
+  token as bad; a 400, 409 or 422 comes back as a 400 with Jira's reasons, field names
+  included, so the agent can fix the call.
+- **The session's copy.** Every task the agent opens, creates or changes is fetched
+  again and stored as `AB-1234.md` already announced (`announcedSeq` set), so it never
+  waits in the tray. The row's `turnId` puts its card under the turn that made it
+  (`GET /sessions/{id}/jira/actions`, refreshed on the `jira_actions` session event).
+- **What the agent is told.** A `<jira>` block after the system prompt's dynamic
+  boundary (`agent-prompt.ts`): the site and keys, the rules, the team's
+  `agent_instructions`, and the session's drafts and latest changes. A person's send,
+  edit or discard in the app sets `news_for_agent`, and the next turn's prompt starts
+  with a `[Jira]` note saying what they did (`takeJiraNews`, given back if the turn
+  fails), because an agent believes its own conversation over its system prompt.
+- **Rate limits.** API-token traffic is not under Atlassian's points quotas, only the
+  burst and per-issue write limits; a 429 is retried once when `Retry-After` is short
+  and otherwise answered as a 503.
+- **`GET /projects/{id}/jira/permissions`** asks Jira (`mypermissions`) what the
+  connection's account may do in each of the project's keys, for the settings card.
+- **Trying it.** Serve `tests/jira-fake.ts` (it now takes writes too: create, edit,
+  assign, transitions with a required resolution, comments, people, create metadata,
+  permissions) and see `tests/jira-actions-db.test.ts` for every rule above, run
+  against a real Postgres.
 
 ## Jira tasks from Telegram
 
