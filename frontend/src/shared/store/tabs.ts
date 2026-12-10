@@ -108,7 +108,9 @@ export function activeTabIdForPath(pathname: string): string {
  * disposable one.
  */
 export function isBareShellPath(pathname: string): boolean {
-  return /^\/projects\/[^/]+\/sessions\/[^/]+\/(?:editor|jira)\/?$/.test(pathname)
+  return /^\/projects\/[^/]+\/sessions\/[^/]+\/(?:editor|jira(?:\/drafts\/[^/]+)?)\/?$/.test(
+    pathname,
+  )
 }
 
 /**

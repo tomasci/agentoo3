@@ -101,7 +101,9 @@ test('the scenarios ran at all', () => {
 
 dbTest('migration 0017 creates both tables, both unique indexes and both foreign keys', () => {
   const f = fact('migration')
-  expect(f.tables).toEqual(['telegram_topics', 'telegram_users'])
+  // telegram_jira_cards is migration 0024's (the Jira draft cards); the rest of
+  // this test is about 0017's two.
+  expect(f.tables).toEqual(['telegram_jira_cards', 'telegram_topics', 'telegram_users'])
   expect(f.uniqueIndexes.sort()).toEqual(
     [
       'telegram_topics_chat_session_key',

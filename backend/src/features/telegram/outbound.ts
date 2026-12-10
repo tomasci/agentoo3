@@ -21,6 +21,7 @@
 // the message does not stay "Working" until the next restart.
 
 import type { SessionFileDto } from '@/features/attachments/schema'
+import type { JiraActionDto } from '@/features/jira/actions-schema'
 import type { SessionMessageDto } from '@/features/sessions/schema'
 import type { SessionEvent, TurnOutcome } from '@/lib/events'
 import type { EndedTurn, TelegramTopic } from './bindings'
@@ -29,6 +30,8 @@ import type { BotContext } from './context'
 import { deliverMarkdown, sendHtml } from './deliver'
 import { escapeHtml, stripTelegramHtml, topicName, truncateText } from './format'
 import { type Locale, localeOf, t, tHtml } from './i18n'
+import { type CardView, isCardKind, renderJiraCard, replacedCardHtml, shownOf } from './jira-cards'
+import type { JiraCard } from './jira-cards-store'
 import { keyboardHasJira } from './jira-state'
 import { sendNowKeyboard, statusKeyboard, topicKeyboard } from './keyboards'
 import { createKeyedQueue } from './keyed-queue'
@@ -947,8 +950,10 @@ export function createOutbound(ctx: BotContext): Outbound {
     // The button needs the project, which the topic row does not have. A session
     // deleted a moment ago has no location; the answer is still worth sending.
     let keyboard: ReturnType<typeof topicKeyboard> | undefined
+    let projectId: string | null = null
     try {
       const location = await services.sessions.getSessionLocation(topic.sessionId)
+      projectId = location.projectId
       keyboard = topicKeyboard({
         topicId: topic.id,
         mode: topic.mode,
@@ -968,6 +973,181 @@ export function createOutbound(ctx: BotContext): Outbound {
       locale,
       { markdown: text, header: lines.join('\n') || undefined, keyboard },
     )
+
+    // The Jira drafts the agent left for the person, each under the answer
+    // that mentions them. Extra to the answer, never a reason to send it again.
+    try {
+      await postJiraCards(topic, turn.promptMessageId, projectId, locale)
+    } catch (error) {
+      log.warn(`Could not post the Jira drafts in topic ${topic.id}: ${describeError(error)}`)
+    }
+  }
+
+  // --- Jira draft cards ------------------------------------------------------------
+
+  /** One session's cards at a time: posting a turn's and refreshing every one
+   * of them both read and write the same rows. */
+  const cardLocks = createKeyedQueue()
+
+  /** The card, edited in place. A text Telegram will not parse is shown plain,
+   * like any other message (deliver.ts). */
+  async function editCard(chatId: number, messageId: number, view: CardView): Promise<void> {
+    const base = {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: view.keyboard ?? { inline_keyboard: [] },
+      link_preview_options: { is_disabled: true },
+    }
+    try {
+      await sender.run(chatId, () =>
+        client.editMessageText({ ...base, text: view.html, parse_mode: 'HTML' }),
+      )
+    } catch (error) {
+      if (!(error instanceof TelegramApiError) || !error.isParseError) throw error
+      await sender.run(chatId, () =>
+        client.editMessageText({ ...base, text: stripTelegramHtml(view.html) }),
+      )
+    }
+  }
+
+  /**
+   * Which card of a turn carries "Send all", and how many it sends: in each
+   * topic, of the cards posted under the same turn whose drafts still wait,
+   * the last. Fewer than two waiting, no button.
+   */
+  function sendAllCarriers(
+    cards: readonly JiraCard[],
+    actions: ReadonlyMap<string, JiraActionDto>,
+  ): Map<string, number> {
+    const groups = new Map<string, JiraCard[]>()
+    for (const card of cards) {
+      if (actions.get(card.actionId)?.state !== 'draft') continue
+      const group = `${card.topicId}:${card.turnId}`
+      groups.set(group, [...(groups.get(group) ?? []), card])
+    }
+    const carriers = new Map<string, number>()
+    for (const group of groups.values()) {
+      const last = group.at(-1)
+      if (last && group.length >= 2) carriers.set(last.id, group.length)
+    }
+    return carriers
+  }
+
+  /**
+   * After a turn's answer, a card for each draft waiting in the session that
+   * this topic does not show yet: the ones this turn made, any an earlier,
+   * unrelayed turn of the same run made, and any made before the topic was
+   * bound. A draft the agent revised in this turn is posted again here, under
+   * the answer that says so, and its old message is told it was replaced.
+   */
+  async function postJiraCards(
+    topic: TelegramTopic,
+    turnId: string,
+    projectId: string | null,
+    locale: Locale,
+  ): Promise<void> {
+    const sessionId = topic.sessionId
+    if (sessionId === null) return
+    await cardLocks.run(sessionId, async () => {
+      const [actions, cards] = await Promise.all([
+        services.jiraActions.listActions(sessionId),
+        services.jiraCards.cardsForSession(sessionId),
+      ])
+      const shown = new Map(
+        cards.filter((card) => card.topicId === topic.id).map((card) => [card.actionId, card]),
+      )
+      const due = actions.filter((action) => {
+        if (!isCardKind(action) || (action.state !== 'draft' && action.state !== 'sending')) {
+          return false
+        }
+        const card = shown.get(action.id)
+        return !card || (action.turnId === turnId && card.turnId !== turnId)
+      })
+      if (due.length === 0) return
+      const waiting = due.filter((action) => action.state === 'draft')
+      const carrier = waiting.length >= 2 ? waiting.at(-1)?.id : undefined
+      const to = { chatId: topic.chatId, threadId: topic.messageThreadId }
+      for (const action of due) {
+        const view = renderJiraCard(action, {
+          locale,
+          publicBaseUrl: ctx.publicBaseUrl,
+          projectId,
+          sendAll: action.id === carrier ? waiting.length : 0,
+        })
+        const sent = await sendHtml(deliveryCtx, to, view.html, view.keyboard)
+        const { previousMessageId } = await services.jiraCards.placeCard({
+          topicId: topic.id,
+          actionId: action.id,
+          turnId,
+          messageId: sent.message_id,
+          shown: shownOf(view),
+        })
+        if (previousMessageId !== null) {
+          try {
+            await editCard(topic.chatId, previousMessageId, {
+              html: replacedCardHtml(locale),
+              keyboard: undefined,
+            })
+          } catch (error) {
+            log.debug(`Could not mark an old Jira card replaced: ${describeError(error)}`)
+          }
+        }
+      }
+    })
+  }
+
+  /**
+   * Every card of a session's drafts, redrawn where what it shows changed: a
+   * draft sent (from a card, the app, or by the agent), discarded, being sent,
+   * or edited. A card whose message is gone is forgotten.
+   */
+  async function refreshJiraCards(sessionId: string): Promise<void> {
+    await cardLocks.run(sessionId, async () => {
+      let cards: JiraCard[]
+      let actions: JiraActionDto[]
+      try {
+        cards = await services.jiraCards.cardsForSession(sessionId)
+        if (cards.length === 0) return
+        actions = await services.jiraActions.listActions(sessionId)
+      } catch (error) {
+        log.warn(`Could not read the Jira drafts of session ${sessionId}: ${describeError(error)}`)
+        return
+      }
+      const byId = new Map(actions.map((action) => [action.id, action]))
+      const carriers = sendAllCarriers(cards, byId)
+      let projectId: string | null = null
+      try {
+        projectId = (await services.sessions.getSessionLocation(sessionId)).projectId
+      } catch (error) {
+        log.debug(`No location for session ${sessionId}: ${describeError(error)}`)
+      }
+      for (const card of cards) {
+        const action = byId.get(card.actionId)
+        if (!action) continue
+        const view = renderJiraCard(action, {
+          locale: await localeFor(card.chatId),
+          publicBaseUrl: ctx.publicBaseUrl,
+          projectId,
+          sendAll: carriers.get(card.id) ?? 0,
+        })
+        const shown = shownOf(view)
+        if (shown === card.shown) continue
+        try {
+          await editCard(card.chatId, card.messageId, view)
+          await services.jiraCards.setCardShown(card.id, shown)
+        } catch (error) {
+          if (error instanceof TelegramApiError && error.isNotModified) {
+            await services.jiraCards.setCardShown(card.id, shown)
+          } else if (error instanceof TelegramApiError && error.isMessageGone) {
+            await services.jiraCards.dropCard(card.id)
+          } else {
+            log.warn(
+              `Could not update a Jira card in topic ${card.topicId}: ${describeError(error)}`,
+            )
+          }
+        }
+      }
+    })
   }
 
   /**
@@ -1423,8 +1603,9 @@ export function createOutbound(ctx: BotContext): Outbound {
         // For the web composer's list of what is waiting; the bot has none.
         return
       case 'jira_actions':
-        // The web transcript's Jira cards. In a topic, the agent's own reply
-        // says what it did, and drafts are sent by asking it to.
+        // A draft changed somewhere (sent, discarded, revised, edited): its
+        // cards say so.
+        await refreshJiraCards(sessionId)
         return
       case 'turns':
         // The web transcript's turn timings. The bot follows a turn through

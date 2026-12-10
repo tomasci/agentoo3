@@ -35,6 +35,7 @@ import {
   ProjectSettingsRoute,
   SessionDockerRoute,
   SessionEditorRoute,
+  SessionJiraDraftRoute,
   SessionJiraRoute,
   SessionRoute,
 } from './project-routes'
@@ -171,6 +172,15 @@ const sessionJiraRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/sessions/$sessionId/jira',
   component: SessionJiraRoute,
+})
+
+// One of the agent's Jira drafts on a page of its own: what the Telegram bot's
+// draft card opens as a Mini App (its Edit button). Bare like the picker above,
+// for the same reasons.
+const sessionJiraDraftRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/sessions/$sessionId/jira/drafts/$actionId',
+  component: SessionJiraDraftRoute,
 })
 
 const projectLibraryRoute = createRoute({
@@ -410,6 +420,7 @@ export const routeTree = rootRoute.addChildren([
     sessionDockerRoute,
     sessionEditorRoute,
     sessionJiraRoute,
+    sessionJiraDraftRoute,
     projectDockerRoute,
     projectEnvRoute,
     projectLibraryRoute,

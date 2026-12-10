@@ -1840,6 +1840,32 @@ separate process that already follows the session channel, so the event is how i
   told that instead, since a Mini App needs one. It is topic-only, so it is not in
   Telegram's command menu, only in `/help`.
 
+## Jira drafts in Telegram
+
+In a session's topic, the agent's Jira drafts (see [The agent's Jira work](#the-agents-jira-work))
+are messages of their own, posted right after the answer of the turn that made them
+(`features/telegram/jira-cards.ts` draws them, `outbound.ts` posts and redraws them).
+
+- **A card** says what will be sent: a new task's summary, assignee (by name), priority,
+  labels and components, or the task a comment or change is about, with the text in a
+  folded quote, cut to fit one message (the rest is on the draft's page). Buttons:
+  ✅ Create in Jira / Post comment / Apply in Jira (`js:<actionId>`), 🗑 Discard
+  (`jx:<actionId>`), ✏️ Edit (a `web_app` button to the draft's page,
+  `/projects/{id}/sessions/{id}/jira/drafts/{actionId}`, only with a public address), and on
+  the last card of a turn with two or more, ▶ Send all (`ja:<turnId>`).
+- **Only drafts get cards.** A move or an assignment already happened and the agent's answer
+  says so; a draft already sent from the app by the time the answer goes out gets none.
+- **Cards follow their drafts.** `telegram_jira_cards` records which message shows which
+  draft in which topic. On every `jira_actions` event the bot redraws each card whose text or
+  buttons changed (sent anywhere, discarded, edited on its page, being sent) and forgets one
+  whose message was deleted. A draft the agent revised in a later turn is posted again under
+  that turn's answer, and its old message is told it was replaced.
+- **The buttons act as the person** (`actor: 'user'`), like the app's: the rule that keeps the
+  agent from sending a draft in the turn that made it does not apply. Each proves the draft is
+  one of the session whose topic the button was pressed in. Send answers with what was created,
+  or with Jira's reason when it refused (the draft stays, the reason on its card); Send all
+  answers "Sending…" at once and leaves each result to its card.
+
 ## Commands
 
 ```

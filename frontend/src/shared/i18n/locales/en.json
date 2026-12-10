@@ -2104,6 +2104,12 @@
       "backToSession": "Back to the session",
       "returning": "Returning to Telegram…"
     },
+    "draftPage": {
+      "title": "Jira draft",
+      "loadFailed": "Could not load the draft",
+      "notFound": "No such draft",
+      "notFoundDescription": "This draft is not in this session any more, or the link is wrong."
+    },
     "actions": {
       "region": "Jira work in this turn",
       "opened": "Read in Jira",

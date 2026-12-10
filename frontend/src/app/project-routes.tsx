@@ -4,7 +4,7 @@ import { DockerPage } from '@/features/docker'
 import { EditorLauncher } from '@/features/editor'
 import { EnvFilesPage } from '@/features/env-files'
 import { IdeaBoardPage, IdeaDetailPage } from '@/features/ideas'
-import { JiraAttachPage } from '@/features/jira'
+import { JiraAttachPage, JiraDraftPage } from '@/features/jira'
 import { ProjectLibraryPage } from '@/features/library'
 import { ProjectOverview, ProjectPicker, useProjects } from '@/features/projects'
 import { ProjectSessions, SessionPage } from '@/features/sessions'
@@ -95,6 +95,15 @@ export function SessionJiraRoute() {
     from: '/projects/$projectId/sessions/$sessionId/jira',
   })
   return <JiraAttachPage projectId={projectId} sessionId={sessionId} />
+}
+
+// One Jira draft, opened from the Telegram bot's card (its Edit button): a bare
+// route like the picker's.
+export function SessionJiraDraftRoute() {
+  const { projectId, sessionId, actionId } = useParams({
+    from: '/projects/$projectId/sessions/$sessionId/jira/drafts/$actionId',
+  })
+  return <JiraDraftPage projectId={projectId} sessionId={sessionId} actionId={actionId} />
 }
 
 /**

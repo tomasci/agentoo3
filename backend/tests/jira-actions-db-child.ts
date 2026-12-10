@@ -14,7 +14,16 @@ import { readFile } from 'node:fs/promises'
 import { and, eq } from 'drizzle-orm'
 import { createApp } from '@/app'
 import { closeDb, db } from '@/db/client'
-import { jiraActions, jiraConnections, messages, projects, sessionFiles, sessions } from '@/db/schema'
+import {
+  jiraActions,
+  jiraConnections,
+  messages,
+  projects,
+  sessionFiles,
+  sessions,
+  telegramTopics,
+  telegramUsers,
+} from '@/db/schema'
 import { setJiraFetchForTests } from '@/features/jira/client'
 import { jiraActionSchema } from '@/features/jira/actions-schema'
 import { assertDisposableTestDb } from './disposable-db-guard'
@@ -644,6 +653,76 @@ async function main() {
       sameTurn: short(sameTurn),
       nextTurn: nextTurn.status,
       third: third.id,
+    }
+  }
+
+  // --- the Telegram bot's cards of the drafts (features/telegram/jira-cards-store.ts) ---
+  {
+    const store = await import('@/features/telegram/jira-cards-store')
+    const cardSession = await newSession(project.id)
+    const otherSession = await newSession(project.id)
+    const turn = await startTurn(cardSession)
+    const draft = await call('POST', `/sessions/${cardSession}/jira/actions`, {
+      request: { kind: 'comment', key: 'AB-1', body: 'For the card.' },
+      actor: 'agent',
+    })
+    const draftId = String(draft.json.id)
+    const chat = 777_001
+    await db.insert(telegramUsers).values({ telegramUserId: chat })
+    const [topic] = await db
+      .insert(telegramTopics)
+      .values({ chatId: chat, messageThreadId: 31, sessionId: cardSession, lastRelayedSeq: 0 })
+      .returning({ id: telegramTopics.id })
+    const [otherTopic] = await db
+      .insert(telegramTopics)
+      .values({ chatId: chat, messageThreadId: 32, sessionId: otherSession, lastRelayedSeq: 0 })
+      .returning({ id: telegramTopics.id })
+    if (!topic || !otherTopic) throw new Error('no topic rows')
+
+    const first = await store.placeCard({
+      topicId: topic.id,
+      actionId: draftId,
+      turnId: turn.id,
+      messageId: 500,
+      shown: 'v1',
+    })
+    const listed = await store.cardsForSession(cardSession)
+    const elsewhere = await store.cardsForSession(otherSession)
+    // Posted again under a later turn: the row moves to the new message.
+    const later = await startTurn(cardSession)
+    const moved = await store.placeCard({
+      topicId: topic.id,
+      actionId: draftId,
+      turnId: later.id,
+      messageId: 600,
+      shown: 'v2',
+    })
+    await store.setCardShown(listed[0]?.id ?? '', 'v3')
+    const afterMove = await store.cardsForSession(cardSession)
+    await store.dropCard(afterMove[0]?.id ?? '')
+    const afterDrop = await store.cardsForSession(cardSession)
+    // A draft that goes takes its cards with it.
+    await store.placeCard({ topicId: topic.id, actionId: draftId, turnId: later.id, messageId: 700, shown: 'v4' })
+    await db.delete(jiraActions).where(eq(jiraActions.id, draftId))
+    const afterActionDeleted = await store.cardsForSession(cardSession)
+    facts.cards = {
+      first,
+      listed: listed.map((c) => ({
+        chatId: c.chatId,
+        thread: c.messageThreadId,
+        actionId: c.actionId,
+        turnId: c.turnId,
+        messageId: c.messageId,
+        shown: c.shown,
+      })),
+      elsewhere: elsewhere.length,
+      moved,
+      afterMove: afterMove.map((c) => ({ messageId: c.messageId, turnId: c.turnId, shown: c.shown })),
+      afterDrop: afterDrop.length,
+      afterActionDeleted: afterActionDeleted.length,
+      draftId,
+      turn: turn.id,
+      later: later.id,
     }
   }
 

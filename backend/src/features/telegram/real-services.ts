@@ -3,6 +3,7 @@
 // not load the whole backend.
 
 import { listFiles, uploadFile } from '@/features/attachments/service'
+import { discardDraft, listActions, sendDraft } from '@/features/jira/actions'
 import { getProjectJira } from '@/features/jira/project-settings'
 import { getProject, listProjects } from '@/features/projects/service'
 import {
@@ -18,6 +19,7 @@ import {
 import { subscribeAllSessions } from '@/lib/events'
 import { listAgents, orchestrators } from '@/library'
 import * as bindings from './bindings'
+import { cardsForSession, dropCard, placeCard, setCardShown } from './jira-cards-store'
 import * as newSessions from './new-sessions'
 import type { BotServices } from './services'
 import * as settings from './settings'
@@ -39,6 +41,8 @@ export function createRealServices(): BotServices {
     projects: { getProject, listProjects },
     attachments: { listFiles, uploadFile },
     jira: { getProjectJira },
+    jiraActions: { discardDraft, listActions, sendDraft },
+    jiraCards: { cardsForSession, dropCard, placeCard, setCardShown },
     agents: {
       // The same list the web UI's new-session form offers (every library agent
       // with role orchestrator, by name), read from the same place.
