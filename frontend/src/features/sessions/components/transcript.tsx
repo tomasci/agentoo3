@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { memo, type ReactNode, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { JiraTaskCopyChip } from '@/features/jira'
+import { type JiraAction, JiraTaskCopyChip, JiraTurnActions } from '@/features/jira'
 import { formatBytes } from '@/features/system'
 import type { SessionTurn } from '@/shared/api/generated/types/SessionTurn'
 import { Code, CopyButton, Markdown, StatusBadge, type Tone } from '@/shared/components'
@@ -730,6 +730,7 @@ function Node({
 }
 
 const NO_TURNS: SessionTurn[] = []
+const NO_JIRA_ACTIONS: readonly JiraAction[] = []
 
 /** A runner error or notice, outside any block: the one thing about a turn
  * nobody should have to open anything to see. */
@@ -764,6 +765,7 @@ function TranscriptView({
   runAsCodeDisabled = false,
   onLoadOlder,
   loadingOlder = false,
+  jiraActions = NO_JIRA_ACTIONS,
 }: {
   messages: SessionMessage[]
   /** What the loaded pages and the stream know about each turn — its start,
@@ -792,15 +794,30 @@ function TranscriptView({
    * it. Must be stable, for the same reason as `onRunAsCode`. */
   onLoadOlder?: () => void
   loadingOlder?: boolean
+  /** The session's Jira actions (useJiraActions), shown under the turn that
+   * made each. Must keep its identity between renders while unchanged, as
+   * React Query's own data does: it is a dependency of the feed below. */
+  jiraActions?: readonly JiraAction[]
 }) {
   const { t } = useTranslation()
+  const jiraByTurn = useMemo(() => {
+    const byTurn = new Map<string, JiraAction[]>()
+    for (const action of jiraActions) {
+      if (!action.turnId) continue
+      const list = byTurn.get(action.turnId)
+      if (list) list.push(action)
+      else byTurn.set(action.turnId, [action])
+    }
+    return byTurn
+  }, [jiraActions])
+  const jiraTurns = useMemo(() => new Set(jiraByTurn.keys()), [jiraByTurn])
   // Keyed on the array identity, which React Query keeps stable between
   // fetches: rebuilding the tree is O(every message in the session), and it was
   // running on every render rather than only when a message arrived.
   const nodes = useMemo(() => buildTranscript(messages), [messages])
   const feed = useMemo(
-    () => buildFeed({ messages, nodes, turns, sessionStatus, workingDir }),
-    [messages, nodes, turns, sessionStatus, workingDir],
+    () => buildFeed({ messages, nodes, turns, sessionStatus, workingDir, jiraTurns }),
+    [messages, nodes, turns, sessionStatus, workingDir, jiraTurns],
   )
   const runAsCodeId = useMemo(
     () => (onRunAsCode ? runAsCodeCandidate(nodes) : null),
@@ -848,6 +865,8 @@ function TranscriptView({
             />
           ) : item.kind === 'alert' ? (
             <FeedAlert tone={item.tone} text={item.text} />
+          ) : item.kind === 'jira' ? (
+            <JiraTurnActions sessionId={sessionId} actions={jiraByTurn.get(item.turnId) ?? []} />
           ) : (
             <Node
               node={item.node}

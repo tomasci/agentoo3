@@ -3,6 +3,7 @@ import { useSetAtom } from 'jotai'
 import { useEffect, useRef, useState } from 'react'
 import { getApiSessionsIdQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsId'
 import { getApiSessionsIdFilesQueryKey } from '@/shared/api/generated/hooks/useGetApiSessionsIdFiles'
+import { listSessionJiraActionsQueryKey } from '@/shared/api/generated/hooks/useListSessionJiraActions'
 import { addReconnectingStreamAtom, removeReconnectingStreamAtom } from '@/shared/store/connection'
 import {
   appendStreamedMessage,
@@ -48,6 +49,7 @@ export function useSessionStream(sessionId: string, enabled = true) {
     if (!enabled) return
     const sessionKey = getApiSessionsIdQueryKey({ path: { id: sessionId } })
     const filesKey = getApiSessionsIdFilesQueryKey({ path: { id: sessionId } })
+    const jiraKey = listSessionJiraActionsQueryKey({ path: { id: sessionId } })
 
     // Seeded from whatever pagination has already cached — message-cache.ts
     // owns what "cached" means (which page, which shape), so this hook only
@@ -135,6 +137,13 @@ export function useSessionStream(sessionId: string, enabled = true) {
         // task picker, the bot). The composer's tray is that set, so it is
         // read again rather than patched from the event, which names no file.
         void queryClient.invalidateQueries({ queryKey: filesKey })
+      })
+
+      source.addEventListener('jira_actions', () => {
+        // The agent opened a task or asked for a change, or a draft was
+        // edited, sent or discarded — here or anywhere else. The cards under
+        // each turn are that list, read again like the files above.
+        void queryClient.invalidateQueries({ queryKey: jiraKey })
       })
 
       source.addEventListener('error', () => {

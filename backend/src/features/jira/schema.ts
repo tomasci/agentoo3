@@ -93,13 +93,32 @@ export const projectJiraSchema = z.object({
   defaultJql: z.string().nullable().openapi({
     description: 'An extra JQL filter ANDed onto every list and search. No ORDER BY.',
   }),
+  agentChanges: z.boolean().openapi({
+    description:
+      "Whether the agent may change Jira (create, edit, assign, move, comment) within the project's keys",
+  }),
+  agentInstructions: z.string().nullable().openapi({
+    description: "The team's rules for the agent's Jira work, put into its prompt as written",
+  }),
 })
 export type ProjectJiraDto = z.infer<typeof projectJiraSchema>
+
+/** How long the team's instructions to the agent may be. They go into every
+ * turn's prompt. */
+export const MAX_AGENT_INSTRUCTIONS_CHARS = 4000
 
 export const putProjectJiraSchema = z.object({
   connectionId: z.string().uuid().nullable(),
   projectKeys: z.array(projectKeyInput).max(50).default([]),
   defaultJql: z.string().trim().max(2000).nullable().default(null),
+  agentChanges: z.boolean().optional().openapi({ description: 'Absent keeps the current setting' }),
+  agentInstructions: z
+    .string()
+    .trim()
+    .max(MAX_AGENT_INSTRUCTIONS_CHARS)
+    .nullable()
+    .optional()
+    .openapi({ description: 'Absent keeps the current text; null or empty clears it' }),
 })
 export type PutProjectJiraInput = z.infer<typeof putProjectJiraSchema>
 

@@ -9,10 +9,20 @@ import { Alert, AlertDescription } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button, buttonVariants } from '@/shared/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/shared/ui/card'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/shared/ui/field'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldSeparator,
+  FieldTitle,
+} from '@/shared/ui/field'
 import { Input } from '@/shared/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/ui/select'
 import { Spinner } from '@/shared/ui/spinner'
+import { Switch } from '@/shared/ui/switch'
 import { Textarea } from '@/shared/ui/textarea'
 import {
   type ProjectJira,
@@ -26,6 +36,7 @@ import {
   type ProjectJiraFormValues,
   projectJiraFormSchema,
 } from '../model/project-jira-form.schema'
+import { JiraPermissionsCheck } from './jira-permissions-check'
 
 const FIELD_ID = 'project-jira'
 
@@ -33,6 +44,8 @@ const toFormValues = (data: ProjectJira): ProjectJiraFormValues => ({
   connectionId: data.connectionId ?? '',
   projectKeys: formatProjectKeys(data.projectKeys),
   defaultJql: data.defaultJql ?? '',
+  agentChanges: data.agentChanges,
+  agentInstructions: data.agentInstructions ?? '',
 })
 
 /**
@@ -40,6 +53,10 @@ const toFormValues = (data: ProjectJira): ProjectJiraFormValues => ({
  * the Jira system page and shared by every project that picks it), the Jira
  * project keys whose tasks are offered, and an optional extra JQL filter. With
  * a connection chosen, the session composer's `+` offers "Jira task…".
+ *
+ * Also what the agent may do there: whether it may change Jira at all (within
+ * the keys; the server holds it to them), the team's own instructions for that
+ * work, and a check of what the connection's account is allowed to do.
  *
  * Follows `GitIdentityCard`'s shape — its own queries, its own loading and
  * error states, a form re-seeded from the server on load and after every save —
@@ -68,7 +85,13 @@ export function JiraCard({ projectId }: { projectId: string }) {
     mode: 'onChange',
     // Never actually shown — the form only renders once the project's Jira has
     // loaded (below), same as `GitIdentityCard`'s identical comment.
-    defaultValues: { connectionId: '', projectKeys: '', defaultJql: '' },
+    defaultValues: {
+      connectionId: '',
+      projectKeys: '',
+      defaultJql: '',
+      agentChanges: true,
+      agentInstructions: '',
+    },
   })
 
   // Re-seeds on first load and whenever the stored state changes from
@@ -87,6 +110,8 @@ export function JiraCard({ projectId }: { projectId: string }) {
           connectionId: values.connectionId || null,
           projectKeys: parseProjectKeys(values.projectKeys),
           defaultJql: values.defaultJql.trim() || null,
+          agentChanges: values.agentChanges,
+          agentInstructions: values.agentInstructions.trim() || null,
         },
       },
       {
@@ -124,6 +149,9 @@ export function JiraCard({ projectId }: { projectId: string }) {
 
   const keysError = errors.projectKeys?.message ? t(errors.projectKeys.message) : undefined
   const jqlError = errors.defaultJql?.message ? t(errors.defaultJql.message) : undefined
+  const instructionsError = errors.agentInstructions?.message
+    ? t(errors.agentInstructions.message)
+    : undefined
 
   const showForm =
     !pending &&
@@ -272,6 +300,54 @@ export function JiraCard({ projectId }: { projectId: string }) {
                     {jqlError && <FieldError>{jqlError}</FieldError>}
                     <FieldDescription>{t('jira.project.jqlHint')}</FieldDescription>
                   </Field>
+
+                  <FieldSeparator />
+                  <FieldTitle>{t('jira.project.agentHeading')}</FieldTitle>
+
+                  <Field orientation="horizontal">
+                    <FieldContent>
+                      <FieldLabel htmlFor={`${FIELD_ID}-agent-changes`}>
+                        {t('jira.project.agentChanges')}
+                      </FieldLabel>
+                      <FieldDescription id={`${FIELD_ID}-agent-changes-hint`}>
+                        {t('jira.project.agentChangesHint')}
+                      </FieldDescription>
+                    </FieldContent>
+                    <Controller
+                      control={control}
+                      name="agentChanges"
+                      render={({ field }) => (
+                        <Switch
+                          id={`${FIELD_ID}-agent-changes`}
+                          aria-describedby={`${FIELD_ID}-agent-changes-hint`}
+                          checked={field.value}
+                          disabled={busy}
+                          onCheckedChange={(checked) => field.onChange(checked)}
+                        />
+                      )}
+                    />
+                  </Field>
+
+                  <Field data-invalid={instructionsError ? true : undefined}>
+                    <FieldLabel htmlFor={`${FIELD_ID}-agent-instructions`}>
+                      {t('jira.project.agentInstructions')}
+                    </FieldLabel>
+                    <Textarea
+                      id={`${FIELD_ID}-agent-instructions`}
+                      rows={4}
+                      placeholder={t('jira.project.agentInstructionsPlaceholder')}
+                      aria-invalid={Boolean(instructionsError)}
+                      {...register('agentInstructions')}
+                    />
+                    {instructionsError && <FieldError>{instructionsError}</FieldError>}
+                    <FieldDescription>{t('jira.project.agentInstructionsHint')}</FieldDescription>
+                  </Field>
+
+                  {/* Against what is saved: hidden while the connection itself
+                      is a change not saved yet. */}
+                  {stored.connectionId === selectedId && (
+                    <JiraPermissionsCheck projectId={projectId} />
+                  )}
                 </>
               )}
             </FieldGroup>

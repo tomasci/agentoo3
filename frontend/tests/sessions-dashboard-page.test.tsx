@@ -109,6 +109,9 @@ await mockModule(FILES_CLIENT, () => ({
     data: { files: [], usage: { fileCount: 0, sizeBytes: 0, maxFiles: 20, maxSessionBytes: 0 } },
   }),
 }))
+await mockModule('@/shared/api/generated/clients/listSessionJiraActions', () => ({
+  listSessionJiraActions: async () => ({ data: { actions: [] } }),
+}))
 
 /** happy-dom ships no EventSource — see tests/session-page-scroll.test.tsx. */
 class InertEventSource {

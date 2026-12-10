@@ -30,5 +30,8 @@ export const projectJiraFormSchema = z.object({
     .string()
     .max(2000, { message: 'jira.errors.jqlTooLong' })
     .refine((text) => !ORDER_BY.test(text), { message: 'jira.errors.jqlOrderBy' }),
+  agentChanges: z.boolean(),
+  // The server's own limit: the text goes into every turn's prompt.
+  agentInstructions: z.string().max(4000, { message: 'jira.errors.instructionsTooLong' }),
 })
 export type ProjectJiraFormValues = z.infer<typeof projectJiraFormSchema>

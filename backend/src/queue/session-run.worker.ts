@@ -18,6 +18,7 @@ import { env, hasClaudeCredential } from '@/env'
 import { announcementFor, type ManifestFile } from '@/features/attachments/manifest'
 import { parseFileOrigin } from '@/features/attachments/origin'
 import { toManifestFile } from '@/features/attachments/service'
+import { returnJiraNews, takeJiraNews } from '@/features/jira/actions'
 import { resolveAutoMode } from '@/features/sessions/auto-mode'
 import { routerMessage } from '@/features/sessions/router-note'
 import { optionsFor } from '@/features/sessions/runner-options'
@@ -1222,6 +1223,21 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     announcement = announcementFor(sessionUploadsDir(sessionId), announced)
   })
 
+  // What a person did to the agent's Jira drafts since it last heard (sent,
+  // edited or discarded them in the app), told alongside the files. Taken,
+  // like the files are stamped, so the next turn does not say it again; put
+  // back on the same paths that unstamp them, below.
+  // A note, not the turn: if it cannot be read, the turn runs without it (the
+  // system prompt still lists the session's Jira work) rather than failing.
+  const jiraNews = await takeJiraNews(sessionId).catch((error: unknown) => {
+    logger.warn(`Session ${sessionId}: could not read the Jira news: ${String(error)}`)
+    return { note: '', ids: [] as string[] }
+  })
+  const restoreJiraNews = () =>
+    returnJiraNews(jiraNews.ids).catch((error: unknown) => {
+      logger.warn(`Session ${sessionId}: could not give back the Jira news: ${String(error)}`)
+    })
+
   // The turn has started. Best-effort like every publish: a tab that misses
   // it learns the same from the snapshot /events sends on (re)connect.
   try {
@@ -1343,7 +1359,11 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
         await publishSessionEvent({ kind: 'message', sessionId, seq: userRow.seq, message: dto })
       }
     }
-    const prompt = composeTurnPrompt({ announcement, text: userText, mode })
+    const prompt = composeTurnPrompt({
+      announcement: [announcement, jiraNews.note].filter(Boolean).join('\n\n'),
+      text: userText,
+      mode,
+    })
 
     const options = await optionsFor(claimed, project.slug, abortController, project.sshKeyId, mode)
     logger.info(`Session ${sessionId} running in ${options.cwd}`)
@@ -1431,6 +1451,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
 
     if (interrupted) {
       if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+      await restoreJiraNews()
       await noticeStrandedPrompt(sessionId, orchestratorName, userRow.id)
       verdict = await endTurn(userRow.id, 'interrupted', null)
       await setStatus(sessionId, 'interrupted', null)
@@ -1575,6 +1596,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // An abort surfaces here as a thrown error, but it was asked for.
     if (interrupted) {
       if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+      await restoreJiraNews()
       await noticeStrandedPrompt(sessionId, orchestratorName, userRow.id)
       verdict = await endTurn(userRow.id, 'interrupted', null)
       await setStatus(sessionId, 'interrupted', null)
@@ -1592,6 +1614,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     const kill = processKill(detail)
     if (kill) {
       if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+      await restoreJiraNews()
       const recovery = await recover(
         sessionId,
         orchestratorName,
@@ -1616,6 +1639,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // shows up as a red line on the sessions list is invisible from inside the
     // session, which is where someone reading the history actually is.
     if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+    await restoreJiraNews()
     await appendMessage(sessionId, { type: 'error', message: detail }, orchestratorName, userRow.id)
     verdict = await endTurn(userRow.id, 'failed', detail)
     // Anything still pending stays pending. Draining it now would replay the

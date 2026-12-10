@@ -66,8 +66,17 @@ interface ProjectJiraState {
   } | null
   projectKeys: string[]
   defaultJql: string | null
+  agentChanges: boolean
+  agentInstructions: string | null
 }
-const NONE: ProjectJiraState = { connectionId: null, connection: null, projectKeys: [], defaultJql: null }
+const NONE: ProjectJiraState = {
+  connectionId: null,
+  connection: null,
+  projectKeys: [],
+  defaultJql: null,
+  agentChanges: true,
+  agentInstructions: null,
+}
 const configured = (c: Connection, o: Partial<ProjectJiraState> = {}): ProjectJiraState => ({
   connectionId: c.id,
   connection: {
@@ -79,6 +88,8 @@ const configured = (c: Connection, o: Partial<ProjectJiraState> = {}): ProjectJi
   },
   projectKeys: [],
   defaultJql: null,
+  agentChanges: true,
+  agentInstructions: null,
   ...o,
 })
 
@@ -110,6 +121,8 @@ await mockModule('@/shared/api/generated/clients/putProjectJira', () => ({
       ? configured(chosen, {
           projectKeys: opts.body.projectKeys as string[],
           defaultJql: opts.body.defaultJql as string | null,
+          agentChanges: (opts.body.agentChanges as boolean | undefined) ?? true,
+          agentInstructions: (opts.body.agentInstructions as string | null | undefined) ?? null,
         })
       : NONE
     return { data: state }
@@ -120,6 +133,26 @@ await mockModule('@/shared/api/generated/clients/deleteProjectJira', () => ({
     deletes.push(opts.path.id)
     state = NONE
     return { data: undefined }
+  },
+}))
+
+let permissionCalls: string[] = []
+await mockModule('@/shared/api/generated/clients/getProjectJiraPermissions', () => ({
+  getProjectJiraPermissions: async (opts: { path: { id: string } }) => {
+    permissionCalls.push(opts.path.id)
+    return {
+      data: {
+        checks: state.projectKeys.map((projectKey) => ({
+          projectKey,
+          browse: true,
+          create: projectKey === 'AB',
+          edit: projectKey === 'AB',
+          transition: projectKey === 'AB',
+          assign: projectKey === 'AB',
+          comment: projectKey === 'AB',
+        })),
+      },
+    }
   },
 }))
 
@@ -321,7 +354,13 @@ test('Save sends the connection, the parsed upper-case keys and the trimmed filt
   expect(puts).toEqual([
     {
       id: 'p1',
-      body: { connectionId: 'acme', projectKeys: ['AB', 'PLAT', 'C_1'], defaultJql: 'labels = backend' },
+      body: {
+        connectionId: 'acme',
+        projectKeys: ['AB', 'PLAT', 'C_1'],
+        defaultJql: 'labels = backend',
+        agentChanges: true,
+        agentInstructions: null,
+      },
     },
   ])
   expect(toastTitles()).toEqual(['Jira settings saved'])
@@ -339,7 +378,13 @@ test('an empty filter is saved as no filter, and no keys as every project', asyn
   await choose('Acme — https://acme.atlassian.net')
   await submit()
 
-  expect(puts[0]?.body).toEqual({ connectionId: 'acme', projectKeys: [], defaultJql: null })
+  expect(puts[0]?.body).toEqual({
+    connectionId: 'acme',
+    projectKeys: [],
+    defaultJql: null,
+    agentChanges: true,
+    agentInstructions: null,
+  })
 })
 
 test('the keys are parsed as they are typed: upper-cased, de-duplicated, a bad one flagged before Save', async () => {
@@ -424,4 +469,54 @@ test('Remove Jira deletes the setup and goes back to the empty form', async () =
   expect(text(card().querySelector('[data-slot="select-value"]'))).toBe('None')
   expect(hasField('Jira projects')).toBe(false)
   expect(button('Remove Jira')).toBeUndefined()
+})
+
+// --- the agent and Jira ------------------------------------------------------------
+
+test('the agent’s switch and instructions are saved with the rest, the text trimmed', async () => {
+  connections = [ACME]
+  state = configured(ACME, { projectKeys: ['AB'] })
+  await mount()
+
+  const toggle = card().querySelector<HTMLElement>('[role="switch"]')
+  expect(toggle?.getAttribute('aria-checked')).toBe('true')
+  if (!toggle) throw new Error('no switch')
+  await click(toggle)
+  await type(
+    field<HTMLTextAreaElement>('Instructions for the agent'),
+    '  Backend bugs: type Bug, component Backend.  ',
+  )
+  await submit()
+
+  expect(puts.at(-1)?.body).toEqual({
+    connectionId: 'acme',
+    projectKeys: ['AB'],
+    defaultJql: null,
+    agentChanges: false,
+    agentInstructions: 'Backend bugs: type Bug, component Backend.',
+  })
+  expect(field<HTMLTextAreaElement>('Instructions for the agent').value).toBe(
+    'Backend bugs: type Bug, component Backend.',
+  )
+})
+
+test('the permission check asks only when pressed, and shows a row per saved key', async () => {
+  permissionCalls = []
+  connections = [ACME]
+  state = configured(ACME, { projectKeys: ['AB', 'CD'] })
+  await mount()
+  expect(permissionCalls).toEqual([])
+
+  await click(requireButton('Check what the token can do'))
+  await settle()
+  expect(permissionCalls).toEqual(['p1'])
+  const rows = [...card().querySelectorAll('tbody tr')].map((row) =>
+    [...row.querySelectorAll('td')].map((cell) =>
+      cell.querySelector('svg')?.getAttribute('aria-label') ?? text(cell),
+    ),
+  )
+  expect(rows).toEqual([
+    ['AB', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes'],
+    ['CD', 'Yes', 'No', 'No', 'No', 'No', 'No'],
+  ])
 })

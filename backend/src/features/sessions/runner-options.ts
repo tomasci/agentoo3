@@ -11,6 +11,13 @@ import { apiBaseUrl, env } from '@/env'
 import { attachmentsSystemPromptBlock } from '@/features/attachments/manifest'
 import { sessionAttachmentsSummary } from '@/features/attachments/service'
 import { composeEnvFor } from '@/features/docker/compose-env'
+import {
+  JIRA_MCP_SERVER,
+  JIRA_READ_TOOLS,
+  jiraMcpServer,
+  jiraPromptBlock,
+  sessionJira,
+} from '@/features/jira/agent-prompt'
 import { syncProjectPlugin } from '@/features/library/service'
 import type { TurnMode } from '@/features/sessions/schema'
 import { keyPathFor } from '@/features/ssh-keys/service'
@@ -467,6 +474,14 @@ export async function optionsFor(
   // turn.
   const mcpServers = await skillMcpServers(join(pluginRoot, 'skills'))
 
+  // A project with Jira gets agentoo's own Jira tools, whatever its library
+  // assignment: they come with the connection, the way the task picker does,
+  // and do nothing a project's settings have not allowed (features/jira/
+  // actions.ts decides that, not the tools). Set after the skills' servers, so
+  // a skill that happened to use the same name cannot stand in for them.
+  const jira = await sessionJira(session.projectId)
+  if (jira) mcpServers[JIRA_MCP_SERVER] = jiraMcpServer(session.id, apiBaseUrl(), mode)
+
   // The cap covers the session, not the turn, so what is already spent has to
   // come off it — otherwise a $20 ceiling permits $20 per turn indefinitely.
   // Clamped at zero rather than skipped when overspent: a session past its
@@ -497,19 +512,25 @@ export async function optionsFor(
   const composed = orchestrator
     ? await composeOrchestratorPrompt(orchestrator.prompt, orchestrator.team, specialists)
     : undefined
+  // Jira's block is session-specific for the same reason (it lists this
+  // session's drafts), so it goes after the marker too.
+  const dynamicBlocks = [
+    ...(attachments
+      ? [
+          attachmentsSystemPromptBlock(
+            attachments.uploadsDir,
+            attachments.fileCount,
+            attachments.manifestPath,
+          ),
+        ]
+      : []),
+    ...(jira ? [await jiraPromptBlock(session.id, jira)] : []),
+  ]
   const systemPrompt =
     composed === undefined
       ? undefined
-      : attachments
-        ? [
-            composed,
-            SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
-            attachmentsSystemPromptBlock(
-              attachments.uploadsDir,
-              attachments.fileCount,
-              attachments.manifestPath,
-            ),
-          ]
+      : dynamicBlocks.length > 0
+        ? [composed, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, ...dynamicBlocks]
         : composed
 
   // Computed once, ahead of the `return` below, so the object literal that
@@ -604,7 +625,12 @@ export async function optionsFor(
     // and Q&A. The orchestrator's own `tools`/`disallowedTools` and the
     // attachments rules above apply in both modes, unchanged.
     permissionMode: mode === 'qa' ? 'dontAsk' : 'bypassPermissions',
-    ...(mode === 'qa' && { allowedTools: [...QA_ALLOWED_TOOLS] }),
+    // Jira's read tools join the list in Talk; its changes stay out, so
+    // 'dontAsk' refuses them, and the server itself refuses them in this mode
+    // too (agent-mcp.ts).
+    ...(mode === 'qa' && {
+      allowedTools: [...QA_ALLOWED_TOOLS, ...(jira ? JIRA_READ_TOOLS : [])],
+    }),
     // The whole point of the transcript: without this only tool_use blocks come
     // back from subagents, and the delegated work is invisible.
     forwardSubagentText: true,

@@ -6,7 +6,14 @@
 import { eq } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { jiraConnections, projectJira, projects } from '@/db/schema'
-import { badGateway, badRequest, conflict, notFound, serviceUnavailable } from '@/lib/errors'
+import {
+  badGateway,
+  badRequest,
+  conflict,
+  forbidden,
+  notFound,
+  serviceUnavailable,
+} from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import { JiraApiError, type JiraClient, JiraNetworkError } from './client'
 import { clientFor, recordConnectionError } from './connections'
@@ -41,6 +48,8 @@ const NO_JIRA: ProjectJiraDto = {
   connection: null,
   projectKeys: [],
   defaultJql: null,
+  agentChanges: true,
+  agentInstructions: null,
 }
 
 async function settingsDto(projectId: string): Promise<ProjectJiraDto> {
@@ -48,6 +57,8 @@ async function settingsDto(projectId: string): Promise<ProjectJiraDto> {
     .select({
       projectKeys: projectJira.projectKeys,
       defaultJql: projectJira.defaultJql,
+      agentChanges: projectJira.agentChanges,
+      agentInstructions: projectJira.agentInstructions,
       connectionId: jiraConnections.id,
       connectionName: jiraConnections.name,
       connectionBaseUrl: jiraConnections.baseUrl,
@@ -74,6 +85,8 @@ async function settingsDto(projectId: string): Promise<ProjectJiraDto> {
     // Kept even with no connection, so reconnecting does not mean retyping them.
     projectKeys: row.projectKeys,
     defaultJql: row.defaultJql,
+    agentChanges: row.agentChanges,
+    agentInstructions: row.agentInstructions,
   }
 }
 
@@ -106,14 +119,28 @@ export async function putProjectJira(
   // In the order given, first occurrence kept: the order is the order the
   // composer tries a bare issue number against them.
   const projectKeys = [...new Set(input.projectKeys)]
+  // Both optional: a client that does not know about them (an older page, a
+  // script) leaves them as they are rather than resetting them.
+  const agent = {
+    ...(input.agentChanges !== undefined && { agentChanges: input.agentChanges }),
+    ...(input.agentInstructions !== undefined && {
+      agentInstructions: input.agentInstructions?.trim() || null,
+    }),
+  }
 
   try {
     await db
       .insert(projectJira)
-      .values({ projectId, connectionId: input.connectionId, projectKeys, defaultJql })
+      .values({ projectId, connectionId: input.connectionId, projectKeys, defaultJql, ...agent })
       .onConflictDoUpdate({
         target: projectJira.projectId,
-        set: { connectionId: input.connectionId, projectKeys, defaultJql, updatedAt: new Date() },
+        set: {
+          connectionId: input.connectionId,
+          projectKeys,
+          defaultJql,
+          ...agent,
+          updatedAt: new Date(),
+        },
       })
   } catch (error) {
     if (isForeignKeyViolation(error)) throw badRequest('That Jira connection does not exist')
@@ -131,8 +158,21 @@ export async function deleteProjectJira(projectId: string): Promise<void> {
 // --- calling Jira for a project --------------------------------------------------
 
 export interface ProjectJira {
-  settings: { projectKeys: string[]; defaultJql: string | null }
-  connection: { id: string; name: string; baseUrl: string }
+  settings: {
+    projectKeys: string[]
+    defaultJql: string | null
+    agentChanges: boolean
+    agentInstructions: string | null
+  }
+  /** `accountId` and `accountName` are who the token belongs to, from its last
+   * check: who "me" is. */
+  connection: {
+    id: string
+    name: string
+    baseUrl: string
+    accountId: string | null
+    accountName: string | null
+  }
   client: JiraClient
 }
 
@@ -148,6 +188,8 @@ export async function requireProjectJira(projectId: string): Promise<ProjectJira
     .select({
       projectKeys: projectJira.projectKeys,
       defaultJql: projectJira.defaultJql,
+      agentChanges: projectJira.agentChanges,
+      agentInstructions: projectJira.agentInstructions,
       connection: jiraConnections,
     })
     .from(projectJira)
@@ -156,11 +198,18 @@ export async function requireProjectJira(projectId: string): Promise<ProjectJira
     .limit(1)
   if (!row) throw conflict('This project has no Jira connection')
   return {
-    settings: { projectKeys: row.projectKeys, defaultJql: row.defaultJql },
+    settings: {
+      projectKeys: row.projectKeys,
+      defaultJql: row.defaultJql,
+      agentChanges: row.agentChanges,
+      agentInstructions: row.agentInstructions,
+    },
     connection: {
       id: row.connection.id,
       name: row.connection.name,
       baseUrl: row.connection.baseUrl,
+      accountId: row.connection.accountId,
+      accountName: row.connection.accountName,
     },
     client: clientFor(row.connection),
   }
@@ -179,22 +228,43 @@ export async function requireProjectJira(projectId: string): Promise<ProjectJira
 export async function callJira<T>(
   jira: Pick<ProjectJira, 'connection'>,
   call: () => Promise<T>,
-  options: { search?: boolean } = {},
+  options: { search?: boolean; write?: boolean } = {},
 ): Promise<T> {
   try {
     return await call()
   } catch (error) {
-    throw await failureFor(jira.connection, error, options.search === true)
+    throw await failureFor(jira.connection, error, options)
   }
+}
+
+/** Jira's reasons, field complaints named by their field, as one line. The
+ * messages already hold each field complaint's text without its field, so
+ * those are left to the named form. */
+export function jiraReasons(error: JiraApiError): string {
+  const fieldMessages = new Set(Object.values(error.fieldErrors))
+  return [
+    ...error.messages.filter((m) => !fieldMessages.has(m)),
+    ...Object.entries(error.fieldErrors).map(([field, message]) => `${field}: ${message}`),
+  ].join('; ')
 }
 
 async function failureFor(
   connection: ProjectJira['connection'],
   error: unknown,
-  search: boolean,
+  options: { search?: boolean; write?: boolean },
 ): Promise<unknown> {
+  const search = options.search === true
   if (error instanceof JiraApiError) {
     logger.warn(`Jira ${error.operation} for connection ${connection.id}: HTTP ${error.status}`)
+    // A change Jira will not make for this account (no permission to move the
+    // issue, a field it may not set) is a 403 too, and it says nothing about
+    // the token, which just proved it works. Only a 401 marks the token bad
+    // here; a 403 on a read still does, as before, since there it is how a
+    // token without the scope shows.
+    if (options.write && error.status === 403) {
+      const why = jiraReasons(error)
+      return forbidden(`Jira did not allow this${why ? `: ${why}` : ''}`)
+    }
     if (error.isAuth) {
       await recordConnectionError(connection.id, `Jira refused the token (HTTP ${error.status})`)
       return badGateway(
@@ -210,6 +280,13 @@ async function failureFor(
       return badRequest(
         `Jira rejected the search${error.messages.length > 0 ? `: ${error.messages.join('; ')}` : ''}`,
       )
+    }
+    // A write Jira refused for what it says (a required field, a value it does
+    // not know, a transition that is not there any more): the caller's to fix,
+    // so a 400 with Jira's own words, field names included.
+    if (options.write && [400, 409, 422].includes(error.status)) {
+      const why = jiraReasons(error)
+      return badRequest(`Jira refused the change${why ? `: ${why}` : ''}`)
     }
     return badGateway(`Jira answered with an error (HTTP ${error.status})`)
   }

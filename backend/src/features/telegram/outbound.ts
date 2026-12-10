@@ -1422,6 +1422,10 @@ export function createOutbound(ctx: BotContext): Outbound {
       case 'files':
         // For the web composer's list of what is waiting; the bot has none.
         return
+      case 'jira_actions':
+        // The web transcript's Jira cards. In a topic, the agent's own reply
+        // says what it did, and drafts are sent by asking it to.
+        return
       case 'turns':
         // The web transcript's turn timings. The bot follows a turn through
         // the claimed prompt and the `turn` event above instead.

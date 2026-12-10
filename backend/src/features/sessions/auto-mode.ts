@@ -70,6 +70,7 @@ The message may end with a line like [Attached: Jira task AB-1234 "Title"; file 
 - Approval of changes the agent proposed or asked permission for: "yes", "go ahead", "sounds good", "👍", "the second one", when previous_agent_message offered to make changes
 - Answers to a question the agent asked while doing work: "utils/", "v2", "use Postgres", when previous_agent_message shows changes in progress
 - Running project code: "run the tests", "run the build", "start the dev server", because running it can write files and have side effects
+- Changes in the team's tools, such as Jira: "create a task for this bug", "assign it to Maksym", "move AB-12 to QA", "post a report on the tasks", "send the drafts"
 </make_changes_examples>
 
 <contrasts>

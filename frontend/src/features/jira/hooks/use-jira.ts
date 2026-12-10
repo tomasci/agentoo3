@@ -148,6 +148,8 @@ export const NO_PROJECT_JIRA: ProjectJira = {
   connection: null,
   projectKeys: [],
   defaultJql: null,
+  agentChanges: true,
+  agentInstructions: null,
 }
 
 // A project's scope changing (or its connection going away) makes every list it

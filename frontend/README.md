@@ -364,6 +364,14 @@ and which pads itself by Telegram's safe areas, since the shell that normally
 does is not there. Its picker is the same `JiraTaskPickerBody` the composer's
 dialog draws, so a change to search, the list or the preview lands in both.
 
+What the agent does in Jira from a session (`features/jira`'s `JiraTurnActions`)
+is drawn by the transcript after the answer of the turn that did it: `buildFeed`
+(`features/sessions/lib/turns.ts`) adds a `jira` item for each turn with actions,
+read from `GET /sessions/:id/jira/actions` and refreshed on the stream's
+`jira_actions` event. Tasks the agent opened are the same chips, with the same
+preview, as attached ones; a draft's card is where it is sent, edited or
+discarded.
+
 A bell sits at the right-hand end of the tab bar (`features/notifications`,
 mounted once in `TabBar`, after both its `nav`s), the same reasoning as the
 status bar at the other end of the shell: unchecked session results, learning

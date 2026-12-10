@@ -43,8 +43,23 @@ test('the stored list is shown back comma-separated', () => {
 
 // --- the project form's own rules -------------------------------------------------------
 
-const form = (o: Partial<{ connectionId: string; projectKeys: string; defaultJql: string }>) =>
-  projectJiraFormSchema.safeParse({ connectionId: 'c1', projectKeys: '', defaultJql: '', ...o })
+const form = (
+  o: Partial<{
+    connectionId: string
+    projectKeys: string
+    defaultJql: string
+    agentChanges: boolean
+    agentInstructions: string
+  }>,
+) =>
+  projectJiraFormSchema.safeParse({
+    connectionId: 'c1',
+    projectKeys: '',
+    defaultJql: '',
+    agentChanges: true,
+    agentInstructions: '',
+    ...o,
+  })
 const message = (result: ReturnType<typeof form>) =>
   result.success ? null : result.error.issues.map((i) => i.message)
 
@@ -72,6 +87,13 @@ test('ORDER BY in the filter is refused, in any case and spacing', () => {
 
 test('a filter over the cap is refused', () => {
   expect(message(form({ defaultJql: 'x'.repeat(2001) }))).toEqual(['jira.errors.jqlTooLong'])
+})
+
+test('the instructions for the agent are held to the server’s limit', () => {
+  expect(form({ agentInstructions: 'x'.repeat(4000), agentChanges: false }).success).toBe(true)
+  expect(message(form({ agentInstructions: 'x'.repeat(4001) }))).toEqual([
+    'jira.errors.instructionsTooLong',
+  ])
 })
 
 // --- failures --------------------------------------------------------------------------------

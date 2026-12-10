@@ -162,6 +162,13 @@
       "when": 1796836986549,
       "tag": "0022_message_turn_id",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796909102538,
+      "tag": "0023_jira_agent_actions",
+      "breakpoints": true
     }
   ]
 }

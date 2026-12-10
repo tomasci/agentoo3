@@ -37,7 +37,7 @@ import { jiraIssueKeySchema } from './schema'
 /** How many comments go into the document, newest of them. */
 const COMMENTS_IN_DOCUMENT = 20
 
-function toSummary(issue: JiraIssue, siteUrl: string): JiraIssueSummaryDto {
+export function toSummary(issue: JiraIssue, siteUrl: string): JiraIssueSummaryDto {
   return {
     key: issue.key,
     id: issue.id,
@@ -118,7 +118,7 @@ export async function listProjectIssues(
 const isIssue = (issue: JiraIssue | null): issue is JiraIssue => issue !== null
 
 /** The issue and its comments, fetched together, and the document they make. */
-async function fetchDocument(
+export async function fetchDocument(
   jira: ProjectJira,
   key: string,
 ): Promise<{ issue: JiraIssue; markdown: string }> {
@@ -174,6 +174,22 @@ export async function attachIssueToSession(
   if (!session) throw notFound('Session')
 
   const jira = await requireProjectJira(session.projectId)
+  const result = await storeIssueCopy(sessionId, jira, key)
+  return { file: result.file, alreadyInSession: result.deduped && result.announced }
+}
+
+/**
+ * The issue fetched now and saved into the session as `AB-1234.md`: the attach
+ * above, and the copy the agent's own Jira work keeps (actions.ts), which
+ * passes `announcedSeq` because the agent already knows what it opened or
+ * changed, and the copy must not wait in the tray for the next message.
+ */
+export async function storeIssueCopy(
+  sessionId: string,
+  jira: ProjectJira,
+  key: string,
+  options: { announcedSeq?: number } = {},
+): Promise<Awaited<ReturnType<typeof storeFile>> & { issue: JiraIssue; markdown: string }> {
   const { issue, markdown } = await fetchDocument(jira, key)
 
   const origin: FileOrigin = {
@@ -194,7 +210,7 @@ export async function attachIssueToSession(
     new Blob([bytes]).stream(),
     'text/markdown',
     bytes.length,
-    { origin },
+    { origin, ...(options.announcedSeq !== undefined && { announcedSeq: options.announcedSeq }) },
   )
-  return { file: result.file, alreadyInSession: result.deduped && result.announced }
+  return { ...result, issue, markdown }
 }

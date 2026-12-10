@@ -1298,7 +1298,7 @@
       },
       "storage": {
         "title": "Where they live",
-        "location": "Stored under the project's own folder, next to \u2014 but never inside \u2014 its repo/ checkout, and readable only by the agentoo service account.",
+        "location": "Stored under the project's own folder, next to — but never inside — its repo/ checkout, and readable only by the agentoo service account.",
         "untouched": "Saving or deleting a file here never changes an existing session or the project's own checkout; it only changes what the next new session receives."
       }
     }
@@ -1981,11 +1981,12 @@
       "projectKeyInvalid": "A Jira project key is letters, digits and underscores, starting with a letter",
       "projectKeysTooMany": "At most 50 project keys",
       "jqlTooLong": "The filter is too long (2000 characters at most)",
+      "instructionsTooLong": "The instructions can be at most 4000 characters",
       "jqlOrderBy": "Leave out ORDER BY — the list is sorted for you"
     },
     "project": {
       "heading": "Jira",
-      "explain": "Attach Jira tasks to messages in this project's sessions. Pick a connection and, if you like, limit which tasks are offered.",
+      "explain": "Attach Jira tasks to messages in this project's sessions, and let the agent work with them. Pick a connection and, if you like, limit which tasks are offered.",
       "loadFailed": "Could not load this project's Jira settings",
       "noConnections": "There is no Jira connection yet. Add one first, then come back and choose it here.",
       "openJira": "Open the Jira page",
@@ -2003,7 +2004,29 @@
       "saveFailed": "Could not save the Jira settings",
       "remove": "Remove Jira",
       "removed": "Jira removed from this project",
-      "removeFailed": "Could not remove Jira from this project"
+      "removeFailed": "Could not remove Jira from this project",
+      "agentHeading": "The agent and Jira",
+      "agentChanges": "Let the agent change Jira",
+      "agentChangesHint": "Create tasks, comment, change, assign and move them, only in the Jira projects above. New tasks, comments and description changes wait for you as drafts with a Send button. The agent can always read Jira.",
+      "agentInstructions": "Instructions for the agent",
+      "agentInstructionsHint": "Your team's rules for Jira work, in your own words: which project and issue type a backend bug goes to, the description template, labels, the language tasks are written in. The agent reads them on every turn.",
+      "agentInstructionsPlaceholder": "Backend bugs: project AB, type Bug, component Backend.\nDescription: Steps, Expected, Actual, Logs.\nWrite tasks and comments in English.",
+      "permissionsCheck": "Check what the token can do",
+      "permissionsChecking": "Checking with Jira…",
+      "permissionsFailed": "Could not check the permissions",
+      "permissionsCaption": "What this connection's account may do",
+      "permissionsProject": "Project",
+      "permissionsAny": "Any project",
+      "permissionsYes": "Yes",
+      "permissionsNo": "No",
+      "permission": {
+        "browse": "See",
+        "create": "Create",
+        "edit": "Edit",
+        "transition": "Move",
+        "assign": "Assign",
+        "comment": "Comment"
+      }
     },
     "picker": {
       "title": "Attach Jira tasks",
@@ -2080,6 +2103,50 @@
       "attachMore": "Attach more",
       "backToSession": "Back to the session",
       "returning": "Returning to Telegram…"
+    },
+    "actions": {
+      "region": "Jira work in this turn",
+      "opened": "Read in Jira",
+      "draft": "Draft",
+      "sending": "Sending…",
+      "discardedBadge": "Discarded",
+      "createDraft": "New {{type}} in {{project}}",
+      "created": "Created {{key}}",
+      "commentDraft": "Comment on {{key}}",
+      "commented": "Commented on {{key}}",
+      "editDraft": "Change to {{key}}",
+      "edited": "Changed {{key}}",
+      "moved": "Moved {{key}}",
+      "assigned": "Assigned {{key}} to {{name}}",
+      "unassigned": "Unassigned {{key}}",
+      "nobody": "nobody",
+      "assignee": "Assignee: {{name}}",
+      "priority": "Priority: {{name}}",
+      "labels": "Labels: {{names}}",
+      "components": "Components: {{names}}",
+      "parent": "Parent: {{key}}",
+      "changedFields": "Fields: {{names}}",
+      "descriptionAppend": "Added to the description",
+      "descriptionReplace": "The new description, replacing the old one",
+      "noDescription": "No description",
+      "sendCreate": "Create in Jira",
+      "sendComment": "Post comment",
+      "sendEdit": "Apply in Jira",
+      "sendAll": "Send all {{count}}",
+      "edit": "Edit",
+      "discard": "Discard",
+      "save": "Save draft",
+      "cancel": "Cancel",
+      "summary": "Summary",
+      "description": "Description",
+      "body": "Comment",
+      "sendFailed": "Could not send it to Jira",
+      "lastError": "The last try failed: {{error}}",
+      "discardFailed": "Could not discard the draft",
+      "saveFailed": "Could not save the draft",
+      "openComment": "Open the comment",
+      "byYou": "sent by you",
+      "mark": "Agentoo adds a “— Agentoo” line at the end, so your team can tell it apart."
     }
   }
 }

@@ -1,5 +1,7 @@
 // A fake Jira Cloud for tests: just enough of the REST API for the connection
-// check, the issue picker and the attach flow, answering from memory.
+// check, the issue picker, the attach flow and the agent's changes (create,
+// edit, assign, transition, comment, and the lookups that prepare them),
+// answering from memory.
 //
 // One handler (`Request` in, `Response` out) so it can stand in for `fetch`
 // (setJiraFetchForTests) or be served on a port with Bun.serve, which is how the
@@ -31,6 +33,9 @@ export interface FakeIssue {
   issueType: string
   priority?: string | null
   assignee?: string | null
+  assigneeId?: string | null
+  components?: string[]
+  parent?: string | null
   reporter?: string | null
   description?: unknown
   updated: string
@@ -62,7 +67,36 @@ export interface FakeBehaviour {
   badJqlContaining: string | null
   /** Whether `/_edge/tenant_info` finds the site's cloud id. */
   tenantInfo: 'found' | 'missing'
+  /** Transitions are refused with a 403, as for an account without the permission. */
+  forbidTransitions: boolean
 }
+
+/** People the assignable search knows. The app account is never assignable work. */
+export const FAKE_PEOPLE = [
+  { accountId: 'acct-1', displayName: 'Ann Lee', emailAddress: FAKE_EMAIL, accountType: 'atlassian' },
+  { accountId: 'acct-2', displayName: 'Maksym Shmalii', emailAddress: null, accountType: 'atlassian' },
+  { accountId: 'acct-3', displayName: 'Maksym Petrenko', emailAddress: null, accountType: 'atlassian' },
+  { accountId: 'acct-4', displayName: 'Bo Chen', emailAddress: null, accountType: 'atlassian' },
+  { accountId: 'app-1', displayName: 'Automation for Jira', emailAddress: null, accountType: 'app' },
+]
+
+/** Issue types by project. */
+export const FAKE_ISSUE_TYPES: Record<string, { id: string; name: string; subtask: boolean }[]> = {
+  AB: [
+    { id: '1', name: 'Bug', subtask: false },
+    { id: '2', name: 'Task', subtask: false },
+    { id: '3', name: 'Story', subtask: false },
+  ],
+  CD: [{ id: '2', name: 'Task', subtask: false }],
+}
+
+/** The workflow every fake issue follows: a transition per status, from anywhere. */
+export const FAKE_TRANSITIONS = [
+  { id: '11', name: 'Start', to: 'In Progress', category: 'indeterminate' },
+  { id: '21', name: 'Ready for QA', to: 'Ready for QA', category: 'indeterminate' },
+  { id: '31', name: 'Done', to: 'Done', category: 'done', requires: 'resolution' },
+  { id: '41', name: 'Reopen', to: 'To Do', category: 'new' },
+] as const
 
 const adf = (...blocks: unknown[]) => ({ type: 'doc', version: 1, content: blocks })
 const para = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] })
@@ -164,7 +198,10 @@ export function createFakeJira() {
     forceStatus: null,
     badJqlContaining: null,
     tenantInfo: 'found',
+    forbidTransitions: false,
   }
+  let nextNumber = 100
+  let nextComment = 1000
 
   const respond = (status: number, body: unknown, headers: Record<string, string> = {}) =>
     new Response(body === null ? null : JSON.stringify(body), {
@@ -181,12 +218,16 @@ export function createFakeJira() {
       status: { name: issue.status, statusCategory: { key: issue.statusCategory } },
       issuetype: { name: issue.issueType },
       priority: issue.priority === undefined ? { name: 'Medium' } : issue.priority && { name: issue.priority },
-      assignee: issue.assignee ? { displayName: issue.assignee, accountId: 'acct-1' } : null,
+      assignee: issue.assignee
+        ? { displayName: issue.assignee, accountId: issue.assigneeId ?? 'acct-1' }
+        : null,
       updated: issue.updated,
+      project: { key: issue.key.split('-')[0] },
       ...(detailed && {
         reporter: issue.reporter ? { displayName: issue.reporter } : null,
         labels: issue.labels ?? [],
-        components: [],
+        components: (issue.components ?? []).map((name) => ({ name })),
+        ...(issue.parent && { parent: { key: issue.parent, fields: { summary: 'Parent' } } }),
         fixVersions: [],
         subtasks: [],
         issuelinks: [],
@@ -212,7 +253,10 @@ export function createFakeJira() {
   async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const authorization = request.headers.get('authorization')
-    const body = request.method === 'POST' ? ((await request.json().catch(() => null)) as Json | null) : null
+    const body =
+      request.method === 'POST' || request.method === 'PUT'
+        ? ((await request.json().catch(() => null)) as Json | null)
+        : null
     requests.push({ method: request.method, url: request.url, authorization, body })
 
     if (behaviour.down) throw Object.assign(new TypeError('fetch failed'), { code: 'ECONNREFUSED' })
@@ -250,6 +294,9 @@ export function createFakeJira() {
     if (path === '/rest/api/3/myself') return respond(200, accountResponse)
     if (path === '/rest/api/3/search/jql' && request.method === 'POST') return searchResult(body)
 
+    const write = await writes(request.method, path, url, body)
+    if (write) return write
+
     const comments = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(path)
     if (comments) {
       const issue = issues.get(decodeURIComponent(comments[1] as string))
@@ -277,6 +324,220 @@ export function createFakeJira() {
     return respond(404, { message: 'Not Found' })
   }
 
+  const notFoundIssue = () =>
+    respond(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] })
+  const touch = (issue: FakeIssue) => {
+    issue.updated = new Date(Date.parse(issue.updated) + 60_000).toISOString()
+  }
+  const personById = (id: string) => FAKE_PEOPLE.find((p) => p.accountId === id)
+
+  /** The write endpoints and the lookups that prepare them; null when `path`
+   * is none of them. */
+  async function writes(method: string, path: string, url: URL, body: Json | null): Promise<Response | null> {
+    if (path === '/rest/api/3/user/assignable/search' && method === 'GET') {
+      const q = (url.searchParams.get('query') ?? '').toLowerCase()
+      const project = url.searchParams.get('project')
+      const issueKey = url.searchParams.get('issueKey')
+      if (!project && !issueKey) {
+        return respond(400, { errorMessages: ['One of project, issueKey or issueId is required.'] })
+      }
+      if (issueKey && !issues.has(issueKey)) return notFoundIssue()
+      const words = (name: string) => name.toLowerCase().split(/\s+/)
+      return respond(
+        200,
+        FAKE_PEOPLE.filter(
+          (p) =>
+            words(p.displayName).some((w) => w.startsWith(q)) ||
+            (p.emailAddress ?? '').toLowerCase().startsWith(q),
+        ).map((p) => ({ ...p, active: true })),
+      )
+    }
+
+    if (path === '/rest/api/3/user' && method === 'GET') {
+      const person = personById(url.searchParams.get('accountId') ?? '')
+      return person
+        ? respond(200, { ...person, active: true })
+        : respond(404, { errorMessages: ['The user does not exist.'] })
+    }
+
+    const metaTypes = /^\/rest\/api\/3\/issue\/createmeta\/([^/]+)\/issuetypes$/.exec(path)
+    if (metaTypes && method === 'GET') {
+      const types = FAKE_ISSUE_TYPES[decodeURIComponent(metaTypes[1] as string)]
+      if (!types) return respond(404, { errorMessages: ['No project could be found.'] })
+      return respond(200, { issueTypes: types, maxResults: 100, startAt: 0, total: types.length })
+    }
+    const metaFields = /^\/rest\/api\/3\/issue\/createmeta\/([^/]+)\/issuetypes\/([^/]+)$/.exec(path)
+    if (metaFields && method === 'GET') {
+      const types = FAKE_ISSUE_TYPES[decodeURIComponent(metaFields[1] as string)]
+      if (!types?.some((t) => t.id === metaFields[2])) return respond(404, { errorMessages: ['Not found'] })
+      return respond(200, {
+        fields: [
+          { fieldId: 'summary', key: 'summary', name: 'Summary', required: true, hasDefaultValue: false, schema: { type: 'string' } },
+          { fieldId: 'issuetype', key: 'issuetype', name: 'Issue Type', required: true, hasDefaultValue: false, schema: { type: 'issuetype' } },
+          { fieldId: 'project', key: 'project', name: 'Project', required: true, hasDefaultValue: false, schema: { type: 'project' } },
+          { fieldId: 'description', key: 'description', name: 'Description', required: false, hasDefaultValue: false, schema: { type: 'string' } },
+          {
+            fieldId: 'priority', key: 'priority', name: 'Priority', required: true, hasDefaultValue: true, schema: { type: 'priority' },
+            allowedValues: [{ id: '1', name: 'High' }, { id: '2', name: 'Medium' }, { id: '3', name: 'Low' }],
+          },
+          {
+            fieldId: 'components', key: 'components', name: 'Components', required: false, hasDefaultValue: false, schema: { type: 'array', items: 'component' },
+            allowedValues: [{ id: '10', name: 'Backend' }, { id: '11', name: 'Frontend' }],
+          },
+          { fieldId: 'customfield_10050', key: 'customfield_10050', name: 'Severity', required: false, hasDefaultValue: false, schema: { type: 'option', custom: 'select' }, allowedValues: [{ id: '7', value: 'S1' }, { id: '8', value: 'S2' }] },
+        ],
+        maxResults: 200,
+        startAt: 0,
+        total: 7,
+      })
+    }
+
+    if (path === '/rest/api/3/mypermissions' && method === 'GET') {
+      const projectKey = url.searchParams.get('projectKey')
+      const wanted = (url.searchParams.get('permissions') ?? '').split(',').filter(Boolean)
+      if (projectKey && !FAKE_ISSUE_TYPES[projectKey]) return respond(404, { errorMessages: ['No project'] })
+      // CD is read-only for this account.
+      const have = (p: string) => projectKey !== 'CD' || p === 'BROWSE_PROJECTS'
+      return respond(200, {
+        permissions: Object.fromEntries(wanted.map((p) => [p, { key: p, havePermission: have(p) }])),
+      })
+    }
+
+    if (path === '/rest/api/3/issue' && method === 'POST') {
+      const fields = (body?.fields ?? {}) as Json
+      const projectKey = String((fields.project as Json | undefined)?.key ?? '')
+      const types = FAKE_ISSUE_TYPES[projectKey]
+      if (!types) return respond(400, { errorMessages: [], errors: { project: 'valid project is required' } })
+      const type = types.find((t) => t.id === String((fields.issuetype as Json | undefined)?.id ?? ''))
+      if (!type) return respond(400, { errorMessages: [], errors: { issuetype: 'valid issue type is required' } })
+      if (typeof fields.summary !== 'string' || fields.summary === '') {
+        return respond(400, { errorMessages: [], errors: { summary: 'You must specify a summary of the issue.' } })
+      }
+      if ('customfield_99999' in fields) {
+        return respond(400, {
+          errorMessages: [],
+          errors: { customfield_99999: "Field 'customfield_99999' cannot be set. It is not on the appropriate screen, or unknown." },
+        })
+      }
+      const assignee = fields.assignee as Json | null | undefined
+      const person = assignee ? personById(String(assignee.accountId)) : undefined
+      if (assignee && !person) return respond(400, { errorMessages: [], errors: { assignee: 'User does not exist' } })
+      const key = `${projectKey}-${(nextNumber += 1)}`
+      issues.set(key, {
+        key,
+        summary: fields.summary,
+        status: 'To Do',
+        statusCategory: 'new',
+        issueType: type.name,
+        priority: fields.priority ? String((fields.priority as Json).name) : 'Medium',
+        assignee: person?.displayName ?? null,
+        assigneeId: person?.accountId ?? null,
+        labels: (fields.labels as string[] | undefined) ?? [],
+        components: ((fields.components as Json[] | undefined) ?? []).map((c) => String(c.name)),
+        parent: fields.parent ? String((fields.parent as Json).key) : null,
+        description: fields.description ?? null,
+        updated: '2026-03-10T08:00:00.000+0000',
+        created: '2026-03-10T08:00:00.000+0000',
+      })
+      return respond(201, { id: String(20_000 + nextNumber), key, self: `${FAKE_SITE}/rest/api/3/issue/${key}` })
+    }
+
+    const assign = /^\/rest\/api\/3\/issue\/([^/]+)\/assignee$/.exec(path)
+    if (assign && method === 'PUT') {
+      const issue = issues.get(decodeURIComponent(assign[1] as string))
+      if (!issue) return notFoundIssue()
+      const id = body?.accountId
+      if (id === null) {
+        issue.assignee = null
+        issue.assigneeId = null
+      } else {
+        const person = personById(String(id))
+        if (!person) return respond(400, { errorMessages: [], errors: { assignee: 'User does not exist' } })
+        issue.assignee = person.displayName
+        issue.assigneeId = person.accountId
+      }
+      touch(issue)
+      return new Response(null, { status: 204 })
+    }
+
+    const transitions = /^\/rest\/api\/3\/issue\/([^/]+)\/transitions$/.exec(path)
+    if (transitions) {
+      const issue = issues.get(decodeURIComponent(transitions[1] as string))
+      if (!issue) return notFoundIssue()
+      const available = FAKE_TRANSITIONS.filter((t) => t.to !== issue.status)
+      if (method === 'GET') {
+        return respond(200, {
+          transitions: available.map((t) => ({
+            id: t.id,
+            name: t.name,
+            hasScreen: 'requires' in t,
+            isAvailable: true,
+            to: { name: t.to, statusCategory: { key: t.category } },
+            fields:
+              'requires' in t
+                ? {
+                    resolution: {
+                      required: true,
+                      hasDefaultValue: false,
+                      name: 'Resolution',
+                      schema: { type: 'resolution' },
+                      allowedValues: [{ id: '1', name: 'Done' }, { id: '2', name: "Won't Do" }],
+                    },
+                  }
+                : {},
+          })),
+        })
+      }
+      if (method === 'POST') {
+        if (behaviour.forbidTransitions) {
+          return respond(403, { errorMessages: ['You do not have permission to transition this issue.'] })
+        }
+        const id = String((body?.transition as Json | undefined)?.id ?? '')
+        const transition = available.find((t) => t.id === id)
+        if (!transition) return respond(400, { errorMessages: ['Transition id is not valid for this issue.'] })
+        const fields = (body?.fields ?? {}) as Json
+        if ('requires' in transition && !(transition.requires in fields)) {
+          return respond(400, { errorMessages: [], errors: { resolution: 'Resolution is required.' } })
+        }
+        issue.status = transition.to
+        issue.statusCategory = transition.category
+        touch(issue)
+        return new Response(null, { status: 204 })
+      }
+    }
+
+    const comment = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(path)
+    if (comment && method === 'POST') {
+      const issue = issues.get(decodeURIComponent(comment[1] as string))
+      if (!issue) return notFoundIssue()
+      const id = String((nextComment += 1))
+      issue.comments = [
+        ...(issue.comments ?? []),
+        { id, author: 'Ann Lee', created: '2026-03-10T09:00:00.000+0000', body: body?.body },
+      ]
+      touch(issue)
+      return respond(201, { id, body: body?.body })
+    }
+
+    const edit = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(path)
+    if (edit && method === 'PUT') {
+      const issue = issues.get(decodeURIComponent(edit[1] as string))
+      if (!issue) return notFoundIssue()
+      const fields = (body?.fields ?? {}) as Json
+      if ('customfield_99999' in fields) {
+        return respond(400, { errorMessages: [], errors: { customfield_99999: 'Field cannot be set.' } })
+      }
+      if (typeof fields.summary === 'string') issue.summary = fields.summary
+      if ('description' in fields) issue.description = fields.description
+      if (fields.priority) issue.priority = String((fields.priority as Json).name)
+      if (Array.isArray(fields.labels)) issue.labels = fields.labels as string[]
+      if (Array.isArray(fields.components)) issue.components = (fields.components as Json[]).map((c) => String(c.name))
+      touch(issue)
+      return new Response(null, { status: 204 })
+    }
+    return null
+  }
+
   return {
     handle,
     /** As `fetch`. */
@@ -293,6 +554,7 @@ export function createFakeJira() {
       behaviour.forceStatus = null
       behaviour.badJqlContaining = null
       behaviour.tenantInfo = 'found'
+      behaviour.forbidTransitions = false
     },
   }
 }
