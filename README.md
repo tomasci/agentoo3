@@ -2,6 +2,8 @@
 
 An AI system that installs onto a bare Ubuntu server with one command.
 
+Website: <https://tomasci.github.io/agentoo3/>
+
 Targets **Ubuntu 22.04+** (developed on 26.04), `x86_64` / `aarch64`, headless.
 No desktop, and no interactive prompts required beyond one optional question at
 the very end — whether to also serve HTTPS on a domain of your own (`--yes`
@@ -133,6 +135,8 @@ frontend/               React + Vite SPA, served by Bun — see frontend/README.
 docker/                 dev/test compose stack for this repo — see docker/README.md
 compose.yaml            entry point for that stack (`docker compose up --build`)
 library.example/        seed agents/skills/prompts, copied to LIBRARY_DIR on first install
+site/                   the public website (Astro), deployed to GitHub Pages — see site/README.md
+.github/workflows/      pages.yml builds and publishes site/
 config/  docs/
 logs/                   install.log (gitignored)
 .state/                 step markers + remembered settings (gitignored)
@@ -218,9 +222,10 @@ and branch, so two can run against one project without colliding — a project
 that is not a git repository falls back to a shared checkout, which the UI
 labels rather than hiding.
 
-**Nothing runs in a session yet.** Creating one reserves a worktree, a branch,
-an orchestrator and a spend cap. Driving the Agent SDK in it and streaming the
-output back is the next piece of work.
+Creating one reserves a worktree, a branch, an orchestrator and a spend cap.
+Each message you send runs a turn of the Agent SDK in that worktree, streamed
+back to the web app (and to the session's Telegram topic, if it has one) as it
+happens.
 
 ## SSH keys
 

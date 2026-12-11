@@ -1,0 +1,23 @@
+---
+interface Props {
+  size?: number
+  class?: string
+}
+const { size = 28, class: className = '' } = Astro.props
+---
+<span class:list={['inline-flex items-center gap-2.5', className]}>
+  <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" class="shrink-0">
+    <rect width="64" height="64" rx="16" fill="var(--color-accent)"></rect>
+    <circle cx="22" cy="27" r="6.5" fill="var(--color-accent-ink)"></circle>
+    <circle cx="42" cy="27" r="6.5" fill="var(--color-accent-ink)"></circle>
+    <rect x="25" y="40" width="14" height="5" rx="2.5" fill="var(--color-accent-ink)" class="logo-cursor"></rect>
+  </svg>
+  <span class="text-[1.1875rem] font-semibold tracking-[-0.03em] text-fg">agentoo</span>
+</span>
+
+<style>
+  /* Only blinks where the logo is hovered, so it is not a constant distraction. */
+  span:hover .logo-cursor {
+    animation: var(--animate-blink);
+  }
+</style>

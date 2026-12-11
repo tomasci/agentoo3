@@ -1,0 +1,87 @@
+---
+import PageHeader from '../components/PageHeader.astro'
+import Base from '../layouts/Base.astro'
+import { FIRST, formatDay, formatMonth, inlineMarkdown, LATEST, RELEASES } from '../lib/changelog'
+import { breadcrumbs, webPage } from '../lib/jsonld'
+import { absolute, REPO_URL } from '../lib/site'
+
+const title = 'Changelog'
+const description = `Every agentoo release, newest first: ${RELEASES.length} releases since ${formatMonth(FIRST.date)}. Latest: v${LATEST.version} on ${formatDay(LATEST.date)}.`
+
+const KIND_TONE: Record<string, string> = {
+  New: 'bg-accent-soft text-accent',
+  Improved: 'bg-info/10 text-info',
+  Fixed: 'bg-warn/10 text-warn',
+}
+
+// Group by month so a long history stays scannable.
+const months = new Map<string, typeof RELEASES>()
+for (const r of RELEASES) {
+  const key = r.date.slice(0, 7)
+  months.set(key, [...(months.get(key) ?? []), r])
+}
+
+const jsonLd = [
+  webPage(Astro.site, '/changelog/', `${title} · agentoo`, description),
+  breadcrumbs(Astro.site, [{ name: 'Changelog', path: '/changelog/' }]),
+  {
+    '@type': 'ItemList',
+    name: 'agentoo releases',
+    numberOfItems: RELEASES.length,
+    itemListElement: RELEASES.slice(0, 20).map((r, i) => ({
+      '@type': 'ListItem',
+      position: i + 1,
+      url: `${absolute('/changelog/', Astro.site)}#v${r.version}`,
+      name: `agentoo ${r.version} (${r.date})`,
+    })),
+  },
+]
+---
+<Base title={title} description={description} og="changelog" jsonLd={jsonLd}>
+  <PageHeader
+    eyebrow="Changelog"
+    title={`${RELEASES.length} releases and counting.`}
+    lede="The same list agentoo’s What’s new screen shows after each update, newest first."
+    crumb="Changelog"
+  >
+    <p class="mt-6 text-sm text-faint">
+      Also on GitHub in <a href={`${REPO_URL}/blob/main/CHANGELOG.md`} class="underline decoration-line-strong underline-offset-4 hover:text-fg">English</a>
+      and <a href={`${REPO_URL}/blob/main/CHANGELOG.ru.md`} class="underline decoration-line-strong underline-offset-4 hover:text-fg" hreflang="ru">Russian</a>.
+    </p>
+  </PageHeader>
+
+  <div class="container-page py-14">
+    <div class="max-w-3xl">
+    {
+      [...months].map(([month, releases]) => (
+        <section aria-labelledby={`m-${month}`} class="mb-16">
+          <h2 id={`m-${month}`} class="sticky top-16 z-10 -mx-2 bg-bg/90 px-2 py-3 font-mono text-xs uppercase tracking-wider text-faint backdrop-blur">
+            {formatMonth(`${month}-01`)}
+          </h2>
+          <ol class="mt-2 space-y-10 border-l border-line pl-6 sm:pl-8">
+            {releases.map((r) => (
+              <li id={`v${r.version}`} class="relative scroll-mt-28">
+                <span class="absolute -left-[1.85rem] top-2 size-2.5 rounded-full border-2 border-bg bg-line-strong sm:-left-[2.35rem]" aria-hidden="true" />
+                <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <h3 class="font-mono text-base font-semibold text-fg">
+                    <a href={`#v${r.version}`} class="hover:text-accent">{r.version}</a>
+                  </h3>
+                  <time datetime={r.date} class="font-mono text-xs text-faint">{formatDay(r.date)}</time>
+                </div>
+                {r.sections.map((s) => (
+                  <div class="mt-4">
+                    <span class:list={['inline-block rounded-full px-2 py-0.5 font-mono text-[0.6875rem]', KIND_TONE[s.kind] ?? 'bg-white/[0.06] text-muted']}>{s.kind}</span>
+                    <ul class="prose-page mt-3 space-y-2 !text-[0.9375rem]">
+                      {s.items.map((item) => <li set:html={inlineMarkdown(item, REPO_URL)} />)}
+                    </ul>
+                  </div>
+                ))}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ))
+    }
+    </div>
+  </div>
+</Base>

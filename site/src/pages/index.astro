@@ -1,0 +1,554 @@
+---
+import AppMockup from '../components/AppMockup.astro'
+import CopyCommand from '../components/CopyCommand.astro'
+import Icon, { type IconName } from '../components/Icon.astro'
+import InstallerReplay from '../components/InstallerReplay.astro'
+import PhoneMockup from '../components/PhoneMockup.astro'
+import TeamDiagram from '../components/TeamDiagram.astro'
+import Base from '../layouts/Base.astro'
+import { FIRST, formatDay, formatMonth, headline, LATEST, RELEASES } from '../lib/changelog'
+import { FAQ } from '../lib/faq'
+import { BUILT_WITH } from '../lib/git-stats'
+import { faqPage, webPage } from '../lib/jsonld'
+import { DEFINITION, DESCRIPTION, href, INSTALL_COMMAND, REPO_URL } from '../lib/site'
+
+const title = 'agentoo: self-hosted AI coding agents on your own server'
+
+const stats = [
+  { value: '1', unit: 'command', label: 'from bare Ubuntu to a working team' },
+  { value: '6', unit: 'agents', label: 'in the starter team, plus one that works solo' },
+  { value: String(RELEASES.length), unit: 'releases', label: `since ${formatMonth(FIRST.date)}` },
+  { value: '1', unit: 'public port', label: 'WireGuard. Everything else is private.' },
+]
+
+const features: {
+  icon: IconName
+  title: string
+  body: string
+  visual?: 'worktrees' | 'backups'
+}[] = [
+  {
+    icon: 'branch',
+    title: 'Parallel sessions, isolated worktrees',
+    body: 'Every session gets its own git worktree and branch, so two agents never trip over each other’s files. Run several on one project, and sessions in different projects at the same time.',
+    visual: 'worktrees',
+  },
+  {
+    icon: 'message',
+    title: 'Auto, Code or Talk',
+    body: 'Auto reads each message and decides whether the agent may change files or should only answer. When unsure, it answers.',
+  },
+  {
+    icon: 'ticket',
+    title: 'Jira, with you in the loop',
+    body: 'Attach tasks to any message. The agent creates, comments, assigns and moves tasks; new tasks and comments wait as drafts until you press Create.',
+  },
+  {
+    icon: 'clock',
+    title: 'Automations',
+    body: 'A schedule and a prompt. Each run starts its own session: “weekdays at 07:00, run the test suite and fix what broke”.',
+  },
+  {
+    icon: 'bulb',
+    title: 'Ideas canvas',
+    body: 'Lay ideas out on a canvas, turn one into a prompt, and hand it to an autonomous session.',
+  },
+  {
+    icon: 'refresh',
+    title: 'Session learning',
+    body: 'Reviews recent sessions and proposes changes to your agents and skills as diffs you apply or reject.',
+  },
+  {
+    icon: 'code',
+    title: 'An editor per session',
+    body: 'VS Code in the browser (code-server), scoped to that session’s worktree, with no network port of its own.',
+  },
+  {
+    icon: 'box',
+    title: 'Docker, ports, env files',
+    body: 'Detect a project’s compose stack, run it, stream logs. Env files are copied into every new worktree.',
+  },
+  {
+    icon: 'gauge',
+    title: 'Usage and spend caps',
+    body: 'See your Claude plan limits and what is using them. Every session carries its own budget.',
+  },
+  {
+    icon: 'database',
+    title: 'Backups and updates',
+    body: 'A database dump every day at 02:30 UTC, the newest five kept, written so a file with a backup’s name is always complete. New releases show up in the notification bell within the hour.',
+    visual: 'backups',
+  },
+]
+
+const extras = [
+  'Works on phones and tablets',
+  'English and Russian interface',
+  'SSH deploy keys made in the app',
+  'Compact a long session into a fresh one',
+  'Export a transcript as JSON',
+  'Per-project git identity',
+  'Markdown library of agents and skills',
+  'Live CPU, RAM and disk in the status bar',
+]
+
+const ports = [
+  { port: '41641/udp', from: 'anywhere', why: 'Tailscale WireGuard, the only way in', open: true },
+  { port: 'SSH', from: 'tailnet only', why: 'moves onto the VPN once Tailscale is connected' },
+  { port: 'Web app, API', from: 'tailnet only', why: 'the firewall allows them on tailscale0 only' },
+  { port: 'PostgreSQL, Redis', from: 'nowhere', why: 'loopback only, both password-protected' },
+]
+
+const recent = RELEASES.slice(0, 5)
+
+const jsonLd = [
+  webPage(Astro.site, '/', title, DESCRIPTION, { '@type': ['WebPage', 'CollectionPage'] }),
+  faqPage(Astro.site, '/', FAQ),
+]
+---
+<Base
+  title={title}
+  exactTitle
+  description={DESCRIPTION}
+  og="home"
+  ogAlt="agentoo: your own AI engineering team, on your own server. One command."
+  jsonLd={jsonLd}
+>
+  <!-- ───────────────────────── hero ───────────────────────── -->
+  <section class="hero relative isolate overflow-hidden pt-14 sm:pt-20">
+    <div class="hero-bg" aria-hidden="true"></div>
+    <div class="container-page relative text-center">
+      <a
+        href={href(`/changelog/#v${LATEST.version}`)}
+        class="group mx-auto inline-flex max-w-full items-center gap-2 rounded-full border border-line-strong bg-surface/70 py-1 pl-1 pr-3 text-xs text-muted backdrop-blur transition-colors hover:border-accent/50 hover:text-fg sm:text-sm"
+      >
+        <span class="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 font-mono text-accent">v{LATEST.version}</span>
+        <span class="truncate">{headline(LATEST)}</span>
+        <Icon name="arrow" size={14} class="shrink-0 transition-transform group-hover:translate-x-0.5" />
+      </a>
+
+      <h1 class="mx-auto mt-7 max-w-6xl text-[clamp(2.5rem,1.4rem+5vw,4.5rem)] font-[680] leading-[0.98] tracking-[-0.045em] text-balance">
+        Your own AI engineering team.
+        <span class="hero-gradient">On your own server.</span>
+      </h1>
+
+      <p class="lede mx-auto mt-6 max-w-2xl sm:text-xl sm:leading-8">
+        One command turns a bare Ubuntu box into a private workspace where a team of
+        Claude Code agents plans, builds and tests your code in parallel, from your
+        browser or your phone.
+      </p>
+
+      <div id="install" class="mx-auto mt-9 max-w-[61rem]">
+        <CopyCommand command={INSTALL_COMMAND} />
+        <p class="mt-3 text-xs text-faint sm:text-sm">
+          Ubuntu 22.04+ · x86_64 or arm64 · 4 GB RAM · your Claude plan or API key ·
+          <a href={href('/install/#read-first')} class="underline decoration-line-strong underline-offset-4 hover:text-fg">read it first</a>
+        </p>
+      </div>
+
+      <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+        <a href={href('/install/')} class="btn btn-primary">Install guide <Icon name="arrow" size={16} /></a>
+        <a href={REPO_URL} class="btn btn-ghost"><Icon name="github" size={17} /> View the source</a>
+      </div>
+    </div>
+
+    <div class="container-page relative mt-16 sm:mt-20">
+      <div class="hero-shot mx-auto max-w-5xl">
+        <AppMockup />
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── definition + stats ───────────────────────── -->
+  <section class="container-page mt-24 sm:mt-28" aria-labelledby="what-heading">
+    <h2 id="what-heading" class="sr-only">What agentoo is</h2>
+    <p class="mx-auto max-w-3xl text-center text-xl leading-relaxed text-muted sm:text-2xl sm:leading-relaxed" data-reveal>
+      <strong class="font-semibold text-fg">{DEFINITION.split(' is ')[0]}</strong> is {DEFINITION.split(' is ').slice(1).join(' is ')}
+    </p>
+    <dl class="mt-14 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-line bg-line lg:grid-cols-4" data-reveal>
+      {
+        stats.map((s) => (
+          <div class="flex flex-col gap-1 bg-bg p-6">
+            <dt class="order-2 text-sm text-muted">{s.label}</dt>
+            <dd class="order-1 flex items-baseline gap-2">
+              <span class="text-4xl font-semibold tracking-tight text-fg">{s.value}</span>
+              <span class="font-mono text-xs uppercase tracking-wider text-accent">{s.unit}</span>
+            </dd>
+          </div>
+        ))
+      }
+    </dl>
+  </section>
+
+  <!-- ───────────────────────── how it works ───────────────────────── -->
+  <section id="how-it-works" class="container-page mt-32 sm:mt-40" aria-labelledby="how-heading">
+    <div class="grid grid-cols-1 items-center gap-12 lg:grid-cols-[1fr_1.15fr] lg:gap-16">
+      <div>
+        <p class="eyebrow">How it works</p>
+        <h2 id="how-heading" class="h-section mt-4">From a bare server to a working team in one sitting.</h2>
+        <ol class="mt-10 space-y-8">
+          <li class="flex gap-4">
+            <span class="grid size-8 shrink-0 place-items-center rounded-full border border-accent/40 font-mono text-sm text-accent">1</span>
+            <div>
+              <h3 class="font-semibold text-fg">Run one command</h3>
+              <p class="mt-1.5 leading-relaxed text-muted">
+                The installer sets up 19 steps: Claude Code, PostgreSQL with pgvector, Redis,
+                Tailscale, Docker, nginx, the app and a firewall that runs last. It is idempotent:
+                the same command updates it later.
+              </p>
+            </div>
+          </li>
+          <li class="flex gap-4">
+            <span class="grid size-8 shrink-0 place-items-center rounded-full border border-accent/40 font-mono text-sm text-accent">2</span>
+            <div>
+              <h3 class="font-semibold text-fg">Connect Claude</h3>
+              <p class="mt-1.5 leading-relaxed text-muted">
+                Run <code class="kbd">claude setup-token</code> on your laptop and paste the token into
+                the server’s <code class="kbd">.env</code>, or use an Anthropic API key.
+              </p>
+            </div>
+          </li>
+          <li class="flex gap-4">
+            <span class="grid size-8 shrink-0 place-items-center rounded-full border border-accent/40 font-mono text-sm text-accent">3</span>
+            <div>
+              <h3 class="font-semibold text-fg">Open it on your tailnet</h3>
+              <p class="mt-1.5 leading-relaxed text-muted">
+                Add a project by cloning a repository, adopting a folder or starting fresh. Pick an
+                orchestrator, describe the work, and watch the team go.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+      <InstallerReplay />
+    </div>
+  </section>
+
+  <!-- ───────────────────────── team ───────────────────────── -->
+  <section id="team" class="container-page mt-32 sm:mt-40" aria-labelledby="team-heading">
+    <div class="mx-auto max-w-3xl text-center">
+      <p class="eyebrow">The team</p>
+      <h2 id="team-heading" class="h-section mt-4">A team, not a chatbot.</h2>
+      <p class="lede mx-auto mt-5 max-w-2xl">
+        An orchestrator leads a roster with clear lanes. Planners only read, implementers write,
+        and the tester owns tests but never the code under test, so
+        <strong class="font-medium text-fg">the agent that wrote a change is never the one who certifies it.</strong>
+      </p>
+    </div>
+    <div class="mt-14"><TeamDiagram /></div>
+    <p class="mx-auto mt-10 max-w-2xl text-center text-sm leading-relaxed text-faint">
+      Agents, skills and prompts are plain Markdown in a shared library. Edit them, add your own,
+      pick which ones each project uses, or use <span class="font-mono text-muted">global</span>, which works alone for jobs that do not need a team.
+    </p>
+  </section>
+
+  <!-- ───────────────────────── features ───────────────────────── -->
+  <section id="features" class="container-page mt-32 sm:mt-40" aria-labelledby="features-heading">
+    <div class="max-w-2xl">
+      <p class="eyebrow">Features</p>
+      <h2 id="features-heading" class="h-section mt-4">Everything around the agent, already built.</h2>
+      <p class="lede mt-5">
+        Claude Code is the engine. agentoo is the workshop: projects, sessions, schedules, review
+        and the infrastructure an agent needs to actually run your code.
+      </p>
+    </div>
+    <ul class="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {
+        features.map((f) => (
+          <li class:list={['card group p-6 transition-colors hover:border-line-strong', f.visual && 'sm:col-span-2']} data-reveal>
+            <span class="grid size-10 place-items-center rounded-xl border border-line-strong bg-white/[0.03] text-accent">
+              <Icon name={f.icon} size={20} />
+            </span>
+            <h3 class="mt-5 font-semibold text-fg">{f.title}</h3>
+            <p class="mt-2 leading-relaxed text-muted">{f.body}</p>
+            {f.visual === 'worktrees' && (
+              <div class="mt-6 space-y-2 font-mono text-xs" aria-hidden="true">
+                {[
+                  ['agentoo/s-7f3a2c91', 'CSV export for reports', 'done', 'text-ok'],
+                  ['agentoo/s-1b9e04d7', 'Fix flaky checkout test', 'running', 'text-accent'],
+                  ['agentoo/s-c4d05a18', 'Weekly dependency check', 'scheduled', 'text-info'],
+                ].map(([branch, name, state, tone]) => (
+                  <div class="flex items-center gap-3 rounded-lg border border-line bg-black/20 px-3 py-2">
+                    <Icon name="branch" size={14} class="shrink-0 text-faint" />
+                    <span class="hidden text-faint sm:inline">{branch}</span>
+                    <span class="min-w-0 flex-1 truncate text-muted">{name}</span>
+                    <span class={tone}>{state}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {f.visual === 'backups' && (
+              <div class="mt-6 overflow-hidden rounded-lg border border-line bg-black/20 font-mono text-xs" aria-hidden="true">
+                <div class="border-b border-line px-3 py-2 text-faint">/opt/agentoo/backups</div>
+                {['20261211T023000Z', '20261210T023000Z', '20261209T023000Z'].map((stamp, i) => (
+                  <div class="flex items-center gap-3 px-3 py-1.5">
+                    <span class="text-faint">-rw-------</span>
+                    <span class="min-w-0 flex-1 truncate text-muted">agentoo-{stamp}.dump</span>
+                    {i === 0 && <span class="text-ok">newest</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </li>
+        ))
+      }
+    </ul>
+    <ul class="mt-8 flex flex-wrap gap-2" aria-label="Also included">
+      {extras.map((e) => <li class="rounded-full border border-line px-3 py-1.5 text-sm text-muted">{e}</li>)}
+    </ul>
+  </section>
+
+  <!-- ───────────────────────── telegram ───────────────────────── -->
+  <section id="telegram" class="mt-32 sm:mt-40" aria-labelledby="telegram-heading">
+    <div class="container-page">
+      <div class="card relative overflow-hidden px-6 py-14 sm:px-12 lg:py-20">
+        <div class="tg-glow" aria-hidden="true"></div>
+        <div class="relative grid grid-cols-1 items-center gap-14 lg:grid-cols-[1.1fr_1fr]">
+          <div>
+            <p class="eyebrow">Telegram</p>
+            <h2 id="telegram-heading" class="h-section mt-4">Ship from your phone.</h2>
+            <p class="lede mt-5">
+              Every session is a topic in your chat with the bot. Send a message, a screenshot or a
+              log file, and watch the agent’s plan and steps update live. Stop a turn with one tap.
+              Approve the Jira drafts it prepares without opening a laptop.
+            </p>
+            <ul class="mt-8 space-y-3 text-muted">
+              {[
+                'Auto, Code and Talk per topic, with /auto, /code and /talk',
+                'Photos and files up to 20 MB go straight to the session',
+                'The whole app opens as a Telegram Mini App',
+                'Only Telegram users on your allowlist can use it',
+                'Polls Telegram outbound, so it opens no port',
+              ].map((item) => (
+                <li class="flex gap-3">
+                  <Icon name="check" size={18} class="mt-0.5 shrink-0 text-accent" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <a href={href('/telegram/')} class="btn btn-ghost mt-9">How the bot works <Icon name="arrow" size={16} /></a>
+          </div>
+          <PhoneMockup />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── security ───────────────────────── -->
+  <section id="security" class="container-page mt-32 sm:mt-40" aria-labelledby="security-heading">
+    <div class="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-16">
+      <div>
+        <p class="eyebrow">Security</p>
+        <h2 id="security-heading" class="h-section mt-4">Private by default. Nothing to lock down later.</h2>
+        <p class="lede mt-5">
+          The firewall runs last, once every port is known, and publishes nothing but a way into
+          your VPN. Agents run with real power, so the rest of the system assumes they might
+          misbehave.
+        </p>
+        <ul class="mt-8 space-y-4 text-muted">
+          {[
+            ['Non-root by design.', 'Services and every agent run as a dedicated agentoo account.'],
+            ['Secrets stay out of reach.', 'Sessions never receive agentoo’s own database or Redis passwords.'],
+            ['Guard rails in the database.', 'One command cannot delete the data of more than one project.'],
+            ['Docker cannot punch holes.', 'Published container ports are kept off the public interface.'],
+            ['Keys never leave the box.', 'No API response contains a private deploy key.'],
+          ].map(([lead, rest]) => (
+            <li class="flex gap-3">
+              <Icon name="shield" size={18} class="mt-0.5 shrink-0 text-accent" />
+              <span><strong class="font-medium text-fg">{lead}</strong> {rest}</span>
+            </li>
+          ))}
+        </ul>
+        <a href={href('/security/')} class="btn btn-ghost mt-9">Read the security model <Icon name="arrow" size={16} /></a>
+      </div>
+
+      <div class="card self-center overflow-hidden" data-reveal>
+        <div class="flex items-center justify-between border-b border-line px-5 py-3.5">
+          <span class="font-mono text-xs text-muted">What gets exposed</span>
+          <span class="inline-flex items-center gap-1.5 font-mono text-xs text-ok"><span class="size-1.5 rounded-full bg-ok"></span>ufw active</span>
+        </div>
+        <table class="w-full text-left text-sm">
+          <thead class="sr-only">
+            <tr><th scope="col">Port</th><th scope="col">Reachable from</th><th scope="col">Why</th></tr>
+          </thead>
+          <tbody>
+            {ports.map((p) => (
+              <tr class="border-b border-line last:border-0">
+                <th scope="row" class="w-[38%] px-5 py-4 align-top font-mono text-[0.8125rem] font-medium text-fg">{p.port}</th>
+                <td class="px-5 py-4 align-top">
+                  <span class:list={[
+                    'inline-block rounded-full px-2 py-0.5 font-mono text-xs',
+                    p.open ? 'bg-accent-soft text-accent' : p.from === 'nowhere' ? 'bg-white/[0.06] text-muted' : 'bg-info/10 text-info',
+                  ]}>{p.from}</span>
+                  <p class="mt-1.5 text-[0.8125rem] leading-snug text-faint">{p.why}</p>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── bring your own claude ───────────────────────── -->
+  <section class="container-page mt-32 sm:mt-40" aria-labelledby="claude-heading">
+    <div class="mx-auto max-w-2xl text-center">
+      <p class="eyebrow">Pricing</p>
+      <h2 id="claude-heading" class="h-section mt-4">Free. Bring your own Claude.</h2>
+      <p class="lede mt-5">
+        agentoo has no account, no subscription and no fee on top. You pay for your server and for
+        Claude, the way you already do.
+      </p>
+    </div>
+    <div class="mx-auto mt-12 grid max-w-4xl grid-cols-1 gap-4 md:grid-cols-2">
+      <div class="card p-7" data-reveal>
+        <h3 class="font-semibold text-fg">A Claude subscription</h3>
+        <p class="mt-2 text-sm text-muted">Pro, Max, Team or Enterprise</p>
+        <p class="mt-5 leading-relaxed text-muted">
+          Run <code class="kbd">claude setup-token</code> on your laptop. It mints a one-year token;
+          paste it into the server’s <code class="kbd">.env</code>.
+        </p>
+      </div>
+      <div class="card p-7" data-reveal>
+        <h3 class="font-semibold text-fg">An Anthropic API key</h3>
+        <p class="mt-2 text-sm text-muted">Pay as you go, from the Console</p>
+        <p class="mt-5 leading-relaxed text-muted">
+          Create a key at platform.claude.com and add it as <code class="kbd">ANTHROPIC_API_KEY</code>.
+          Every session’s spend cap keeps a runaway turn in check.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── changelog ───────────────────────── -->
+  <section class="container-page mt-32 sm:mt-40" aria-labelledby="shipping-heading">
+    <div class="flex flex-wrap items-end justify-between gap-6">
+      <div class="max-w-2xl">
+        <p class="eyebrow">Changelog</p>
+        <h2 id="shipping-heading" class="h-section mt-4">{RELEASES.length} releases in {Math.max(1, Math.round((Date.parse(LATEST.date) - Date.parse(FIRST.date)) / 86_400_000 / 7))} weeks.</h2>
+        {BUILT_WITH && (
+          <p class="lede mt-5">
+            Built with itself: {BUILT_WITH.fromSessions} of its {BUILT_WITH.merged} merged pull requests came from agentoo sessions.
+          </p>
+        )}
+      </div>
+      <a href={href('/changelog/')} class="btn btn-ghost">Full changelog <Icon name="arrow" size={16} /></a>
+    </div>
+    <ol class="mt-10 divide-y divide-line overflow-hidden rounded-2xl border border-line">
+      {
+        recent.map((r) => (
+          <li>
+            <a href={href(`/changelog/#v${r.version}`)} class="flex flex-col gap-1 px-5 py-4 transition-colors hover:bg-white/[0.03] sm:flex-row sm:items-center sm:gap-6">
+              <span class="w-20 shrink-0 font-mono text-sm text-accent">{r.version}</span>
+              <span class="min-w-0 flex-1 text-muted sm:truncate">{headline(r)}</span>
+              <time datetime={r.date} class="shrink-0 font-mono text-xs text-faint">{formatDay(r.date)}</time>
+            </a>
+          </li>
+        ))
+      }
+    </ol>
+  </section>
+
+  <!-- ───────────────────────── faq ───────────────────────── -->
+  <section id="faq" class="container-page mt-32 sm:mt-40" aria-labelledby="faq-heading">
+    <div class="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_2fr] lg:gap-16">
+      <div>
+        <p class="eyebrow">FAQ</p>
+        <h2 id="faq-heading" class="h-section mt-4">Questions, answered.</h2>
+        <p class="mt-5 text-muted">
+          Something missing? <a href={`${REPO_URL}/issues`} class="text-fg underline decoration-accent underline-offset-4">Open an issue</a>.
+        </p>
+      </div>
+      <div class="divide-y divide-line border-y border-line">
+        {
+          FAQ.map((item, i) => (
+            <details class="faq group" open={i === 0}>
+              <summary class="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-left font-medium text-fg">
+                <h3>{item.q}</h3>
+                <span class="grid size-7 shrink-0 place-items-center rounded-full border border-line-strong text-muted transition-transform group-open:rotate-45" aria-hidden="true">+</span>
+              </summary>
+              <p class="max-w-2xl pb-6 leading-relaxed text-muted">{item.a}</p>
+            </details>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── final cta ───────────────────────── -->
+  <section class="container-page mt-32 sm:mt-40" aria-labelledby="cta-heading">
+    <div class="cta relative isolate overflow-hidden rounded-3xl border border-line-strong px-6 py-16 text-center sm:px-12 sm:py-24">
+      <div class="cta-bg" aria-hidden="true"></div>
+      <h2 id="cta-heading" class="h-section mx-auto max-w-3xl">Your team is one command away.</h2>
+      <p class="lede mx-auto mt-5 max-w-xl">Paste it into a fresh Ubuntu server. Come back to a workspace.</p>
+      <div class="mx-auto mt-10 max-w-[61rem]"><CopyCommand command={INSTALL_COMMAND} /></div>
+      <div class="mt-8 flex flex-wrap justify-center gap-3">
+        <a href={href('/install/')} class="btn btn-primary">Read the install guide <Icon name="arrow" size={16} /></a>
+        <a href={REPO_URL} class="btn btn-ghost"><Icon name="github" size={17} /> Star on GitHub</a>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero-bg {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background:
+      radial-gradient(60rem 30rem at 50% -8rem, oklch(0.89 0.2 128 / 0.16), transparent 70%),
+      radial-gradient(40rem 24rem at 85% 30rem, oklch(0.8 0.12 225 / 0.07), transparent 70%);
+  }
+  .hero-bg::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(to right, oklch(1 0 0 / 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, oklch(1 0 0 / 0.045) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: radial-gradient(ellipse 70% 55% at 50% 0%, black 30%, transparent 75%);
+  }
+  .hero-gradient {
+    display: block;
+    background: linear-gradient(100deg, var(--color-fg) 10%, var(--color-accent) 55%, oklch(0.85 0.13 190) 95%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .hero-shot {
+    perspective: 1800px;
+  }
+  .hero-shot > :global(*) {
+    transform: rotateX(8deg) scale(0.98);
+    transform-origin: 50% 0;
+    transition: transform 900ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    mask-image: linear-gradient(to bottom, black 82%, transparent);
+  }
+  .hero-shot:hover > :global(*) {
+    transform: rotateX(0deg) scale(1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero-shot > :global(*) {
+      transform: none;
+    }
+  }
+  .tg-glow {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(36rem 24rem at 85% 50%, oklch(0.65 0.13 240 / 0.18), transparent 70%),
+      radial-gradient(30rem 20rem at 0% 0%, oklch(0.89 0.2 128 / 0.07), transparent 70%);
+  }
+  .cta-bg {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background:
+      radial-gradient(50rem 22rem at 50% 120%, oklch(0.89 0.2 128 / 0.22), transparent 70%),
+      linear-gradient(180deg, oklch(1 0 0 / 0.02), transparent);
+  }
+  .faq summary::-webkit-details-marker {
+    display: none;
+  }
+</style>

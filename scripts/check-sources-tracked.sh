@@ -13,7 +13,7 @@ set -Eeuo pipefail
 
 cd -- "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
-SOURCE_DIRS=(frontend/src backend/src)
+SOURCE_DIRS=(frontend/src backend/src site/src)
 
 # Output that is generated at install time and ignored on purpose. Anything else
 # under a source directory being ignored is the bug this script exists for.
@@ -39,6 +39,7 @@ fi
 REQUIRED_TRACKED=(
   frontend/bun.lock
   backend/bun.lock
+  site/bun.lock
   frontend/kubb.config.ts
   backend/src/openapi.ts
 )

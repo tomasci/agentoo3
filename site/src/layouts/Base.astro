@@ -1,0 +1,161 @@
+---
+import geistMonoLatin from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url'
+import geistLatin from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url'
+import Footer from '../components/Footer.astro'
+import Header from '../components/Header.astro'
+import { COLORS } from '../lib/brand'
+import { graph, type JsonLdNode } from '../lib/jsonld'
+import { absolute, AUTHOR, href, NAME } from '../lib/site'
+import '../styles/global.css'
+
+interface Props {
+  /** The page's own title; the site name is appended unless `exactTitle`. */
+  title: string
+  exactTitle?: boolean
+  description: string
+  /** Name of the generated social image, see pages/og/[slug].png.ts. */
+  og?: string
+  ogAlt?: string
+  type?: 'website' | 'article'
+  jsonLd?: JsonLdNode[]
+  noindex?: boolean
+}
+
+const {
+  title,
+  exactTitle = false,
+  description,
+  og = 'home',
+  ogAlt,
+  type = 'website',
+  jsonLd = [],
+  noindex = false,
+} = Astro.props
+
+const fullTitle = exactTitle ? title : `${title} · ${NAME}`
+const canonical = new URL(Astro.url.pathname, Astro.site).toString()
+const ogImage = absolute(`/og/${og}.png`, Astro.site)
+const structured = graph(Astro.site, jsonLd)
+---
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <meta
+      name="robots"
+      content={noindex ? 'noindex, follow' : 'index, follow, max-image-preview:large, max-snippet:-1'}
+    />
+    <meta name="author" content={AUTHOR.name} />
+    <meta name="generator" content={Astro.generator} />
+    <meta name="theme-color" content={COLORS.bg} />
+    <meta name="color-scheme" content="dark" />
+
+    <link rel="icon" href={href('/favicon.svg')} type="image/svg+xml" />
+    <link rel="icon" href={href('/favicon-32.png')} sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href={href('/apple-touch-icon.png')} />
+    <link rel="manifest" href={href('/site.webmanifest')} />
+    <link rel="sitemap" type="application/xml" href={href('/sitemap-index.xml')} />
+    <link rel="alternate" type="text/plain" title="agentoo for language models" href={href('/llms.txt')} />
+
+    <link rel="preload" href={geistLatin} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={geistMonoLatin} as="font" type="font/woff2" crossorigin />
+
+    <meta property="og:type" content={type} />
+    <meta property="og:site_name" content={NAME} />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogAlt ?? fullTitle} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={ogAlt ?? fullTitle} />
+
+    <script type="application/ld+json" set:html={JSON.stringify(structured)} />
+
+    <!-- Opts the page into reveal-on-scroll only when scripts run, so content
+         is never left invisible for a reader or crawler without JavaScript. -->
+    <script is:inline>document.documentElement.classList.add('js')</script>
+  </head>
+  <body class="min-h-dvh overflow-x-clip">
+    <a
+      href="#main"
+      class="sr-only z-[100] rounded-md bg-accent px-4 py-2 font-medium text-accent-ink focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+    >Skip to content</a>
+    <Header />
+    <main id="main">
+      <slot />
+    </main>
+    <Footer />
+
+    <script>
+      // Copy buttons: any element with data-copy puts its value on the clipboard.
+      for (const button of document.querySelectorAll<HTMLElement>('[data-copy]')) {
+        button.addEventListener('click', async () => {
+          const text = button.dataset.copy ?? ''
+          try {
+            await navigator.clipboard.writeText(text)
+          } catch {
+            // Clipboard API refused (insecure context, permissions): fall back
+            // to selecting the text so a manual copy is one keystroke away.
+            const code = button.parentElement?.querySelector('code')
+            if (code) window.getSelection()?.selectAllChildren(code)
+            return
+          }
+          const idle = button.querySelector<HTMLElement>('[data-copy-idle]')
+          const done = button.querySelector<HTMLElement>('[data-copy-done]')
+          if (idle && done) {
+            idle.hidden = true
+            done.hidden = false
+            window.setTimeout(() => {
+              idle.hidden = false
+              done.hidden = true
+            }, 1800)
+          }
+        })
+      }
+
+      // Reveal on scroll. Elements marked data-reveal start shown in CSS unless
+      // html.js is set, so this only ever adds motion, never hides content.
+      const reveal = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue
+            entry.target.setAttribute('data-shown', '')
+            reveal.unobserve(entry.target)
+          }
+        },
+        { rootMargin: '0px 0px -10% 0px' },
+      )
+      for (const el of document.querySelectorAll('[data-reveal]')) reveal.observe(el)
+    </script>
+  </body>
+</html>
+
+<style is:global>
+  html.js [data-reveal]:not([data-shown]) {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  [data-reveal] {
+    transition:
+      opacity 700ms cubic-bezier(0.2, 0.7, 0.2, 1),
+      transform 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html.js [data-reveal]:not([data-shown]) {
+      opacity: 1;
+      transform: none;
+    }
+  }
+</style>

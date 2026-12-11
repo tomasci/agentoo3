@@ -1,0 +1,122 @@
+---
+import PageHeader from '../components/PageHeader.astro'
+import Toc from '../components/Toc.astro'
+import Base from '../layouts/Base.astro'
+import { breadcrumbs, webPage } from '../lib/jsonld'
+import { href, REPO_URL } from '../lib/site'
+
+const title = 'Security: private by default'
+const description =
+  'How agentoo stays private: only WireGuard is reachable from the internet, agents run as a non-root account away from agentoo’s secrets, and backups run daily.'
+
+const toc = [
+  { id: 'model', label: 'The model' },
+  { id: 'exposed', label: 'What gets exposed' },
+  { id: 'ssh', label: 'SSH and the VPN' },
+  { id: 'docker', label: 'Docker and the firewall' },
+  { id: 'agents', label: 'What agents can reach' },
+  { id: 'data', label: 'Your data' },
+  { id: 'telegram', label: 'Telegram' },
+  { id: 'backups', label: 'Backups' },
+]
+
+const jsonLd = [
+  webPage(Astro.site, '/security/', title, description, { '@type': ['WebPage', 'TechArticle'] }),
+  breadcrumbs(Astro.site, [{ name: 'Security', path: '/security/' }]),
+]
+---
+<Base title={title} description={description} og="security" jsonLd={jsonLd} type="article">
+  <PageHeader
+    eyebrow="Security"
+    title="Private by default, with nothing to lock down later."
+    lede="agentoo runs agents with real power on your server. So the install closes everything but a way into your VPN, and the rest of the system assumes an agent might do something it should not."
+    crumb="Security"
+  />
+
+  <div class="container-page grid grid-cols-1 gap-12 py-14 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-16">
+    <aside class="hidden lg:block"><Toc items={toc} /></aside>
+    <article class="prose-page max-w-3xl">
+      <h2 id="model" class="!mt-0">The model</h2>
+      <p>
+        An agent that has to stop and ask before every command cannot work unattended, so agents run with Claude Code's
+        permission prompts turned off. That makes the boundary the account they run as, and the network that account can
+        be reached from, rather than a prompt. agentoo draws those lines tightly:
+      </p>
+      <ul>
+        <li>The server answers only on your <strong>Tailscale</strong> network.</li>
+        <li>Agents run as a dedicated <strong>non-root</strong> account, <code>agentoo</code>. Claude Code refuses to skip permissions as root anyway.</li>
+        <li>Agents are not handed <strong>agentoo's own</strong> secrets: the installer's <code>.env</code> belongs to root (or the admin who ran the installer), not to the account agents run as, and sessions never receive the database or Redis passwords.</li>
+      </ul>
+
+      <h2 id="exposed">What gets exposed</h2>
+      <p>The firewall runs last in the install, once every port is known. Nothing is published on the public interface except a way in.</p>
+      <div class="overflow-x-auto">
+        <table>
+          <thead><tr><th scope="col">Port</th><th scope="col">Reachable from</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><td><code>41641/udp</code></td><td><strong>anywhere</strong></td><td>Tailscale's WireGuard; what makes the rest reachable</td></tr>
+            <tr><td>SSH (usually 22)</td><td>tailnet only, once Tailscale is up</td><td>rate-limited with <code>ufw limit</code> while still public</td></tr>
+            <tr><td>80, 443, API 8000, app 3000</td><td><code>tailscale0</code> only</td><td>the app is served over the tailnet</td></tr>
+            <tr><td>PostgreSQL 5432, Redis 6379</td><td>nothing: loopback only</td><td>never exposed; both need a password</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Ports 80 and 443 are closed on the public interface. If you choose to serve your own domain, nginx terminates TLS
+        on 443 for that one domain, and its DNS record points at the Tailscale address, so it is still reached over the
+        tailnet. To publish the site to the internet on purpose, set <code>UFW_PUBLIC_PORTS</code>; a port you later drop
+        from that list is closed on the next run.
+      </p>
+
+      <h2 id="ssh">SSH and the VPN</h2>
+      <p>
+        By default (<code>UFW_TAILSCALE_ONLY=auto</code>) SSH moves onto the tailnet only when Tailscale is verified
+        connected. Until then it stays public and rate-limited, so a half-provisioned server is never locked out, and the
+        next run closes it. Before cutting off a session that arrived over a public address, the installer warns and asks.
+      </p>
+
+      <h2 id="docker">Docker and the firewall</h2>
+      <p>
+        Docker inserts its own iptables rules ahead of ufw's, so a container's published port would normally be reachable
+        from every interface, the public one included. agentoo installs a <code>DOCKER-USER</code> rule set that admits
+        only the tailnet and private LAN ranges, and re-applies it after every Docker restart. A session's code editor runs
+        with no network at all and is reached only through agentoo's own proxy over a unix socket.
+      </p>
+
+      <h2 id="agents">What agents can reach</h2>
+      <ul>
+        <li>Sessions, and the git hooks and <code>docker compose</code> commands agentoo runs, do <strong>not</strong> receive agentoo's own database or Redis passwords.</li>
+        <li>PostgreSQL asks for a password on its local socket too, so a <code>psql</code> an agent starts cannot log in to agentoo's database as the account it runs under.</li>
+        <li>The database refuses a single command that would delete more than one project, the sessions, ideas or automations of more than one project, or the messages or attachments of more than one session.</li>
+        <li>A session's memory spike kills one command, not the worker: the services run with <code>OOMPolicy=continue</code>, and a session whose process was killed from outside resumes itself.</li>
+      </ul>
+
+      <h2 id="data">Your data</h2>
+      <ul>
+        <li>Projects, attachments and backups stay on your server. Uploaded files are kept in a directory only the service account can read, and the web server cannot.</li>
+        <li>Deploy keys are generated on the server, and no API response ever contains a private key.</li>
+        <li>Credentials the installer generates live in <code>/opt/agentoo/.env</code>, mode <code>0600</code>; systemd reads it as root when it starts the services.</li>
+        <li>What an agent reads goes to Anthropic as part of its conversation with Claude, as with Claude Code on a laptop. agentoo itself has no hosted service; its only call home is an hourly check of the latest version number on GitHub.</li>
+      </ul>
+
+      <h2 id="telegram">Telegram</h2>
+      <p>
+        The bot polls Telegram outbound, so it adds no open port. Only the numeric Telegram user IDs on your allowlist can
+        use it, and anyone on that list can run agents on the server, which is as good as shell access, so add only people
+        you would give an SSH login. Everyone already on the list is told when it changes. See <a href={href('/telegram/')}>the Telegram page</a>.
+      </p>
+
+      <h2 id="backups">Backups</h2>
+      <p>
+        The worker dumps the database every day at 02:30 UTC, and on start when the newest backup is over a day old. Dumps
+        are written under a temporary name and renamed only when complete, kept at mode <code>0600</code>, and the newest
+        five are kept. Older ones are deleted only after a new backup succeeds, and a run that would leave the disk too full
+        refuses. They sit on the same disk as the database, so copy them elsewhere if that disk is what you worry about.
+      </p>
+      <p>
+        The full detail, including how to restore, is in the <a href={`${REPO_URL}#backups`}>README</a>. Found a security
+        problem? <a href={`${REPO_URL}/issues`}>Open an issue</a> without the details and ask for a private channel.
+      </p>
+    </article>
+  </div>
+</Base>

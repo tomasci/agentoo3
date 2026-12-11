@@ -1,0 +1,26 @@
+---
+// A shell block with a copy button. Lines starting with "#" are comments and
+// are shown dimmed; the copy button copies the block as written.
+import Icon from './Icon.astro'
+
+interface Props {
+  code: string
+  label?: string
+}
+const { code, label = 'Copy to clipboard' } = Astro.props
+const lines = code.replace(/^\n+|\s+$/g, '').split('\n')
+---
+<div class="code-block relative my-5 overflow-hidden rounded-xl border border-line-strong bg-[oklch(0.12_0_0)]">
+  <pre class="overflow-x-auto py-4 pl-4 pr-14 font-mono text-[0.8125rem] leading-6"><code>{lines.map((line) => (
+    <span class:list={['block', line.trimStart().startsWith('#') ? 'text-faint' : 'text-fg']}>{line || ' '}</span>
+  ))}</code></pre>
+  <button
+    type="button"
+    class="absolute right-2 top-2 grid size-8 place-items-center rounded-md bg-[oklch(0.12_0_0)] text-faint shadow-[-12px_0_12px_oklch(0.12_0_0)] transition-colors hover:bg-[oklch(0.17_0_0)] hover:text-fg"
+    data-copy={lines.join('\n')}
+    aria-label={label}
+  >
+    <span data-copy-idle class="inline-flex"><Icon name="copy" size={15} /></span>
+    <span data-copy-done hidden class="inline-flex text-accent"><Icon name="check" size={15} /></span>
+  </button>
+</div>
