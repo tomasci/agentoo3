@@ -10,7 +10,7 @@ import { FIRST, formatDay, formatMonth, headline, LATEST, RELEASES } from '../li
 import { FAQ } from '../lib/faq'
 import { BUILT_WITH } from '../lib/git-stats'
 import { faqPage, webPage } from '../lib/jsonld'
-import { DEFINITION, DESCRIPTION, href, INSTALL_COMMAND, REPO_URL } from '../lib/site'
+import { DEFINITION, DESCRIPTION, href, INSTALL_COMMAND, LICENSE, REPO_URL } from '../lib/site'
 
 const title = 'agentoo: self-hosted AI coding agents on your own server'
 
@@ -418,6 +418,12 @@ const jsonLd = [
         </p>
       </div>
     </div>
+    <p class="mx-auto mt-8 max-w-2xl text-center text-sm leading-relaxed text-faint">
+      Source-available under the
+      <a href={LICENSE.url} class="text-muted underline decoration-line-strong underline-offset-4 hover:text-fg">Sustainable Use License</a>:
+      free for internal business, personal and non-commercial use, including at work. Change it and
+      share your version free of charge for non-commercial purposes; just don’t sell it.
+    </p>
   </section>
 
   <!-- ───────────────────────── changelog ───────────────────────── -->

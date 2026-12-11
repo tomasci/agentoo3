@@ -4,6 +4,9 @@ An AI system that installs onto a bare Ubuntu server with one command.
 
 Website: <https://agentoo-ai.skyparadise.org/>
 
+License: source-available under the [Sustainable Use License](LICENSE.md): free to
+use, including at work, but not to sell. See [License](#license).
+
 Targets **Ubuntu 22.04+** (developed on 26.04), `x86_64` / `aarch64`, headless.
 No desktop, and no interactive prompts required beyond one optional question at
 the very end — whether to also serve HTTPS on a domain of your own (`--yes`
@@ -1056,3 +1059,21 @@ test run.
 If the box keeps hitting this on 4GB, the honest fix is still more RAM: Claude
 Code alone asks for 4GB, so the floor of 2 concurrent sessions there is real
 contention — just recoverable contention, not an invisible hang.
+
+## License
+
+agentoo is source-available under the [Sustainable Use License 1.0](LICENSE.md).
+In short (the license text is what applies, not this summary):
+
+- **Use it freely** for your own internal business purposes, or for personal
+  and non-commercial use. Running it at work to build your company's software
+  is fine.
+- **Change it and share your version**, as long as you do so free of charge and
+  for non-commercial purposes, pass the license on with it, keep its notices,
+  and say that you changed it.
+- **Don't sell it**: no paid copies, no paid hosted service, and no paid product
+  built from it.
+
+Because it restricts selling, agentoo is not "open source" by the OSI
+definition. Third-party components it includes or installs keep their own
+licenses.

@@ -7,6 +7,7 @@ import {
   absolute,
   DEFINITION,
   INSTALL_COMMAND,
+  LICENSE,
   NAME,
   REPO,
   REPO_URL,
@@ -71,6 +72,7 @@ export function graph(site: URL | undefined, pageNodes: JsonLdNode[]) {
     featureList: FEATURES,
     image: absolute('/og/home.png', site),
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    license: LICENSE.url,
     author: { '@id': author['@id'] },
     sameAs: [REPO_URL],
     potentialAction: {
@@ -87,6 +89,7 @@ export function graph(site: URL | undefined, pageNodes: JsonLdNode[]) {
     codeRepository: REPO_URL,
     programmingLanguage: ['TypeScript', 'Bash'],
     runtimePlatform: 'Bun',
+    license: LICENSE.url,
     targetProduct: { '@id': software['@id'] },
     author: { '@id': author['@id'] },
   }
