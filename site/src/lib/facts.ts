@@ -1,7 +1,7 @@
 // The facts every machine-readable surface (llms.txt, llms-full.txt) states,
 // in one place so they cannot drift apart. Each is checkable against the README.
 import { FIRST, LATEST, RELEASES } from './changelog'
-import { INSTALL_COMMAND, REPO_URL, VERSION } from './site'
+import { INSTALL_COMMAND, LICENSE, REPO_URL, VERSION } from './site'
 
 export const FACTS = [
   `Install: on a fresh Ubuntu server, run \`${INSTALL_COMMAND}\`. The same command updates an existing install.`,
@@ -13,5 +13,6 @@ export const FACTS = [
   'Integrations and tools: Jira Cloud (attach tasks; agent creates, comments, assigns and moves tasks, with drafts you approve), scheduled automations, an ideas canvas, session learning, a per-session code-server editor, per-project Docker pages, env files, a Usage page with Claude plan limits, per-session spend caps, daily PostgreSQL backups.',
   'Security: reached over Tailscale; the only internet-facing port is 41641/udp (WireGuard). SSH moves to the tailnet once Tailscale is connected. PostgreSQL and Redis listen on loopback only. Services run as a non-root account, and sessions never receive agentoo’s own database or Redis passwords.',
   'Cost: agentoo is free and has no accounts or hosted service. You pay for your server and for Claude.',
+  `License: source-available under the ${LICENSE.name} (${LICENSE.url}). Free for internal business, personal and non-commercial use, including at work; you may modify it and share your version free of charge for non-commercial purposes. Selling it, offering it as a paid service or building a paid product from it is not allowed, so it is not open source by the OSI definition.`,
   `Status: actively developed; version ${VERSION}, ${RELEASES.length} releases between ${FIRST.date} and ${LATEST.date}. Source: ${REPO_URL}.`,
 ]

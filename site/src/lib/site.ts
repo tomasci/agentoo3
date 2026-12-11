@@ -6,6 +6,16 @@ export const REPO = 'tomasci/agentoo3'
 export const REPO_URL = `https://github.com/${REPO}`
 export const AUTHOR = { name: 'tomasci', url: 'https://github.com/tomasci' }
 
+// Source-available, not open source: the Sustainable Use License allows any
+// internal business, personal or non-commercial use, and free non-commercial
+// redistribution, but not selling it. Never call agentoo "open source" on the
+// site; the OSI definition requires allowing commercial redistribution.
+export const LICENSE = {
+  name: 'Sustainable Use License 1.0',
+  short: 'Sustainable Use License',
+  url: `${REPO_URL}/blob/main/LICENSE.md`,
+}
+
 const RAW = `https://raw.githubusercontent.com/${REPO}/main`
 
 export const INSTALL_COMMAND = `sudo bash -c "$(curl -fsSL ${RAW}/bootstrap.sh)"`

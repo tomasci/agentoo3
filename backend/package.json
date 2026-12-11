@@ -1,8 +1,9 @@
 {
   "name": "agentoo-backend",
   "private": true,
+  "license": "SEE LICENSE IN ../LICENSE.md",
   "type": "module",
-  "version": "1.5.200",
+  "version": "1.5.201",
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "dev:worker": "bun --watch src/worker.ts",

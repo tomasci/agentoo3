@@ -1,8 +1,9 @@
 {
   "name": "agentoo-frontend",
   "private": true,
+  "license": "SEE LICENSE IN ../LICENSE.md",
   "type": "module",
-  "version": "1.5.200",
+  "version": "1.5.201",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

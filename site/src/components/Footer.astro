@@ -1,6 +1,6 @@
 ---
 import { FIRST, formatMonth, RELEASES } from '../lib/changelog'
-import { AUTHOR, href, REPO_URL, TAGLINE, VERSION } from '../lib/site'
+import { AUTHOR, href, LICENSE, REPO_URL, TAGLINE, VERSION } from '../lib/site'
 import Logo from './Logo.astro'
 
 const columns = [
@@ -20,6 +20,7 @@ const columns = [
       { label: 'GitHub repository', url: REPO_URL },
       { label: 'README', url: `${REPO_URL}#readme` },
       { label: 'Issues', url: `${REPO_URL}/issues` },
+      { label: 'License', url: LICENSE.url },
       { label: 'bootstrap.sh', url: `${REPO_URL}/blob/main/bootstrap.sh` },
     ],
   },
@@ -40,6 +41,10 @@ const columns = [
       <p class="mt-4 text-sm leading-6 text-muted">{TAGLINE}</p>
       <p class="mt-4 font-mono text-xs text-faint">
         v{VERSION} · {RELEASES.length} releases since {formatMonth(FIRST.date)}
+      </p>
+      <p class="mt-2 text-xs leading-5 text-faint">
+        Free to use, including at work. Source-available under the
+        <a href={LICENSE.url} class="underline decoration-line-strong underline-offset-2 hover:text-fg">{LICENSE.short}</a>.
       </p>
     </div>
     {

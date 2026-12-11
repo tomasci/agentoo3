@@ -12,6 +12,14 @@ export const FAQ: { q: string; a: string }[] = [
     a: 'agentoo itself is free and needs no account. You pay for the server you install it on, and for Claude: either a Claude subscription (Pro, Max, Team or Enterprise) or pay-as-you-go usage with an Anthropic Console API key. Every session carries its own spend cap, and the Usage page shows your Claude plan limits and what is using them.',
   },
   {
+    q: 'Can my company use it?',
+    a: 'Yes. agentoo is free to use for your own internal business purposes, including running it at work to build your company’s software, as well as for personal and non-commercial use. It is source-available under the Sustainable Use License 1.0.',
+  },
+  {
+    q: 'Is agentoo open source?',
+    a: 'It is source-available. The code is public, and you may use it, change it, and share your own version free of charge for non-commercial purposes, as long as you keep the license and notices and mark what you changed. You may not sell agentoo, offer it as a paid service, or build a paid product from it. Because the license restricts that, agentoo is not open source by the OSI definition.',
+  },
+  {
     q: 'What server do I need?',
     a: 'A headless machine running Ubuntu 22.04 or later, x86_64 or aarch64: a VPS, a home server or a spare box. Claude Code asks for 4 GB of RAM; the installer warns below that but does not fail, and adds a swapfile when the host has none. Agents run real builds and test suites, so more memory and cores mean more sessions at once.',
   },
