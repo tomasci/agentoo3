@@ -3,11 +3,11 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'astro/config'
 
 // The full public address, path included. The Pages workflow passes the address
-// actions/configure-pages reports, so pointing a custom domain at the site in the
-// repo's Pages settings moves canonical URLs, the sitemap and social cards along
-// with it on the next deploy, without a code change. The default is what Pages
-// serves this repository at before any domain is set.
-const siteUrl = new URL(process.env.SITE_URL || 'https://tomasci.github.io/agentoo3/')
+// actions/configure-pages reports, which is the custom domain set in the repo's
+// Pages settings, so changing it there moves canonical URLs, the sitemap and
+// social cards with it on the next deploy. The default only matters for local
+// and pre-push builds, and matches what is deployed.
+const siteUrl = new URL(process.env.SITE_URL || 'https://agentoo-ai.skyparadise.org/')
 const base = siteUrl.pathname.replace(/\/+$/, '') || '/'
 
 export default defineConfig({

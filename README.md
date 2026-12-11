@@ -2,7 +2,7 @@
 
 An AI system that installs onto a bare Ubuntu server with one command.
 
-Website: <https://tomasci.github.io/agentoo3/>
+Website: <https://agentoo-ai.skyparadise.org/>
 
 Targets **Ubuntu 22.04+** (developed on 26.04), `x86_64` / `aarch64`, headless.
 No desktop, and no interactive prompts required beyond one optional question at
