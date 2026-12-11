@@ -14,7 +14,7 @@ servers are not told about a "new release" with nothing in it
 ```
 cd site
 bun install
-bun run dev        # http://localhost:4321/agentoo3/
+bun run dev        # http://localhost:4321/
 bun run build      # static output in dist/
 bun run preview    # serve dist/
 bun run check      # astro check: types, including .astro files
@@ -60,25 +60,25 @@ One-time, by a repository admin: **Settings → Pages → Build and deployment �
 Source: GitHub Actions.** After that, every push to `main` that touches the
 site deploys it, and **Actions → Website → Run workflow** deploys by hand.
 
-The site is built against the address Pages reports (`actions/configure-pages`),
-so it works at `https://tomasci.github.io/agentoo3/` and moves cleanly to a
-custom domain.
+The site is served at **https://agentoo-ai.skyparadise.org/**, the custom
+domain set in **Settings → Pages → Custom domain**. On Cloudflare, `agentoo-ai`
+is a CNAME to `tomasci.github.io`, DNS only (grey cloud), so GitHub can issue
+and renew the HTTPS certificate. `https://tomasci.github.io/agentoo3/` redirects
+there.
 
-### A custom domain (recommended)
+It is built against the address Pages reports (`actions/configure-pages`), so
+the domain lives in one place: the Pages settings. To change it:
 
-On `github.io`, the site lives under `/agentoo3/`, and crawlers only read
-`robots.txt` (and look for `llms.txt`) at the root of a host. So the ones the
-build generates are ignored until the site has a domain of its own. The sitemap
-still works if you submit it to Search Console by hand.
-
-To move it:
-
-1. Add the domain in **Settings → Pages → Custom domain**, and point DNS at
-   GitHub Pages as its docs describe.
+1. Point the new name's DNS at GitHub Pages (a CNAME to `tomasci.github.io`),
+   and set it in **Settings → Pages → Custom domain**.
 2. Re-run the workflow. Canonical URLs, the sitemap, `robots.txt`, `llms.txt`
-   and the social cards all follow the new address; nothing in the code changes.
-3. Update the website link at the top of the root `README.md` and in the
-   repository's About box.
+   and the social cards all follow the new address.
+3. Update the default in `astro.config.mjs`, the website link at the top of the
+   root `README.md`, and the repository's About box.
+
+A domain of its own also matters for crawlers: they read `robots.txt` (and look
+for `llms.txt`) only at the root of a host, so on `github.io/agentoo3/` the
+generated ones would be ignored.
 
 ## SEO and answer engines
 
