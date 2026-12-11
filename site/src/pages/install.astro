@@ -1,0 +1,219 @@
+---
+import Code from '../components/Code.astro'
+import CopyCommand from '../components/CopyCommand.astro'
+import PageHeader from '../components/PageHeader.astro'
+import Toc from '../components/Toc.astro'
+import Base from '../layouts/Base.astro'
+import { STEPS } from '../lib/installer'
+import { breadcrumbs, webPage } from '../lib/jsonld'
+import { absolute, INSTALL_COMMAND, INSTALL_READ_FIRST, REPO, REPO_URL } from '../lib/site'
+
+const title = 'Install agentoo on a bare Ubuntu server'
+const description =
+  'Install agentoo with one command on Ubuntu 22.04+: requirements, the 19 installer steps, connecting Claude, reaching it over Tailscale, and updating.'
+
+const RAW = `https://raw.githubusercontent.com/${REPO}/main`
+
+const toc = [
+  { id: 'requirements', label: 'Requirements' },
+  { id: 'install', label: 'Install' },
+  { id: 'read-first', label: 'Read it first' },
+  { id: 'steps', label: 'What the installer does' },
+  { id: 'claude', label: 'Connect Claude' },
+  { id: 'tailscale', label: 'Open it on your tailnet' },
+  { id: 'domain', label: 'Your own domain' },
+  { id: 'update', label: 'Update' },
+  { id: 'options', label: 'Useful options' },
+]
+
+const howTo = {
+  '@type': 'HowTo',
+  '@id': `${absolute('/install/', Astro.site)}#howto`,
+  name: 'Install agentoo on a bare Ubuntu server',
+  description,
+  supply: [
+    { '@type': 'HowToSupply', name: 'A server running Ubuntu 22.04 or later, x86_64 or aarch64' },
+    { '@type': 'HowToSupply', name: 'A Claude subscription or an Anthropic API key' },
+    { '@type': 'HowToSupply', name: 'A Tailscale account' },
+  ],
+  step: [
+    {
+      '@type': 'HowToStep',
+      name: 'Run the installer',
+      text: `On the server, run: ${INSTALL_COMMAND}`,
+      url: `${absolute('/install/', Astro.site)}#install`,
+    },
+    {
+      '@type': 'HowToStep',
+      name: 'Connect Claude',
+      text: 'Run claude setup-token on your laptop and add CLAUDE_CODE_OAUTH_TOKEN to /opt/agentoo/.env, or add ANTHROPIC_API_KEY instead, then restart the agentoo services.',
+      url: `${absolute('/install/', Astro.site)}#claude`,
+    },
+    {
+      '@type': 'HowToStep',
+      name: 'Open agentoo on your tailnet',
+      text: 'Join the server to your tailnet if the installer did not, then open the MagicDNS address the installer printed, for example https://agentoo.your-tailnet.ts.net/.',
+      url: `${absolute('/install/', Astro.site)}#tailscale`,
+    },
+  ],
+}
+
+const jsonLd = [
+  webPage(Astro.site, '/install/', title, description, { '@type': ['WebPage', 'TechArticle'] }),
+  breadcrumbs(Astro.site, [{ name: 'Install', path: '/install/' }]),
+  howTo,
+]
+---
+<Base title={title} description={description} og="install" jsonLd={jsonLd} type="article">
+  <PageHeader
+    eyebrow="Install guide"
+    title="Install agentoo on a bare Ubuntu server"
+    lede="One command, on a fresh box. It takes the server from nothing to a running agentoo, and the same command updates it later."
+    crumb="Install"
+  >
+    <div class="mt-9 max-w-[61rem]"><CopyCommand command={INSTALL_COMMAND} /></div>
+  </PageHeader>
+
+  <div class="container-page grid grid-cols-1 gap-12 py-14 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-16">
+    <aside class="hidden lg:block"><Toc items={toc} /></aside>
+    <article class="prose-page max-w-3xl">
+      <h2 id="requirements" class="!mt-0">Requirements</h2>
+      <ul>
+        <li><strong>Ubuntu 22.04 or later</strong>, x86_64 or aarch64, headless. A VPS, a home server or a spare machine all work.</li>
+        <li><strong>Root</strong>, or a user with <code>sudo</code>. The installer asks for the password once, up front.</li>
+        <li><strong>4 GB of RAM</strong>, which is what Claude Code asks for. Below that the installer warns but carries on, and it adds a swapfile when the host has none.</li>
+        <li><strong>Outbound internet</strong>, for packages. Nothing needs to reach the server from outside.</li>
+        <li>A <strong>Tailscale</strong> account, which is how you reach agentoo.</li>
+        <li><strong>Claude</strong>: a subscription (Pro, Max, Team or Enterprise) or an Anthropic API key.</li>
+      </ul>
+
+      <h2 id="install">Install</h2>
+      <p>On the server, run:</p>
+      <Code code={INSTALL_COMMAND} label="Copy the install command" />
+      <p>
+        It installs git, clones the repository to <code>/opt/agentoo</code> (or updates it if it is already there) and runs
+        <code>install.sh</code>. Use this form rather than piping curl into sudo: it gives the installer a real terminal,
+        so it can ask its one optional question at the end, whether to serve HTTPS on a domain of your own.
+        <code>--yes</code> skips the question.
+      </p>
+      <p>To pass options, add them after the command. The first word becomes the script's own name, so call it anything:</p>
+      <Code code={`sudo bash -c "$(curl -fsSL ${RAW}/bootstrap.sh)" bootstrap --branch dev --skip upgrade`} />
+      <p>
+        The shorter piped form also works, but it cannot ask questions, so it skips the domain prompt and prints the command to
+        run it later:
+      </p>
+      <Code code={`curl -fsSL ${RAW}/bootstrap.sh | sudo bash`} />
+      <p>
+        If a step fails, the installer stops, names the step and prints the exact command to resume from it. The full
+        transcript is in <code>/opt/agentoo/logs/install.log</code>.
+      </p>
+
+      <h2 id="read-first">Read it first</h2>
+      <p>
+        Piping a remote script into a root shell means trusting the network and the host at that moment. On a machine you
+        care about, download it, read it, then run it:
+      </p>
+      <Code code={INSTALL_READ_FIRST.join('\n')} />
+      <p>
+        Every step is a standalone script under <a href={`${REPO_URL}/tree/main/scripts`}>scripts/</a>, and
+        <code>--dry-run</code> prints what each one would do without changing anything:
+      </p>
+      <Code code={'sudo /opt/agentoo/install.sh --dry-run'} />
+
+      <h2 id="steps">What the installer does</h2>
+      <p>
+        {STEPS.length} steps, in this order. Each is idempotent: re-running skips what is already in place and reuses
+        passwords it generated before. The firewall runs last, once every port is known.
+      </p>
+      <div class="overflow-x-auto">
+        <table>
+          <thead><tr><th scope="col">Step</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            {STEPS.map((step) => (
+              <tr>
+                <td class="whitespace-nowrap"><a href={`${REPO_URL}/blob/main/scripts/${step.file}`}><code>{step.name}</code></a></td>
+                <td>{step.description}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="claude">Connect Claude</h2>
+      <p>Claude Code has no credential after install. Pick one of these.</p>
+      <h3>A Claude subscription</h3>
+      <p>
+        <code>claude setup-token</code> opens a browser, so run it on your laptop. It prints a token valid for one year,
+        which is not saved anywhere, so copy it. Then on the server:
+      </p>
+      <Code code={"echo 'CLAUDE_CODE_OAUTH_TOKEN=paste-token-here' | sudo tee -a /opt/agentoo/.env >/dev/null"} />
+      <h3>An Anthropic API key</h3>
+      <p>Create a key at <a href="https://platform.claude.com">platform.claude.com</a>, then on the server:</p>
+      <Code code={"echo 'ANTHROPIC_API_KEY=sk-ant-...' | sudo tee -a /opt/agentoo/.env >/dev/null"} />
+      <h3>Load it</h3>
+      <p>The services read <code>.env</code> when they start, so restart them once, then check which credential is active:</p>
+      <Code code={'sudo systemctl restart agentoo-api agentoo-worker agentoo-telegram\nsudo /opt/agentoo/install.sh --only claude'} />
+      <p>The check names the variable it found and where it came from, without printing its value.</p>
+
+      <h2 id="tailscale">Open it on your tailnet</h2>
+      <p>
+        agentoo is served on your Tailscale network, not the public internet. If you set <code>TAILSCALE_AUTHKEY</code>,
+        the server joins the tailnet during the install. Otherwise, finish joining by hand and open the URL it prints:
+      </p>
+      <Code code={'sudo tailscale up --hostname "agentoo-$(hostname -s)" --accept-dns=false\n# then let nginx and the firewall pick up the tailnet\nsudo /opt/agentoo/install.sh --only nginx,ufw'} />
+      <p>The installer prints the addresses to open, for example:</p>
+      <Code code={'OK    Reachable on the tailnet at:\n    https://agentoo.tailnet-abc.ts.net/\n    http://100.93.193.37/'} />
+      <p>
+        Plain HTTP on the tailnet is not traffic in the clear: WireGuard encrypts every byte between your devices and the
+        server. For a padlock in the browser, agentoo publishes itself over HTTPS on the MagicDNS name with
+        <code>tailscale serve</code>, which needs <strong>HTTPS Certificates</strong> turned on in the tailnet's DNS settings.
+        Once Tailscale is connected, SSH moves onto the tailnet too.
+      </p>
+
+      <h2 id="domain">Your own domain (optional)</h2>
+      <p>
+        Answer the installer's last question with a domain on Cloudflare, or set it up later. agentoo creates a DNS record
+        pointing the domain at the server's Tailscale address (and leaves alone a record it did not make), then gets a
+        Let's Encrypt certificate through Cloudflare's DNS, so nothing has to be exposed to the internet to prove you own
+        the domain. The site still answers only on your tailnet.
+      </p>
+      <Code code={'sudo /opt/agentoo/install.sh --only https,summary'} />
+      <p>
+        The Cloudflare API token needs only <strong>Zone → DNS → Edit</strong> on that one zone. The installer walks
+        through creating it.
+      </p>
+
+      <h2 id="update">Update</h2>
+      <p>
+        Run the install command again. It pulls the latest version and re-runs every step. agentoo checks for a new
+        release every hour and shows it in the notification bell and under System → Updates.
+      </p>
+      <p>
+        Re-running restarts the services, which ends a turn that is running at that moment. The worker notices on its next
+        start and recovers the session, but the turn itself is cut short, so update between turns.
+      </p>
+
+      <h2 id="options">Useful options</h2>
+      <Code
+        code={`# list the steps, or run only some of them
+sudo /opt/agentoo/install.sh --list
+sudo /opt/agentoo/install.sh --only nginx,ufw
+sudo /opt/agentoo/install.sh --from postgres
+
+# skip the slow full-upgrade
+sudo /opt/agentoo/install.sh --skip upgrade
+
+# join the tailnet unattended (reusable auth key from the Tailscale admin)
+TAILSCALE_AUTHKEY=tskey-auth-... /opt/agentoo/install.sh --only tailscale
+
+# publish the site to the internet as well as the tailnet
+UFW_PUBLIC_PORTS="80/tcp 443/tcp" /opt/agentoo/install.sh --only ufw`}
+      />
+      <p>
+        Every setting lives in <a href={`${REPO_URL}/blob/main/scripts/lib/config.sh`}>scripts/lib/config.sh</a> and reads
+        the environment first. The <a href={`${REPO_URL}#readme`}>README</a> covers each one, along with backups, memory and
+        everything else in depth.
+      </p>
+    </article>
+  </div>
+</Base>

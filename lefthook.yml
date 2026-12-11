@@ -43,6 +43,13 @@ pre-commit:
       root: "backend/"
       glob: "backend/**/*.ts"
       run: bun run typecheck
+    # The website. Biome does not read .astro files; astro check covers those
+    # on pre-push, along with a full build.
+    site-check:
+      root: "site/"
+      glob: "site/**/*.{ts,mjs,json,css}"
+      run: bunx biome check --write --no-errors-on-unmatched {staged_files}
+      stage_fixed: true
 
 # `jobs` rather than `commands`, because this hook has an ordering constraint a
 # flat parallel list cannot express: the client has to exist before anything
@@ -79,3 +86,13 @@ pre-push:
           - name: frontend-tests
             root: "frontend/"
             run: bun test tests/
+          # The website, only when a push carries changes to it: astro check
+          # types the .astro pages biome cannot read, and the build is what
+          # the Pages workflow runs. A fresh worktree has no site/node_modules
+          # yet, so it installs them first, as gen-api-client.sh does for the app.
+          - name: site
+            root: "site/"
+            glob: "site/**"
+            run: |
+              [ -d node_modules ] || bun install --frozen-lockfile >/dev/null
+              bun run lint && bun run check && ASTRO_TELEMETRY_DISABLED=1 bun run build

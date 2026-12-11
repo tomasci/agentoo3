@@ -1,0 +1,36 @@
+---
+import { href } from '../lib/site'
+
+interface Props {
+  eyebrow: string
+  title: string
+  lede: string
+  crumb: string
+}
+const { eyebrow, title, lede, crumb } = Astro.props
+---
+<header class="relative isolate overflow-hidden border-b border-line">
+  <div class="page-glow" aria-hidden="true"></div>
+  <div class="container-page pb-14 pt-12 sm:pb-20 sm:pt-16">
+    <nav aria-label="Breadcrumb" class="font-mono text-xs text-faint">
+      <ol class="flex items-center gap-2">
+        <li><a href={href('/')} class="hover:text-fg">agentoo</a></li>
+        <li aria-hidden="true">/</li>
+        <li aria-current="page" class="text-muted">{crumb}</li>
+      </ol>
+    </nav>
+    <p class="eyebrow mt-10">{eyebrow}</p>
+    <h1 class="mt-4 max-w-3xl text-[clamp(2.25rem,1.4rem+3.6vw,3.75rem)] font-[680] leading-[1.02] tracking-[-0.04em] text-balance">{title}</h1>
+    <p class="lede mt-6 max-w-2xl sm:text-xl sm:leading-8">{lede}</p>
+    <slot />
+  </div>
+</header>
+
+<style>
+  .page-glow {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: radial-gradient(50rem 22rem at 15% -6rem, oklch(0.89 0.2 128 / 0.12), transparent 70%);
+  }
+</style>

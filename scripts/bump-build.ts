@@ -34,6 +34,24 @@ function assertVersion(value: unknown): Version {
   return v as Version
 }
 
+// The website (site/) and CI config (.github/) are not part of the app an
+// install runs. Every installed agentoo polls version.json on main for a new
+// release, so bumping it for a commit that touches only those would announce an
+// update with nothing in it.
+const NOT_THE_APP = ['site/', '.github/']
+const listed = Bun.spawnSync(['git', 'diff', '--cached', '--name-only', '-z'], { cwd: ROOT })
+if (listed.exitCode !== 0) {
+  throw new Error(`git diff --cached failed: ${new TextDecoder().decode(listed.stderr)}`)
+}
+const stagedPaths = new TextDecoder().decode(listed.stdout).split('\0').filter(Boolean)
+if (
+  stagedPaths.length > 0 &&
+  stagedPaths.every((path) => NOT_THE_APP.some((dir) => path.startsWith(dir)))
+) {
+  console.log('version unchanged: this commit touches only the website or CI')
+  process.exit(0)
+}
+
 const version = assertVersion(JSON.parse(await readFile(VERSION_FILE, 'utf8')))
 version.build += 1
 const composed = `${version.major}.${version.minor}.${version.build}`

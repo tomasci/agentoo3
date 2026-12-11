@@ -1,0 +1,115 @@
+---
+// A replay of an install, in the installer's own output format (log_step's
+// "==>" headers and log_ok's "OK" lines from scripts/lib/common.sh), with step
+// names taken from the scripts. Host values are invented.
+type Line =
+  | { kind: 'cmd'; text: string }
+  | { kind: 'banner'; text: string }
+  | { kind: 'dim'; text: string }
+  | { kind: 'step'; text: string }
+  | { kind: 'ok'; text: string }
+  | { kind: 'url'; text: string }
+  | { kind: 'blank' }
+
+const lines: Line[] = [
+  { kind: 'cmd', text: 'sudo bash -c "$(curl -fsSL …/bootstrap.sh)"' },
+  { kind: 'blank' },
+  { kind: 'banner', text: 'agentoo installer' },
+  { kind: 'dim', text: 'host my-vps   root /opt/agentoo   log /opt/agentoo/logs/install.log' },
+  { kind: 'step', text: 'Preflight checks' },
+  { kind: 'ok', text: 'distro Ubuntu 24.04 LTS · architecture x86_64 · memory 8192MB RAM' },
+  { kind: 'step', text: 'System update & full-upgrade' },
+  { kind: 'step', text: 'Swap' },
+  { kind: 'step', text: 'Python toolchain · Node.js LTS · Bun' },
+  { kind: 'step', text: 'Claude Code' },
+  { kind: 'step', text: 'PostgreSQL' },
+  { kind: 'ok', text: 'pgvector enabled · password auth on the local socket' },
+  { kind: 'step', text: 'Redis' },
+  { kind: 'step', text: 'Tailscale' },
+  { kind: 'ok', text: 'MagicDNS name: agentoo.tailnet-abc.ts.net' },
+  { kind: 'step', text: 'Docker' },
+  { kind: 'ok', text: 'DOCKER-USER firewall block present (published container ports are not public)' },
+  { kind: 'step', text: 'nginx' },
+  { kind: 'step', text: 'Backend' },
+  { kind: 'ok', text: 'Backend answering on http://127.0.0.1:8000/api/health' },
+  { kind: 'step', text: 'Frontend' },
+  { kind: 'step', text: 'Firewall (ufw)' },
+  { kind: 'ok', text: 'SSH is now reachable only over Tailscale.' },
+  { kind: 'step', text: 'Summary' },
+  { kind: 'ok', text: 'Reachable on the tailnet at:' },
+  { kind: 'url', text: 'https://agentoo.tailnet-abc.ts.net/' },
+  { kind: 'ok', text: 'Install complete.' },
+]
+---
+<figure
+  class="terminal card overflow-hidden border-line-strong bg-[oklch(0.12_0_0)] shadow-2xl shadow-black/60"
+  data-reveal
+>
+  <div class="flex items-center gap-2 border-b border-line px-4 py-3" aria-hidden="true">
+    <span class="size-3 rounded-full bg-white/15"></span>
+    <span class="size-3 rounded-full bg-white/15"></span>
+    <span class="size-3 rounded-full bg-white/15"></span>
+    <span class="ml-3 font-mono text-xs text-faint">root@my-vps: ~</span>
+  </div>
+  <figcaption class="sr-only">A replay of the installer's output on a fresh server, from the install command to "Install complete".</figcaption>
+  <div class="term-screen h-[26rem] overflow-hidden px-4 py-4 font-mono text-[0.75rem] leading-[1.35rem] sm:h-[29rem] sm:text-[0.8125rem]">
+    {
+      lines.map((line, i) => (
+        <div class:list={['term-line break-words', line.kind === 'step' && 'pt-[1.35rem]']} style={`--i:${i}`}>
+          {line.kind === 'cmd' && <span class="text-accent">root@my-vps:~# </span><span class="text-fg">{line.text}</span>}
+          {line.kind === 'banner' && <span class="whitespace-pre font-semibold text-fg">{`  ${line.text}`}</span>}
+          {line.kind === 'dim' && <span class="whitespace-pre-wrap text-faint">{`  ${line.text}`}</span>}
+          {line.kind === 'step' && <span class="text-info">==&gt; </span><span class="font-semibold text-fg">{line.text}</span>}
+          {line.kind === 'ok' && <span class="whitespace-pre text-ok">{'OK    '}</span><span class="text-muted">{line.text}</span>}
+          {line.kind === 'url' && <span class="whitespace-pre">{'    '}</span><span class="text-accent underline decoration-accent/40 underline-offset-4">{line.text}</span>}
+          {line.kind === 'blank' && <span>&nbsp;</span>}
+        </div>
+      ))
+    }
+    <div class="term-line" style={`--i:${lines.length}`}><span class="term-cursor inline-block h-[1.1em] w-[0.6em] translate-y-[0.2em] bg-accent"></span></div>
+  </div>
+</figure>
+
+<style>
+  /* Lines arrive one by one once the terminal scrolls into view (Base.astro
+     sets data-shown). Each starts at zero height, and the column is pinned to
+     the bottom, so older lines scroll off the top as in a real terminal. */
+  .term-screen {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    mask-image: linear-gradient(to bottom, transparent, black 3rem);
+  }
+  .terminal .term-line {
+    /* Clipped while it grows in; and never squeezed by the column once the
+       log is taller than the screen, which is what lets old lines scroll off. */
+    overflow: hidden;
+    flex: none;
+  }
+  :global(html.js) .terminal:not([data-shown]) .term-line {
+    max-height: 0;
+  }
+  :global(html.js) .terminal[data-shown] .term-line {
+    animation: term-in 140ms ease-out both;
+    animation-delay: calc(var(--i) * 240ms + 300ms);
+  }
+  .term-cursor {
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes term-in {
+    from {
+      max-height: 0;
+      opacity: 0;
+    }
+    to {
+      max-height: 4rem;
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :global(html.js) .terminal .term-line {
+      max-height: none;
+      animation: none !important;
+    }
+  }
+</style>

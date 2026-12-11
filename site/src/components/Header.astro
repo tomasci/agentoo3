@@ -1,0 +1,57 @@
+---
+import { href, NAV, REPO_URL } from '../lib/site'
+import Icon from './Icon.astro'
+import Logo from './Logo.astro'
+
+const current = Astro.url.pathname
+---
+<header class="sticky top-0 z-50 border-b border-line bg-bg/75 backdrop-blur-xl backdrop-saturate-150">
+  <div class="container-page flex h-16 items-center gap-6">
+    <a href={href('/')} class="rounded-md" aria-label="agentoo home"><Logo /></a>
+    <nav aria-label="Main" class="hidden flex-1 md:block">
+      <ul class="flex items-center gap-1 text-sm">
+        {
+          NAV.map((item) => {
+            const target = href(item.path)
+            const active = !item.path.includes('#') && current.startsWith(target)
+            return (
+              <li>
+                <a
+                  href={target}
+                  class:list={[
+                    'rounded-md px-3 py-2 transition-colors hover:text-fg',
+                    active ? 'text-fg' : 'text-muted',
+                  ]}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {item.label}
+                </a>
+              </li>
+            )
+          })
+        }
+      </ul>
+    </nav>
+    <div class="ml-auto flex items-center gap-2 md:ml-0">
+      <a
+        href={REPO_URL}
+        class="btn btn-ghost h-9 px-3 text-sm"
+        aria-label="agentoo on GitHub"
+      ><Icon name="github" size={17} /><span class="hidden sm:inline">GitHub</span></a>
+      <a href={href('/install/')} class="btn btn-primary h-9 px-3.5 text-sm">Install</a>
+    </div>
+  </div>
+  <nav aria-label="Sections" class="border-t border-line md:hidden">
+    <ul class="container-page flex gap-1 overflow-x-auto py-1.5 text-sm [scrollbar-width:none]">
+      {
+        NAV.map((item) => (
+          <li class="shrink-0">
+            <a href={href(item.path)} class="block rounded-md px-2.5 py-1.5 text-muted hover:text-fg">
+              {item.label}
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </nav>
+</header>

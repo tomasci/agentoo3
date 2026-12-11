@@ -1,0 +1,70 @@
+---
+import { FIRST, formatMonth, RELEASES } from '../lib/changelog'
+import { AUTHOR, href, REPO_URL, TAGLINE, VERSION } from '../lib/site'
+import Logo from './Logo.astro'
+
+const columns = [
+  {
+    title: 'Product',
+    links: [
+      { label: 'Features', url: href('/#features') },
+      { label: 'Install guide', url: href('/install/') },
+      { label: 'Security', url: href('/security/') },
+      { label: 'Telegram', url: href('/telegram/') },
+      { label: 'Changelog', url: href('/changelog/') },
+    ],
+  },
+  {
+    title: 'Source',
+    links: [
+      { label: 'GitHub repository', url: REPO_URL },
+      { label: 'README', url: `${REPO_URL}#readme` },
+      { label: 'Issues', url: `${REPO_URL}/issues` },
+      { label: 'bootstrap.sh', url: `${REPO_URL}/blob/main/bootstrap.sh` },
+    ],
+  },
+  {
+    title: 'For machines',
+    links: [
+      { label: 'llms.txt', url: href('/llms.txt') },
+      { label: 'llms-full.txt', url: href('/llms-full.txt') },
+      { label: 'Sitemap', url: href('/sitemap-index.xml') },
+    ],
+  },
+]
+---
+<footer class="mt-32 border-t border-line">
+  <div class="container-page grid grid-cols-1 gap-12 py-16 md:grid-cols-[1.4fr_repeat(3,1fr)]">
+    <div class="max-w-xs">
+      <Logo />
+      <p class="mt-4 text-sm leading-6 text-muted">{TAGLINE}</p>
+      <p class="mt-4 font-mono text-xs text-faint">
+        v{VERSION} · {RELEASES.length} releases since {formatMonth(FIRST.date)}
+      </p>
+    </div>
+    {
+      columns.map((col) => (
+        <div>
+          <h2 class="text-sm font-medium text-fg">{col.title}</h2>
+          <ul class="mt-4 space-y-2.5 text-sm">
+            {col.links.map((link) => (
+              <li>
+                <a href={link.url} class="text-muted transition-colors hover:text-fg">
+                  {link.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))
+    }
+  </div>
+  <div class="border-t border-line">
+    <div class="container-page flex flex-col gap-2 py-6 text-xs text-faint sm:flex-row sm:justify-between">
+      <p>
+        Made by <a href={AUTHOR.url} class="hover:text-fg">{AUTHOR.name}</a>. Built with agentoo: changes to it land from agentoo sessions.
+      </p>
+      <p>Claude and Claude Code are products of Anthropic. agentoo is an independent project.</p>
+    </div>
+  </div>
+</footer>

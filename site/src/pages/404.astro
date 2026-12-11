@@ -1,0 +1,14 @@
+---
+import CopyCommand from '../components/CopyCommand.astro'
+import Base from '../layouts/Base.astro'
+import { href, INSTALL_COMMAND } from '../lib/site'
+---
+<Base title="Page not found" description="There is nothing at this address." noindex>
+  <section class="container-page py-28 text-center sm:py-36">
+    <p class="font-mono text-sm text-accent">404</p>
+    <h1 class="mt-4 text-[clamp(2.25rem,1.4rem+3.6vw,3.5rem)] font-[680] tracking-[-0.04em]">There is nothing at this address.</h1>
+    <p class="lede mx-auto mt-5 max-w-xl">The page may have moved. Everything worth finding starts from the home page, or from one command:</p>
+    <div class="mx-auto mt-10 max-w-[61rem]"><CopyCommand command={INSTALL_COMMAND} /></div>
+    <a href={href('/')} class="btn btn-primary mt-10">Back to the home page</a>
+  </section>
+</Base>

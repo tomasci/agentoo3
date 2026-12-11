@@ -1,0 +1,30 @@
+---
+import Icon from './Icon.astro'
+
+interface Props {
+  command: string
+  label?: string
+  class?: string
+}
+const { command, label = 'Copy the install command', class: className } = Astro.props
+---
+<div
+  class:list={[
+    'group relative flex items-stretch overflow-hidden rounded-xl border border-line-strong bg-surface/90 shadow-[0_0_0_1px_oklch(0_0_0/0.4),0_20px_60px_-20px_oklch(0.89_0.2_128/0.25)] backdrop-blur',
+    className,
+  ]}
+>
+  <pre
+    class="min-w-0 flex-1 overflow-x-auto px-4 py-3.5 font-mono text-[0.8125rem] leading-6 text-fg sm:text-sm"
+    tabindex="0"
+    aria-label="Install command"><span class="select-none text-accent">$ </span><code>{command}</code></pre>
+  <button
+    type="button"
+    class="flex shrink-0 items-center gap-1.5 border-l border-line-strong px-3.5 text-sm text-muted transition-colors hover:bg-white/5 hover:text-fg"
+    data-copy={command}
+    aria-label={label}
+  >
+    <span data-copy-idle class="inline-flex items-center gap-1.5"><Icon name="copy" size={16} /><span class="hidden sm:inline">Copy</span></span>
+    <span data-copy-done hidden class="inline-flex items-center gap-1.5 text-accent"><Icon name="check" size={16} /><span class="hidden sm:inline">Copied</span></span>
+  </button>
+</div>

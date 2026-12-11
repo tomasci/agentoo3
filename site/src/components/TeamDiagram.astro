@@ -1,0 +1,72 @@
+---
+// The seeded roster from library.example/agents, with each role's write access
+// as the agent files grant it.
+const team = [
+  { name: 'architect', job: 'Decides the shape of a structural change', access: 'read-only' },
+  { name: 'planner', job: 'Turns the goal into ordered, parallel tracks', access: 'read-only' },
+  { name: 'backend-dev', job: 'API, data model, migrations, jobs', access: 'writes code' },
+  { name: 'frontend-dev', job: 'Screens, state, forms, API calls', access: 'writes code' },
+  { name: 'tester', job: 'Proves it works by running it', access: 'tests only' },
+]
+---
+<div class="team relative" data-reveal>
+  <div class="mx-auto flex w-fit flex-col items-center">
+    <div class="rounded-full border border-line-strong bg-surface px-4 py-1.5 text-sm text-muted">You, from the web or Telegram</div>
+    <div class="h-8 w-px bg-gradient-to-b from-line-strong to-accent/70"></div>
+    <div class="relative rounded-2xl border border-accent/50 bg-accent-soft px-6 py-4 text-center shadow-[0_0_60px_-10px_oklch(0.89_0.2_128/0.35)]">
+      <div class="font-mono text-base font-semibold text-accent">orchestrator</div>
+      <div class="mt-1 text-sm text-muted">Plans, splits, briefs, verifies. Delegates the work.</div>
+    </div>
+    <div class="h-8 w-px bg-accent/70"></div>
+  </div>
+
+  <div class="relative">
+    <!-- from the first column's centre to the last's: half a column in from
+         each side, where a column is (width - 4 gaps of 1rem) / 5 -->
+    <div class="absolute inset-x-[calc((100%-4rem)/10)] top-0 hidden h-px bg-accent/50 lg:block"></div>
+    <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:gap-4 lg:pt-8">
+      {
+        team.map((member, i) => (
+          <li class="team-member relative" style={`--i:${i}`}>
+            <span class="absolute -top-8 left-1/2 hidden h-8 w-px bg-accent/50 lg:block" />
+            <div class="card h-full p-4">
+              <div class="font-mono text-sm font-semibold text-fg">{member.name}</div>
+              <p class="mt-1.5 text-sm leading-snug text-muted">{member.job}</p>
+              <span
+                class:list={[
+                  'mt-3 inline-block rounded-full px-2 py-0.5 font-mono text-[0.6875rem]',
+                  member.access === 'writes code'
+                    ? 'bg-accent-soft text-accent'
+                    : member.access === 'tests only'
+                      ? 'bg-info/10 text-info'
+                      : 'bg-white/[0.06] text-muted',
+                ]}
+              >
+                {member.access}
+              </span>
+            </div>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</div>
+
+<style>
+  .team-member {
+    transition:
+      opacity 600ms cubic-bezier(0.2, 0.7, 0.2, 1),
+      transform 600ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    transition-delay: calc(var(--i) * 80ms + 200ms);
+  }
+  :global(html.js) .team:not([data-shown]) .team-member {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :global(html.js) .team:not([data-shown]) .team-member {
+      opacity: 1;
+      transform: none;
+    }
+  }
+</style>

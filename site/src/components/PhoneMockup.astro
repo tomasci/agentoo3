@@ -1,0 +1,78 @@
+---
+// A session's Telegram topic. Button labels and message shapes come from the
+// bot's own catalog (backend/src/features/telegram/i18n.ts); the conversation
+// is invented.
+interface Props {
+  class?: string
+}
+const { class: className } = Astro.props
+---
+<div
+  role="img"
+  aria-label="A Telegram topic for an agentoo session: a live status message with plan progress and a Stop button, the agent's answer with Open in app and Jira tasks buttons, and a Jira draft with Create in Jira, Edit and Discard."
+  class:list={['relative mx-auto w-full max-w-[20.5rem]', className]}
+>
+  <div class="rounded-[2.75rem] border border-line-strong bg-[oklch(0.1_0_0)] p-2.5 shadow-[0_50px_100px_-30px_oklch(0_0_0/0.9),inset_0_0_0_1px_oklch(1_0_0/0.04)]">
+    <div class="overflow-hidden rounded-[2.25rem] bg-[#0e1621] text-[0.75rem] leading-snug">
+      <!-- status bar + header -->
+      <div class="flex items-center justify-between px-6 pb-1 pt-3 text-[0.6875rem] font-medium text-white/90">
+        <span>9:41</span>
+        <span class="h-5 w-20 rounded-full bg-black"></span>
+        <span class="tracking-tight">5G ▮</span>
+      </div>
+      <div class="flex items-center gap-2.5 border-b border-white/5 bg-[#17212b] px-3 py-2">
+        <span class="text-[#6ab3f3]">‹</span>
+        <span class="grid size-8 place-items-center rounded-full bg-accent text-[0.625rem] font-bold text-accent-ink">oo</span>
+        <div class="min-w-0">
+          <div class="truncate font-semibold text-white">CSV export for reports</div>
+          <div class="truncate text-[0.625rem] text-white/50">acme-web · agentoo bot</div>
+        </div>
+      </div>
+
+      <div class="space-y-2 bg-[radial-gradient(ellipse_at_top,#1b2a3a,#0e1621_70%)] px-2.5 py-3">
+        <!-- user -->
+        <div class="ml-auto w-fit max-w-[80%] rounded-2xl rounded-br-md bg-[#2b5278] px-3 py-2 text-white">
+          Put the export button on the dashboard too, and file a ticket for e2e tests
+        </div>
+
+        <!-- live status, as the bot edits it while the turn runs -->
+        <div class="phone-msg max-w-[88%] rounded-2xl rounded-bl-md bg-[#182533] px-3 py-2 text-white/90" style="--i:0">
+          <div class="font-mono text-[0.6875rem]">
+            <div class="font-semibold text-white">✅ Done in 3m 12s · steps: 19</div>
+            <div class="mt-1 text-white/60">Plan 4/4 · 100%</div>
+            <div class="text-white/60">Agents · frontend-dev, tester</div>
+          </div>
+        </div>
+
+        <!-- answer -->
+        <div class="phone-msg max-w-[88%] rounded-2xl rounded-bl-md bg-[#182533] px-3 py-2 text-white/90" style="--i:1">
+          Done: the Export CSV button is on the dashboard, using the same streaming endpoint. Tests pass. I drafted the e2e ticket below.
+        </div>
+        <div class="phone-msg grid max-w-[88%] grid-cols-2 gap-1 text-center text-[0.6875rem] font-medium text-white" style="--i:1">
+          <span class="rounded-lg bg-white/10 py-1.5">Open in app</span>
+          <span class="rounded-lg bg-white/10 py-1.5">📎 Jira tasks</span>
+          <span class="col-span-2 rounded-lg bg-white/10 py-1.5">Auto · Code · Talk</span>
+        </div>
+
+        <!-- jira draft -->
+        <div class="phone-msg max-w-[88%] rounded-2xl rounded-bl-md bg-[#182533] px-3 py-2 text-white/90" style="--i:2">
+          <div class="font-semibold text-white">🎫 Draft · New Task in WEB</div>
+          <div class="mt-1 text-white">Dashboard CSV export: add e2e test</div>
+          <div class="mt-1 text-white/55">Assignee: Maksym · Labels: frontend, qa</div>
+        </div>
+        <div class="phone-msg grid max-w-[88%] grid-cols-3 gap-1 text-center text-[0.6875rem] font-medium text-white" style="--i:2">
+          <span class="col-span-3 rounded-lg bg-[#3a6d2e] py-1.5">✅ Create in Jira</span>
+          <span class="rounded-lg bg-white/10 py-1.5">✏️ Edit</span>
+          <span class="col-span-2 rounded-lg bg-white/10 py-1.5">🗑 Discard</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 border-t border-white/5 bg-[#17212b] px-3 py-2.5 text-white/65">
+        <span>📎</span>
+        <span class="flex-1 rounded-full bg-[#242f3d] px-3 py-1.5 text-[0.6875rem]">Message</span>
+        <span class="text-[#6ab3f3]">➤</span>
+      </div>
+      <div class="flex justify-center bg-[#17212b] pb-2"><span class="h-1 w-24 rounded-full bg-white/50"></span></div>
+    </div>
+  </div>
+</div>

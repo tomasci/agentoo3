@@ -1,0 +1,95 @@
+---
+import PageHeader from '../components/PageHeader.astro'
+import PhoneMockup from '../components/PhoneMockup.astro'
+import Base from '../layouts/Base.astro'
+import { breadcrumbs, webPage } from '../lib/jsonld'
+import { href, REPO_URL } from '../lib/site'
+
+const title = 'Drive your coding agents from Telegram'
+const description =
+  'Drive agentoo coding sessions from Telegram: a topic per session, live progress with a Stop button, files and photos, and Jira drafts you approve with a tap.'
+
+const commands = [
+  { cmd: '/new [title]', what: 'Start a session in one of your projects, with an agent you pick. It gets its own topic.' },
+  { cmd: '/sessions', what: 'Open one of a project’s ten most recent sessions as a topic.' },
+  { cmd: '/auto · /code · /talk', what: 'Switch the topic’s mode. Auto picks Code or Talk per message; Talk only replies.' },
+  { cmd: '/stop', what: 'Interrupt the running turn. The live status message has a Stop button too.' },
+  { cmd: '/task', what: 'Pick Jira tasks to attach to your next message, in the same picker as the web app.' },
+  { cmd: '/app', what: 'Open agentoo, or this session in it, as a Telegram Mini App.' },
+  { cmd: '/anything-else', what: 'Any other command goes to the agent as your message, so its own slash commands work.' },
+]
+
+const jsonLd = [
+  webPage(Astro.site, '/telegram/', title, description, { '@type': ['WebPage', 'TechArticle'] }),
+  breadcrumbs(Astro.site, [{ name: 'Telegram', path: '/telegram/' }]),
+]
+---
+<Base title={title} description={description} og="telegram" jsonLd={jsonLd} type="article">
+  <PageHeader
+    eyebrow="Telegram"
+    title="Drive your coding agents from your phone."
+    lede="Every session is a topic in your chat with the bot. Write to it like a colleague, watch the work happen live, and approve what goes to Jira with a tap."
+    crumb="Telegram"
+  />
+
+  <div class="container-page grid grid-cols-1 items-start gap-14 py-14 lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-20">
+    <article class="prose-page max-w-3xl">
+      <h2 class="!mt-0">A topic per session</h2>
+      <p>
+        In the bot's private chat, Telegram topics give each agentoo session its own thread. Text, photos and files up to
+        20 MB go to that session (an album is one prompt), and a session with no title is named after your first message.
+        Renaming a session renames its topic. Optionally, every new session can open a topic for you on its own, including
+        ones started from the web app.
+      </p>
+
+      <h2>Watch it work</h2>
+      <p>
+        While a turn runs, one status message in the topic is edited as the agent works: how long it has been going, its
+        plan with the step in progress, the helper agents it started and what each is doing, its recent steps and, if you
+        want, its latest thought. It has a <strong>Stop</strong> button. When the turn ends it becomes a short summary with
+        the full step log folded away, and the answer arrives as its own message, with <strong>Open in app</strong> and the
+        mode buttons under it. Sending another message meanwhile never holds the answer back.
+      </p>
+
+      <h2>Commands</h2>
+      <div class="overflow-x-auto">
+        <table>
+          <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            {commands.map((c) => (
+              <tr><td class="whitespace-nowrap"><code>{c.cmd}</code></td><td>{c.what}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Jira, from your phone</h2>
+      <p>
+        In a project connected to Jira, the agent can create tasks, comment on them, change their fields, assign them and
+        move them between statuses. New tasks, comments and description changes arrive as draft cards under its answer,
+        showing exactly what will be sent: <strong>✅ Create in Jira</strong>, <strong>✏️ Edit</strong> on the draft's page
+        inside Telegram, or <strong>🗑 Discard</strong>. With several drafts, <strong>▶ Send all</strong> sends them together.
+        Text the agent writes in Jira ends with a "— Agentoo" line, so your team can tell it apart.
+      </p>
+
+      <h2>Set it up</h2>
+      <ol>
+        <li>In Telegram, message <strong>@BotFather</strong>, send <code>/newbot</code>, and copy the token.</li>
+        <li>In agentoo, open <strong>System → Telegram</strong> and paste the token.</li>
+        <li>Add your numeric Telegram user ID to the allowlist. The page links to a bot that tells you yours.</li>
+        <li>Set the app link to the <code>https</code> address of agentoo your phone can reach, such as your <code>ts.net</code> name.</li>
+        <li>Turn it on, open the bot in Telegram and press <strong>Start</strong>.</li>
+      </ol>
+
+      <h2>Security</h2>
+      <p>
+        The bot only makes outbound requests to Telegram, so it opens no port and changes no firewall rule. Anyone on the
+        allowlist can run agents on your server, which is as good as shell access: add only people you would give an SSH
+        login. The Mini App is agentoo's own web page, so it opens only on devices that can reach your server, such as a
+        phone with Tailscale on. More in <a href={href('/security/')}>Security</a> and the
+        <a href={`${REPO_URL}#telegram-optional`}>README</a>.
+      </p>
+    </article>
+    <div class="lg:sticky lg:top-24"><PhoneMockup /></div>
+  </div>
+</Base>

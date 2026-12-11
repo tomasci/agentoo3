@@ -1,0 +1,147 @@
+---
+// The session page, drawn in HTML rather than shipped as a screenshot: it stays
+// sharp at any density, weighs a few kilobytes, and never carries a real
+// project's data. Labels follow the app's own strings (frontend locales/en.json).
+import { VERSION } from '../lib/site'
+
+const steps = [
+  { who: 'planner', what: 'Update the plan', meta: 'tasks 5/5', tone: 'muted' },
+  { who: 'orchestrator', what: 'Read src/reports/service.ts', meta: '214 lines', tone: 'muted' },
+  { who: 'backend-dev', what: 'Create src/reports/export-csv.ts', meta: '+118', tone: 'add' },
+  { who: 'backend-dev', what: 'Edit src/reports/routes.ts', meta: '+22 −4', tone: 'add' },
+  { who: 'frontend-dev', what: 'Edit src/features/reports/toolbar.tsx', meta: '+41 −6', tone: 'add' },
+  { who: 'tester', what: 'bun test tests/reports', meta: '38 passed', tone: 'ok' },
+]
+const sessions = [
+  { title: 'CSV export for reports', state: 'done', active: true },
+  { title: 'Fix flaky checkout test', state: 'running' },
+  { title: 'Weekly dependency check', state: 'auto' },
+  { title: 'Upgrade to React 19.2', state: 'done' },
+]
+---
+<div
+  role="img"
+  aria-label="The agentoo web app: a session where the orchestrator, planner, backend and frontend developers and tester added a CSV export in 7 minutes, changing 9 files with all tests passing."
+  class="mockup card relative overflow-hidden border-line-strong bg-[oklch(0.135_0_0)] text-left shadow-[0_40px_120px_-40px_oklch(0_0_0/0.9)]"
+>
+  <!-- window chrome -->
+  <div class="flex items-center gap-3 border-b border-line bg-white/[0.02] px-4 py-2.5">
+    <div class="flex gap-1.5">
+      <span class="size-2.5 rounded-full bg-white/15"></span>
+      <span class="size-2.5 rounded-full bg-white/15"></span>
+      <span class="size-2.5 rounded-full bg-white/15"></span>
+    </div>
+    <div class="mx-auto flex min-w-0 max-w-md flex-1 items-center justify-center gap-1.5 rounded-md bg-white/5 px-3 py-1 font-mono text-[0.6875rem] text-faint">
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 11h12v10H6zM8 11V7a4 4 0 1 1 8 0v4"></path></svg>
+      <span class="truncate">agentoo.tailnet-abc.ts.net/acme-web/sessions</span>
+    </div>
+    <div class="w-10"></div>
+  </div>
+
+  <!-- project tabs -->
+  <div class="flex items-end gap-1 border-b border-line px-3 pt-2 text-[0.75rem]">
+    <span class="rounded-t-md border border-b-0 border-line bg-[oklch(0.165_0_0)] px-3 py-1.5 text-fg">acme-web</span>
+    <span class="px-3 py-1.5 text-faint">billing-api</span>
+    <span class="hidden px-3 py-1.5 text-faint sm:inline">mobile-app</span>
+    <span class="px-2 py-1.5 text-faint">+</span>
+  </div>
+
+  <div class="grid min-h-[30rem] grid-cols-1 bg-[oklch(0.165_0_0)] md:grid-cols-[13.5rem_1fr]">
+    <!-- sidebar -->
+    <aside class="hidden border-r border-line p-3 text-[0.75rem] md:block">
+      <div class="space-y-0.5">
+        {['Sessions', 'Ideas', 'Automations', 'Docker', 'Env files', 'Settings'].map((item, i) => (
+          <div class:list={['rounded-md px-2.5 py-1.5', i === 0 ? 'bg-white/[0.07] text-fg' : 'text-muted']}>{item}</div>
+        ))}
+      </div>
+      <div class="mt-5 px-2.5 font-mono text-[0.625rem] uppercase tracking-wider text-faint">Today</div>
+      <div class="mt-1.5 space-y-0.5">
+        {sessions.map((s) => (
+          <div class:list={['flex items-center gap-2 rounded-md px-2.5 py-1.5', s.active ? 'bg-white/[0.07] text-fg' : 'text-muted']}>
+            <span class:list={[
+              'size-1.5 shrink-0 rounded-full',
+              s.state === 'running' ? 'animate-pulse-dot bg-accent' : s.state === 'auto' ? 'bg-info' : 'bg-white/25',
+            ]}></span>
+            <span class="truncate">{s.title}</span>
+          </div>
+        ))}
+      </div>
+    </aside>
+
+    <!-- session -->
+    <section class="flex min-w-0 flex-col">
+      <div class="flex items-center gap-2 border-b border-line px-4 py-2.5 text-[0.75rem]">
+        <span class="truncate font-medium text-fg">CSV export for reports</span>
+        <span class="hidden rounded border border-line-strong px-1.5 py-0.5 font-mono text-[0.625rem] text-muted sm:inline">orchestrator</span>
+        <span class="ml-auto hidden font-mono text-[0.625rem] text-faint sm:inline">agentoo/s-7f3a2c91</span>
+      </div>
+
+      <div class="flex-1 space-y-4 px-4 py-4 text-[0.8125rem] leading-relaxed sm:px-6">
+        <!-- user message -->
+        <div class="ml-auto max-w-[85%] rounded-xl rounded-br-sm bg-white/[0.07] px-3.5 py-2.5 text-fg">
+          Add CSV export to the reports page. Big reports should stream, not time out.
+        </div>
+
+        <!-- work block -->
+        <div class="rounded-xl border border-line bg-black/20">
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-line px-3.5 py-2.5 text-[0.75rem]">
+            <span class="font-medium text-fg">Worked for 7m 18s</span>
+            <span class="text-faint">·</span><span class="text-muted">46 steps</span>
+            <span class="text-faint">·</span><span class="text-muted">9 files</span>
+            <span class="text-faint">·</span><span class="font-mono text-add">+312</span><span class="font-mono text-del">−41</span>
+            <span class="ml-auto inline-flex items-center gap-1 rounded-full bg-ok/10 px-2 py-0.5 text-[0.6875rem] text-ok">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 12l5 5L20 7"></path></svg>
+              tests passing
+            </span>
+          </div>
+          <ul class="divide-y divide-line/60 font-mono text-[0.6875rem] sm:text-[0.71875rem]">
+            {steps.map((s, i) => (
+              <li class="mockup-step flex items-center gap-2.5 px-3.5 py-1.5" style={`--i:${i}`}>
+                <span class="w-[5.75rem] shrink-0 truncate text-faint">{s.who}</span>
+                <span class="min-w-0 flex-1 truncate text-muted">{s.what}</span>
+                <span class:list={[
+                  'shrink-0',
+                  s.tone === 'add' ? 'text-add' : s.tone === 'ok' ? 'text-ok' : 'text-faint',
+                ]}>{s.meta}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <!-- answer -->
+        <div class="space-y-2 text-muted">
+          <p>
+            <span class="text-fg">CSV export is in.</span> <code class="rounded bg-white/[0.07] px-1 font-mono text-[0.75rem] text-fg">GET /api/reports/:id/export.csv</code>
+            streams rows in pages of 1,000, so a two-million-row report starts downloading at once.
+          </p>
+          <p class="hidden sm:block">The button is on every report's toolbar. The tester added 6 tests; all 38 pass.</p>
+        </div>
+      </div>
+
+      <!-- composer -->
+      <div class="border-t border-line p-3">
+        <div class="rounded-xl border border-line-strong bg-black/25 px-3.5 py-2.5">
+          <div class="text-[0.8125rem] text-faint">Message the orchestrator…</div>
+          <div class="mt-2.5 flex items-center gap-2 text-[0.6875rem]">
+            <span class="grid size-6 place-items-center rounded-md border border-line-strong text-muted">+</span>
+            <span class="flex rounded-md border border-line-strong p-0.5">
+              <span class="rounded bg-white/10 px-2 py-0.5 text-fg">Auto</span>
+              <span class="px-2 py-0.5 text-faint">Code</span>
+              <span class="px-2 py-0.5 text-faint">Talk</span>
+            </span>
+            <span class="ml-auto grid size-6 place-items-center rounded-md bg-accent text-accent-ink">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- status bar -->
+  <div class="flex items-center gap-4 border-t border-line px-4 py-1.5 font-mono text-[0.625rem] text-faint">
+    <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-ok"></span>Live</span>
+    <span>CPU 14%</span><span>RAM 3.1 / 8 GB</span><span class="hidden sm:inline">Disk 92 GB free</span>
+    <span class="ml-auto">v{VERSION}</span>
+  </div>
+</div>
