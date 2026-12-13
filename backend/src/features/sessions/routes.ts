@@ -244,7 +244,11 @@ sessionsRouter.openapi(
       'only how many messages it wants, so it cannot use `before`, and ' +
       'unbounded `after` would defeat the point of paginating at all.\n\n' +
       '`before` defaults `limit` to 100, and so does `limit` alone — both are ' +
-      'the bounded modes. `after` and `before` point in opposite directions on ' +
+      'the bounded modes. A bounded page never ends partway through a turn: ' +
+      'after taking `limit` messages it keeps going back until it holds the ' +
+      'prompt of every turn its messages belong to, so it can come back longer ' +
+      'than `limit` (up to 2000 messages; a turn too long for that is still ' +
+      'cut, newest part first). `after` and `before` point in opposite directions on ' +
       'one cursor, so sending both is a 400 rather than a guess at which one ' +
       'wins. `hasOlder` says whether messages older than this page still exist ' +
       '— computed honestly for both bounded modes by asking for one extra row ' +
@@ -267,7 +271,8 @@ sessionsRouter.openapi(
           .openapi({
             param: { name: 'before', in: 'query' },
             description:
-              'Exclusive; backward page of up to `limit` messages, still returned ascending. ' +
+              'Exclusive; backward page of at least `limit` messages (fewer only when the ' +
+              'transcript runs out), grown to whole turns, still returned ascending. ' +
               'Cannot be combined with after.',
           }),
         limit: z.coerce
@@ -279,9 +284,10 @@ sessionsRouter.openapi(
           .openapi({
             param: { name: 'limit', in: 'query' },
             description:
-              'Page size for a bounded backward page. With before, defaults to 100. Alone, with ' +
-              'neither cursor, it means the newest `limit` messages — the initial-load case, when ' +
-              'there is no seq yet to pass as before. Ignored when after is set.',
+              'Where a bounded backward page starts; the page then grows to whole turns. With ' +
+              'before, defaults to 100. Alone, with neither cursor, it means the newest messages — ' +
+              'the initial-load case, when there is no seq yet to pass as before. Ignored when ' +
+              'after is set.',
           }),
       }),
     },

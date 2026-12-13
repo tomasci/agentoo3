@@ -1134,6 +1134,137 @@ export async function listMessages(sessionId: string, after = -1): Promise<Sessi
 const DEFAULT_PAGE_SIZE = 100
 
 /**
+ * The most rows a bounded page grows to while rounding out the turns it cut.
+ *
+ * Measured on real transcripts (1,222 turns, December 2026): a turn's median
+ * is ~50 rows, its 95th percentile ~1,800, the largest ~8,100 — and the 95th
+ * is already ~8 MB of JSON. 2,000 delivers ~96% of turns whole in one request;
+ * the rest still arrive 2,000 rows at a time rather than the 100 they used to,
+ * without one 50 MB turn becoming one 50 MB response.
+ */
+export const MAX_PAGE_ROWS = 2000
+
+/** Whether the session has any row older than `seq`. */
+async function olderExists(sessionId: string, seq: number): Promise<boolean> {
+  const [row] = await db
+    .select({ seq: messages.seq })
+    .from(messages)
+    .where(and(eq(messages.sessionId, sessionId), lt(messages.seq, seq)))
+    .limit(1)
+  return row !== undefined
+}
+
+/**
+ * The prompt a row from before `turnId` existed belongs to: the newest prompt
+ * below it. That is the frontend's own rule for such rows (`legacyOwner` in
+ * lib/turns.ts) once the pending and start-time checks it also makes drop out,
+ * and they always do here — no old prompt is still pending, and no old prompt
+ * has a recorded start.
+ */
+async function legacyOwnerSeq(sessionId: string, seq: number): Promise<number | null> {
+  const [row] = await db
+    .select({ seq: messages.seq })
+    .from(messages)
+    .where(
+      and(eq(messages.sessionId, sessionId), eq(messages.type, 'prompt'), lt(messages.seq, seq)),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(1)
+  return row?.seq ?? null
+}
+
+/**
+ * Grows a backward page down to whole turns, so a page never ends partway
+ * through one: its oldest row is the prompt of every turn any of its rows
+ * belongs to.
+ *
+ * Without this, a turn longer than a page came back a slice at a time, and
+ * each slice only added steps to a work block the reader saw collapsed at the
+ * top of the transcript — nothing visibly changed until the slice holding the
+ * prompt finally arrived, so scrolling up looked stuck for several requests.
+ *
+ * Every turn its rows name, not just the oldest row's: turns interleave by
+ * seq. A message sent mid-turn is a prompt row in the middle of the running
+ * turn's events, so a page that ends exactly on that prompt still holds the
+ * earlier turn's tail; a background task can report into a later turn's
+ * stretch. Hence the loop — what one extension pulls in can name a turn older
+ * still.
+ *
+ * Stops at MAX_PAGE_ROWS, keeping the newest rows that fit: a turn too big for
+ * it is still cut, and its block offers "Load earlier steps" as before.
+ *
+ * `rows` is newest first, as the page query returned it, and so is the
+ * result.
+ */
+async function roundOutTurns(
+  sessionId: string,
+  rows: MessageRow[],
+  hasOlder: boolean,
+): Promise<{ rows: MessageRow[]; turns: SessionTurnDto[]; hasOlder: boolean }> {
+  const turns = new Map<string, SessionTurnDto>()
+  const learnTurns = async (batch: MessageRow[]) => {
+    for (const turn of await turnsForRows(sessionId, batch)) turns.set(turn.id, turn)
+  }
+  await learnTurns(rows)
+
+  const page = [...rows]
+  let grew = false
+  let cut = false
+  // Nothing older left means every prompt the page's rows can name is in it.
+  while (hasOlder) {
+    const oldest = page.at(-1)
+    if (!oldest) break
+    let reach = oldest.seq
+    for (const turn of turns.values()) reach = Math.min(reach, turn.promptSeq)
+    if (oldest.type !== 'prompt' && !oldest.turnId) {
+      const owner = await legacyOwnerSeq(sessionId, oldest.seq)
+      if (owner !== null) reach = Math.min(reach, owner)
+    }
+    if (reach >= oldest.seq) break
+
+    const room = MAX_PAGE_ROWS - page.length
+    if (room <= 0) {
+      cut = true
+      break
+    }
+    const more = await db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          gte(messages.seq, reach),
+          lt(messages.seq, oldest.seq),
+        ),
+      )
+      .orderBy(desc(messages.seq))
+      .limit(room + 1)
+    const taken = more.slice(0, room)
+    if (taken.length === 0) break
+    page.push(...taken)
+    grew = true
+    await learnTurns(taken)
+    if (more.length > room) {
+      cut = true
+      break
+    }
+  }
+
+  // The first query's extra row only spoke for the page as it was then. A
+  // second look is safe where a COUNT(*) beside the page query would not be:
+  // seq only ever grows, so nothing new can appear below a row already read.
+  const oldestSeq = page.at(-1)?.seq
+  if (cut) hasOlder = true
+  else if (grew && oldestSeq !== undefined) hasOlder = await olderExists(sessionId, oldestSeq)
+
+  return {
+    rows: page,
+    turns: [...turns.values()].sort((a, b) => a.promptSeq - b.promptSeq),
+    hasOlder,
+  }
+}
+
+/**
  * A page of a session's transcript, always ascending by seq — a client never
  * has to re-sort depending on which cursor it asked with.
  *
@@ -1146,8 +1277,8 @@ const DEFAULT_PAGE_SIZE = 100
  *   reconnecting client's catch-up.
  * - `before`: the backward page a scrollback UI wants once it already has a
  *   seq to anchor on — the newest slice below one it has not seen yet.
- * - `limit` alone, with neither cursor: the newest `limit` messages. This is
- *   the initial-load case: opening a session has no seq to anchor on yet, only
+ * - `limit` alone, with neither cursor: the newest messages. This is the
+ *   initial-load case: opening a session has no seq to anchor on yet, only
  *   how many messages it wants, so it cannot use `before` — and unbounded
  *   `after` would defeat the entire point of paginating. Without this mode
  *   `limit` would be a parameter callers can set that this function silently
@@ -1159,6 +1290,10 @@ const DEFAULT_PAGE_SIZE = 100
  * reverse before returning so the wire format is ascending regardless of which
  * cursor asked for it. The extra row is how hasOlder is known from the one
  * query that already ran, rather than a second COUNT(*) racing against it.
+ *
+ * `limit` is where a bounded page starts, not where it has to end: the page
+ * then grows down to whole turns (see roundOutTurns), so it can come back
+ * longer than `limit`, up to MAX_PAGE_ROWS.
  *
  * `after` and `before` point in opposite directions on one cursor; there is no
  * coherent meaning for both at once, so combining them is refused up front,
@@ -1190,13 +1325,13 @@ export async function listMessagePage(
       .orderBy(desc(messages.seq))
       .limit(limit + 1)
 
-    const hasOlder = rows.length > limit
-    const page = rows.slice(0, limit).reverse()
+    const rounded = await roundOutTurns(sessionId, rows.slice(0, limit), rows.length > limit)
+    const page = rounded.rows.reverse()
     const filesByMessage = await filesForMessages(page.map((r) => r.id))
     return {
       messages: page.map((r) => toMessageDto(r, filesByMessage.get(r.id))),
-      turns: await turnsForRows(sessionId, page),
-      hasOlder,
+      turns: rounded.turns,
+      hasOlder: rounded.hasOlder,
     }
   }
 

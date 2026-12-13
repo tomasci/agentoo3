@@ -222,7 +222,7 @@ const taskNodeId = (toolUseId: string | undefined, fallback: string): string =>
 
 /**
  * `messages` is a *window* into the transcript, not the whole of it, now that
- * the caller pages: the newest `PAGE_SIZE` on open, older pages prepended as
+ * the caller pages: the newest page on open, older pages prepended as
  * the reader scrolls up (see use-sessions.ts). A window that starts mid-task
  * used to degrade in a way that only looked temporary: every message of a
  * still-open delegation whose `task_started` was above the window rendered

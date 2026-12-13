@@ -82,7 +82,7 @@ mock.module(`${B}/features/sessions/runner-options.ts`, () => ({
 const { asc, eq } = await import('drizzle-orm')
 const { closeDb, db } = await import('@/db/client')
 const { messages, projects, sessions } = await import('@/db/schema')
-const { listMessagePage, recentTurns, sendMessage, turnDto } = await import(
+const { listMessagePage, MAX_PAGE_ROWS, recentTurns, sendMessage, turnDto } = await import(
   '@/features/sessions/service'
 )
 const { runTurn } = await import('@/queue/session-run.worker')
@@ -180,12 +180,12 @@ async function main() {
     // The whole transcript in one page: the prompt is in it, so its turn is.
     const full = await listMessagePage(sessionId, { limit: 100 })
     facts.fullPageTurns = full.turns
-    // The last two messages only: the prompt is not in the page, but every
-    // message in it names the turn — so the turn still comes back.
+    // Asked for the last two messages only: they are the turn's tail, so the
+    // page grows down to the turn's prompt instead of cutting it.
     const tail = await listMessagePage(sessionId, { limit: 2 })
     facts.tailPage = {
       seqs: tail.messages.map((m) => m.seq),
-      turnIds: tail.messages.map((m) => m.turnId),
+      hasOlder: tail.hasOlder,
       turns: tail.turns,
     }
     facts.afterModeTurns = (await listMessagePage(sessionId, { after: 1 })).turns?.map((t) => t.id)
@@ -230,6 +230,16 @@ async function main() {
       promptSeq: t.promptSeq,
     }))
     facts.recentLimited = (await recentTurns(sessionId, 1)).map((t) => t.id)
+    // A page starting exactly on the second prompt still holds the first
+    // turn's tail, which was written after it — so it grows to the first.
+    const secondSeq = rows.find((r) => r.id === second)?.seq ?? -1
+    const fromSecond = await listMessagePage(sessionId, { limit: rows.length - secondSeq })
+    facts.midTurnPage = {
+      secondSeq,
+      seqs: fromSecond.messages.map((m) => m.seq),
+      hasOlder: fromSecond.hasOlder,
+      turns: fromSecond.turns?.map((t) => t.id),
+    }
   }
 
   // --- a turn that fails ---------------------------------------------------------
@@ -246,6 +256,55 @@ async function main() {
         .at(-1)
         ?.turns as Record<string, unknown>[] | undefined,
     }
+  }
+
+  // --- a turn too long for one page --------------------------------------------------
+  //
+  // Written straight into the table: a real `runTurn` thousands of steps long
+  // would only make this slower. What is under test is the page query.
+  {
+    const sessionId = await newSession()
+    // Leaves more than a base page (100) for the second request, so that one
+    // has to grow to reach the prompt.
+    const steps = MAX_PAGE_ROWS + 300
+    const shortId = randomUUID()
+    const longId = randomUUID()
+    const rows: (typeof messages.$inferInsert)[] = [
+      { id: shortId, sessionId, seq: 0, type: 'prompt', payload: { text: 'short' } },
+      { sessionId, seq: 1, type: 'assistant', turnId: shortId, payload: {} },
+      { id: longId, sessionId, seq: 2, type: 'prompt', payload: { text: 'long' } },
+    ]
+    for (let i = 0; i < steps; i++) {
+      rows.push({ sessionId, seq: 3 + i, type: 'assistant', turnId: longId, payload: { i } })
+    }
+    await db.insert(messages).values(rows)
+
+    const pages: { seqs: number[]; hasOlder: boolean; turns: string[] }[] = []
+    let page = await listMessagePage(sessionId, { limit: 100 })
+    for (;;) {
+      pages.push({
+        seqs: page.messages.map((m) => m.seq),
+        hasOlder: page.hasOlder,
+        turns: page.turns?.map((t) => t.id) ?? [],
+      })
+      if (!page.hasOlder || pages.length > 5) break
+      page = await listMessagePage(sessionId, { before: page.messages[0]?.seq, limit: 100 })
+    }
+    facts.longTurn = { max: MAX_PAGE_ROWS, lastSeq: 2 + steps, shortId, longId, pages }
+  }
+
+  // --- rows from before turnId existed ------------------------------------------------
+  {
+    const sessionId = await newSession()
+    await db.insert(messages).values([
+      { sessionId, seq: 0, type: 'prompt', payload: { text: 'one' } },
+      { sessionId, seq: 1, type: 'assistant', payload: {} },
+      { sessionId, seq: 2, type: 'assistant', payload: {} },
+      { sessionId, seq: 3, type: 'prompt', payload: { text: 'two' } },
+      ...[4, 5, 6, 7].map((seq) => ({ sessionId, seq, type: 'assistant', payload: {} })),
+    ])
+    const page = await listMessagePage(sessionId, { limit: 2 })
+    facts.legacyPage = { seqs: page.messages.map((m) => m.seq), hasOlder: page.hasOlder }
   }
 
   // --- a prompt nobody has claimed yet ---------------------------------------------

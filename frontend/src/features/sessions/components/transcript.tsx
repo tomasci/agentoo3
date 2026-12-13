@@ -791,7 +791,9 @@ function TranscriptView({
   /** Greys the button out while a send is in flight. */
   runAsCodeDisabled?: boolean
   /** Loads the page before the window, for a block whose turn started above
-   * it. Must be stable, for the same reason as `onRunAsCode`. */
+   * it — only ever a turn longer than the backend's largest page, since every
+   * other page arrives as whole turns. Must be stable, for the same reason as
+   * `onRunAsCode`. */
   onLoadOlder?: () => void
   loadingOlder?: boolean
   /** The session's Jira actions (useJiraActions), shown under the turn that

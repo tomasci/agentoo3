@@ -171,12 +171,58 @@ dbTest('a page holding the prompt lists its turn, with start, end and outcome', 
   expect(Date.parse(turn?.endedAt ?? '') >= Date.parse(turn?.startedAt ?? '')).toBe(true)
 })
 
-dbTest("a page that starts after the prompt still lists the turn its messages name", () => {
+dbTest("a page asked for only a turn's tail grows down to the turn's prompt", () => {
   const promptId = fact<string>('promptId')
-  const tail = fact<{ seqs: number[]; turnIds: string[]; turns: Turn[] }>('tailPage')
-  expect(tail.seqs).toEqual([3, 4])
-  expect(tail.turnIds).toEqual([promptId, promptId])
+  const tail = fact<{ seqs: number[]; hasOlder: boolean; turns: Turn[] }>('tailPage')
+  expect(tail.seqs).toEqual([0, 1, 2, 3, 4])
+  expect(tail.hasOlder).toBe(false)
   expect(tail.turns.map((t) => [t.id, t.outcome])).toEqual([[promptId, 'completed']])
+})
+
+dbTest('a page starting on a prompt sent mid-turn grows to the turn it interrupted', () => {
+  const { first, second } = fact<{ first: string; second: string }>('midTurn')
+  const page = fact<{ secondSeq: number; seqs: number[]; hasOlder: boolean; turns: string[] }>(
+    'midTurnPage',
+  )
+  // Asked for exactly the rows from the second prompt on…
+  expect(page.secondSeq).toBeGreaterThan(0)
+  // …and got the first turn as well, which some of those rows belong to.
+  expect(page.seqs[0]).toBe(0)
+  expect(page.seqs).toEqual(page.seqs.map((_, i) => i))
+  expect(page.hasOlder).toBe(false)
+  expect(page.turns).toEqual([first, second])
+})
+
+dbTest('a turn longer than MAX_PAGE_ROWS comes back in pieces that fit, then whole turns again', () => {
+  const { max, lastSeq, shortId, longId, pages } = fact<{
+    max: number
+    lastSeq: number
+    shortId: string
+    longId: string
+    pages: { seqs: number[]; hasOlder: boolean; turns: string[] }[]
+  }>('longTurn')
+  // The newest MAX_PAGE_ROWS rows: the long turn, cut — its prompt is not in
+  // the page, but the page still lists the turn.
+  const firstStart = lastSeq - max + 1
+  expect(pages[0]?.seqs).toHaveLength(max)
+  expect(pages[0]?.seqs[0]).toBe(firstStart)
+  expect(pages[0]?.seqs.at(-1)).toBe(lastSeq)
+  expect(pages[0]?.hasOlder).toBe(true)
+  expect(pages[0]?.turns).toEqual([longId])
+  // The rest of it, down to its prompt, and not into the turn before it.
+  expect(pages[1]?.seqs[0]).toBe(2)
+  expect(pages[1]?.seqs.at(-1)).toBe(firstStart - 1)
+  expect(pages[1]?.hasOlder).toBe(true)
+  expect(pages[1]?.turns).toEqual([longId])
+  expect(pages[2]).toEqual({ seqs: [0, 1], hasOlder: false, turns: [shortId] })
+  expect(pages).toHaveLength(3)
+})
+
+dbTest('rows from before turnId existed grow to the nearest prompt below them', () => {
+  expect(fact<{ seqs: number[]; hasOlder: boolean }>('legacyPage')).toEqual({
+    seqs: [3, 4, 5, 6, 7],
+    hasOlder: true,
+  })
 })
 
 dbTest('an after-mode page lists its turns as well', () => {
