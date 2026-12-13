@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.202 — 2026-12-13
+
+### Improved
+- Scrolling up through a long session now loads whole turns at once. Each work block arrives complete, with your message above it, instead of filling in a little at a time while nothing seems to change on screen. Opening a session shows the latest turn whole as well. Only an exceptionally long turn still loads in parts.
+
 ## 1.5.198 — 2026-12-10
 
 ### New

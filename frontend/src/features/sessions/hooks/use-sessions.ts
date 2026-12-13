@@ -127,8 +127,11 @@ export function useDeleteSession(projectId: string) {
 // from.
 export type SessionMessage = GetApiSessionsIdMessagesStatus200['messages'][number]
 
-/** Backward page size, and the size of the initial "newest N" load — both
- * bounded modes the backend supports (see the endpoint's own doc comment). */
+/** Where each bounded page starts, the initial "newest N" load included (see
+ * the endpoint's own doc comment). Not where it ends: the backend grows every
+ * such page down to whole turns, so one can come back far longer than this —
+ * a reader scrolling up gets whole work blocks, not a collapsed block that
+ * fills in a slice per request. */
 export const PAGE_SIZE = 100
 
 export function useSession(sessionId: string) {

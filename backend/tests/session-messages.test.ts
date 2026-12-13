@@ -97,20 +97,42 @@ function inArrayValues(node: unknown): unknown[] {
     .map((p) => p.value)
 }
 
-type Leaf = { col: string; op: '=' | '>' | '<'; value: unknown }
+type Leaf = { col: string; op: '=' | '>' | '>=' | '<' | 'in'; value: unknown }
 
 /** Every `col op value` leaf reachable under a where/order argument. */
 function collectLeaves(node: unknown, out: Leaf[] = []): Leaf[] {
   if (!isSqlNode(node)) return out
   const col = node.queryChunks.find(isColumn)
-  const opMatch = textOf(node).match(/ (=|>|<) /)
+  const opMatch = textOf(node).match(/ (=|>=|>|<|in) /)
   if (col && opMatch) {
-    const param = node.queryChunks.find(isParam)
-    out.push({ col: col.name, op: opMatch[1] as Leaf['op'], value: param?.value })
+    const op = opMatch[1] as Leaf['op']
+    const value = op === 'in' ? inArrayValues(node) : node.queryChunks.find(isParam)?.value
+    out.push({ col: col.name, op, value })
     return out
   }
   for (const chunk of node.queryChunks) collectLeaves(chunk, out)
   return out
+}
+
+/** A leaf's column is the SQL name (`session_id`); a fixture row's key is the
+ * drizzle one (`sessionId`). */
+const keyOf = (col: string) => col.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+
+/** Every leaf has to hold: the queries under test only ever `and` them. */
+function matches(row: Row, leaf: Leaf): boolean {
+  const v = row[keyOf(leaf.col)]
+  switch (leaf.op) {
+    case '=':
+      return v === leaf.value
+    case '>':
+      return (v as number) > (leaf.value as number)
+    case '>=':
+      return (v as number) >= (leaf.value as number)
+    case '<':
+      return (v as number) < (leaf.value as number)
+    case 'in':
+      return (leaf.value as unknown[]).includes(v)
+  }
 }
 
 function isDescOrder(node: unknown): boolean {
@@ -131,12 +153,10 @@ function rowsFor(table: string, whereNode: unknown, orderArg: unknown, limitN: n
   }
   if (table !== 'messages') throw new Error(`fake db: unexpected table ${table}`)
 
-  const cursor = collectLeaves(whereNode).find((l) => l.col === 'seq')
-  let rows = transcript.filter((r) => {
-    if (!cursor) return true
-    const seq = r.seq as number
-    return cursor.op === '>' ? seq > (cursor.value as number) : seq < (cursor.value as number)
-  })
+  // Every condition, not just the seq cursor: turnsForRows asks for prompts by
+  // id, and the turn rounding asks for a seq range and for the nearest prompt.
+  const leaves = collectLeaves(whereNode)
+  let rows = transcript.filter((r) => leaves.every((leaf) => matches(r, leaf)))
 
   const desc = isDescOrder(orderArg)
   rows = [...rows].sort((a, b) =>
@@ -207,7 +227,7 @@ mock.module(`${B}/queue/index.ts`, () => ({
   enqueueLearningRun: async () => ({}),
 }))
 
-const { listMessagePage } = await import(`${B}/features/sessions/service.ts`)
+const { listMessagePage, MAX_PAGE_ROWS } = await import(`${B}/features/sessions/service.ts`)
 
 const seqs = (page: { messages: { seq: number }[] }) => page.messages.map((m) => m.seq)
 
@@ -268,6 +288,149 @@ test('`limit` alone reports hasOlder=false when the whole transcript fits in one
   const page = await listMessagePage(SESSION_ID, { limit: 20 })
   expect(seqs(page)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   expect(page.hasOlder).toBe(false)
+})
+
+// --- whole turns: a bounded page never ends partway through one ----------------
+//
+// A turn longer than a page used to come back a slice at a time, each slice
+// only adding steps to a collapsed work block, so scrolling up looked stuck
+// until the slice with the prompt arrived. A page now grows down to the prompt
+// of every turn its rows belong to.
+
+/** A row at `seq`, valid however long the transcript: `message` above writes
+ * its seq into the minutes of its timestamp, which stops parsing at 60. */
+const row = (seq: number, fields: Row): Row => ({
+  ...message(seq),
+  createdAt: new Date(Date.UTC(2026, 8, 1, 10) + seq * 1000),
+  turnId: null,
+  ...fields,
+})
+const idOf = (seq: number) => message(seq).id
+const promptAt = (seq: number) =>
+  row(seq, {
+    type: 'prompt',
+    turnStartedAt: null,
+    turnEndedAt: null,
+    turnOutcome: null,
+    turnDetail: null,
+  })
+/** A row the turn whose prompt is at `promptSeq` wrote. */
+const stepOf = (seq: number, promptSeq: number) => row(seq, { turnId: idOf(promptSeq) })
+
+/** Turns back to back, each its prompt and then `steps` rows. Returns each
+ * prompt's seq. */
+function layTurns(...steps: number[]): number[] {
+  transcript = []
+  const prompts: number[] = []
+  for (const count of steps) {
+    const promptSeq = transcript.length
+    prompts.push(promptSeq)
+    transcript.push(promptAt(promptSeq))
+    for (let i = 0; i < count; i++) transcript.push(stepOf(transcript.length, promptSeq))
+  }
+  return prompts
+}
+
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+const turnSeqs = (page: { turns?: { promptSeq: number }[] }) => page.turns?.map((t) => t.promptSeq)
+
+test("a page that would cut a turn grows down to that turn's prompt", async () => {
+  layTurns(3, 6) // prompts at 0 and 4; 0..10
+  const page = await listMessagePage(SESSION_ID, { limit: 3 })
+  expect(seqs(page)).toEqual(range(4, 10))
+  expect(page.hasOlder).toBe(true)
+  expect(turnSeqs(page)).toEqual([4])
+})
+
+test('a page that already starts on a prompt stays at `limit`', async () => {
+  layTurns(3, 6)
+  const page = await listMessagePage(SESSION_ID, { limit: 7 })
+  expect(seqs(page)).toEqual(range(4, 10))
+  expect(page.hasOlder).toBe(true)
+})
+
+test('a page grown to the very first prompt reports nothing older', async () => {
+  layTurns(8)
+  const page = await listMessagePage(SESSION_ID, { limit: 3 })
+  expect(seqs(page)).toEqual(range(0, 8))
+  expect(page.hasOlder).toBe(false)
+})
+
+test('paging back through a transcript visits every row once, each page from a prompt', async () => {
+  const prompts = layTurns(3, 6, 2) // prompts at 0, 4 and 11; 0..13
+  const pages: number[][] = []
+  let page = await listMessagePage(SESSION_ID, { limit: 3 })
+  pages.push(seqs(page))
+  while (page.hasOlder) {
+    page = await listMessagePage(SESSION_ID, { before: seqs(page)[0], limit: 3 })
+    pages.push(seqs(page))
+  }
+  expect(pages).toEqual([range(11, 13), range(4, 10), range(0, 3)])
+  expect(pages.map((p) => p[0])).toEqual([...prompts].reverse())
+})
+
+test('a page that ends on a prompt sent mid-turn still grows to the turn it interrupted', async () => {
+  // Z, then A; B is sent while A runs, so its prompt sits among A's steps.
+  transcript = [
+    promptAt(0),
+    stepOf(1, 0),
+    promptAt(2), // A
+    stepOf(3, 2),
+    promptAt(4), // B, queued mid-A
+    stepOf(5, 2),
+    stepOf(6, 2),
+    stepOf(7, 4),
+    stepOf(8, 4),
+  ]
+  // Starts exactly on B's prompt, but 5 and 6 are A's.
+  const page = await listMessagePage(SESSION_ID, { limit: 5 })
+  expect(seqs(page)).toEqual(range(2, 8))
+  expect(page.hasOlder).toBe(true)
+  expect(turnSeqs(page)).toEqual([2, 4])
+})
+
+test('what a page grows into can name an older turn still, and it grows to that one too', async () => {
+  transcript = [
+    promptAt(0), // Y
+    stepOf(1, 0),
+    promptAt(2), // Z
+    stepOf(3, 2),
+    promptAt(4), // A
+    stepOf(5, 4),
+    stepOf(6, 2), // Z's background task, reporting while A runs
+    stepOf(7, 4),
+    promptAt(8), // B
+    stepOf(9, 8),
+    stepOf(10, 8),
+  ]
+  // 7..10 names A; growing to A's prompt brings in 6, which names Z.
+  const page = await listMessagePage(SESSION_ID, { limit: 4 })
+  expect(seqs(page)).toEqual(range(2, 10))
+  expect(page.hasOlder).toBe(true)
+  expect(turnSeqs(page)).toEqual([2, 4, 8])
+})
+
+test('rows from before turnId existed grow to the nearest prompt below them', async () => {
+  transcript = [promptAt(0), row(1, {}), row(2, {}), promptAt(3), ...range(4, 7).map((seq) => row(seq, {}))]
+  const page = await listMessagePage(SESSION_ID, { limit: 2 })
+  expect(seqs(page)).toEqual(range(3, 7))
+  expect(page.hasOlder).toBe(true)
+})
+
+test('a turn too long for one page comes back MAX_PAGE_ROWS at a time, newest first', async () => {
+  const steps = MAX_PAGE_ROWS + 500
+  layTurns(steps) // 0..steps
+  const first = await listMessagePage(SESSION_ID, { limit: 100 })
+  expect(first.messages).toHaveLength(MAX_PAGE_ROWS)
+  expect(seqs(first)[0]).toBe(steps - MAX_PAGE_ROWS + 1)
+  expect(seqs(first).at(-1)).toBe(steps)
+  expect(first.hasOlder).toBe(true)
+  // Its prompt is not in the page, but the turn its rows name still is.
+  expect(turnSeqs(first)).toEqual([0])
+
+  const rest = await listMessagePage(SESSION_ID, { before: seqs(first)[0], limit: 100 })
+  expect(seqs(rest)).toEqual(range(0, steps - MAX_PAGE_ROWS))
+  expect(rest.hasOlder).toBe(false)
 })
 
 // --- after: unchanged, forward, unbounded --------------------------------------
