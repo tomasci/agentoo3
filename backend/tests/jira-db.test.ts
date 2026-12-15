@@ -522,8 +522,8 @@ dbTest('attaching saves the task as AB-1.md with its origin, through the upload 
   expect(f.keys).toEqual(['alreadyInSession', 'file'])
   expect(f.fileValid).toBe(true)
   expect(f.alreadyInSession).toBe(false)
-  // Nothing has taken it yet: it waits for the next message.
-  expect(f.waiting).toBe(true)
+  // Files belong to the session; nothing is "waiting for the next message".
+  expect(f.hasWaiting).toBe(false)
   expect(f.file).toMatchObject({
     originalFilename: 'AB-1.md',
     mimeType: 'text/markdown',
@@ -553,23 +553,21 @@ dbTest('what is saved is byte for byte what the preview showed', () => {
   expect(f.onDiskStartsWith).toStartWith('# AB-1: Login fails with a plus sign')
 })
 
-dbTest('attaching an unchanged task again returns the same pending file and adds nothing', () => {
+dbTest('attaching an unchanged task again returns the same file, says it is already there, and adds nothing', () => {
   expect(fact('attach').again).toEqual({
     status: 201,
     sameFile: true,
-    alreadyInSession: false,
-    waiting: true,
+    alreadyInSession: true,
     rows: 1,
     blobs: 1,
   })
 })
 
-dbTest('once a turn has announced it, attaching it again says it is already in the session', () => {
+dbTest('announced or not, an unchanged task attached again is already in the session', () => {
   expect(fact('attach').announcedAgain).toEqual({
     status: 201,
     sameFile: true,
     alreadyInSession: true,
-    waiting: false,
   })
 })
 
@@ -589,8 +587,8 @@ dbTest('identical bytes uploaded by hand are kept as they are: the attach finds 
     status: 201,
     sameFile: true,
     origin: null,
-    alreadyInSession: false,
-    waiting: true,
+    // The same bytes are in the session already, uploaded by hand.
+    alreadyInSession: true,
     rows: 1,
   })
 })
@@ -712,33 +710,18 @@ dbTest('a file of another session, an unknown id, a deleted file and vanished by
 
 // --- sending with no text --------------------------------------------------------
 
-dbTest('an empty message needs something waiting to go with it', () => {
+dbTest('an empty message is refused, whatever is attached to the session', () => {
   const f = fact('emptySend')
-  const refusal = 'Write a message or attach a file or task'
-  expect(f.noFiles).toBe(refusal)
-  expect(f.whitespace).toBe(refusal)
-  expect(f.withPending).toBe('allowed')
+  expect(f.noFiles).toBe('Write a message')
+  expect(f.whitespace).toBe('Write a message')
+  // A file attached and not yet mentioned to the agent is the session's, not
+  // something an empty message could carry.
+  expect(f.withPending).toBe('Write a message')
 })
 
-dbTest('what is already announced, missing, deleted, or in another session does not count', () => {
+dbTest('over the route an empty message is a 400, and the cap on length stands', () => {
   const f = fact('emptySend')
-  const refusal = 'Write a message or attach a file or task'
-  expect(f.onlyAnnounced).toBe(refusal)
-  expect(f.onlyMissing).toBe(refusal)
-  expect(f.onlyDeleted).toBe(refusal)
-  expect(f.filesOnlyElsewhere).toBe(refusal)
-})
-
-dbTest('a message with text is always allowed', () => {
-  expect(fact('emptySend').withText).toBe('allowed')
-})
-
-dbTest('over the route the refusal is a 400 in the usual envelope, and the cap on length stands', () => {
-  const f = fact('emptySend')
-  expect(f.emptyViaRoute).toEqual({
-    status: 400,
-    error: 'Write a message or attach a file or task',
-  })
+  expect(f.emptyViaRoute.status).toBe(400)
   expect(f.spacesViaRoute.status).toBe(400)
   expect(f.tooLong).toBe(400)
 })

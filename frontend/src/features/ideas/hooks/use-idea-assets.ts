@@ -155,9 +155,9 @@ export function useIdeaAssetUploads(ideaId: string) {
     setUploads((prev) => prev.filter((u) => u.id !== id))
   }, [])
 
-  /** Drops the tray's chips for these server file ids — the counterpart to
-   * `use-session-files.ts`'s `clearSent`, for whatever calls the equivalent of
-   * "done with this tray" here (an image block that consumed the upload, say). */
+  /** Drops the tray's chips for these server file ids, for whatever calls the
+   * equivalent of "done with this tray" here (an image block that consumed the
+   * upload, say). */
   const clearSent = useCallback((fileIds: string[]) => {
     if (fileIds.length === 0) return
     setUploads((prev) => prev.filter((u) => !(u.serverFile && fileIds.includes(u.serverFile.id))))

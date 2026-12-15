@@ -11,6 +11,7 @@ import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
 import './setup-env'
 import { getTableColumns, getTableName } from 'drizzle-orm'
 import { sessionMessageSchema } from '../src/features/sessions/schema'
+import { recordingTurn } from './sdk-prompt'
 
 const B = new URL('../src', import.meta.url).pathname
 
@@ -291,9 +292,9 @@ mock.module(`${B}/queue/index.ts`, () => ({
 }))
 
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
-  query: ({ prompt }: { prompt: string }) => {
-    prompts.push(prompt)
-    return queryBehaviour()
+  query: ({ prompt }: { prompt: unknown }) => {
+    const at = prompts.push('') - 1
+    return recordingTurn(prompt, (text) => (prompts[at] = text), queryBehaviour())
   },
   SYSTEM_PROMPT_DYNAMIC_BOUNDARY: '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__',
 }))
@@ -381,7 +382,7 @@ test('the announcement tells the agent how to read a large file without slurping
   expect(prompt).toContain('ATTACHMENTS.md')
 })
 
-test('announcing stamps announcedSeq with the prompt seq and links the message', async () => {
+test('announcing stamps announcedSeq with the prompt seq, and links nothing to the message', async () => {
   files = [
     file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') }),
     file({ id: 'f2', createdAt: new Date('2026-09-01T10:01:00Z') }),
@@ -390,10 +391,9 @@ test('announcing stamps announcedSeq with the prompt seq and links the message',
   await turn(7)
 
   expect(files.map((f) => f.announcedSeq)).toEqual([7, 7])
-  expect(messageFileLinks).toEqual([
-    { messageId: 'msg-7', fileId: 'f1', originalFilename: 'error.log', origin: null },
-    { messageId: 'msg-7', fileId: 'f2', originalFilename: 'error.log', origin: null },
-  ])
+  // Files belong to the session, not to the message whose turn first
+  // mentioned them: the app lists them in the session's own panel.
+  expect(messageFileLinks).toEqual([])
 })
 
 // --- exactly once -------------------------------------------------------------
@@ -406,7 +406,7 @@ test('the same file is not announced again on the next turn', async () => {
 
   expect(first).toContain('[attachments added]')
   expect(second).toBe('and again')
-  expect(messageFileLinks).toHaveLength(1)
+  expect(messageFileLinks).toHaveLength(0)
 })
 
 test('a file attached mid-session is announced on the very next turn, alone', async () => {
@@ -449,54 +449,12 @@ test('a turn with nothing new to say prepends nothing at all', async () => {
 // so a direct call from a file that does not itself register that mock could
 // silently resolve to whichever of those happened to still be active.
 
-test('a turn that links files republishes the prompt with files populated', async () => {
+test('announcing files republishes nothing: the prompt carries no files', async () => {
   files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
 
   await turn(7)
 
-  const republished = publishedEvents.filter((e) => e.kind === 'message')
-  expect(republished).toHaveLength(1)
-  const message = republished[0]?.message as {
-    seq: number
-    pending: boolean
-    files: unknown[]
-  }
-  expect(message.seq).toBe(7)
-  // Flipped by the same transaction that linked the files, which is exactly
-  // what lets the frontend's seq-keyed merge (message-cache.ts's
-  // `sameMessage`) treat this as a real update rather than a no-op: `pending`
-  // is part of its equality check and always goes true -> false here.
-  expect(message.pending).toBe(false)
-  expect(message.files).toEqual([
-    {
-      id: 'f1',
-      originalFilename: 'error.log',
-      mimeType: 'text/plain',
-      sizeBytes: 2048,
-      status: 'ready',
-      origin: null,
-    },
-  ])
-})
-
-test('the republished message satisfies the same contract, same key set', async () => {
-  // Key-set check, same convention as session-message-shape.test.ts's own two
-  // (against `sessionMessageSchema.shape` rather than a second call into
-  // service.ts — see this file's header comment on why): this is the
-  // historical bug restated for the third publish site, a raw row published
-  // instead of messageDto()'s DTO. Not the fuller `.safeParse` those two also
-  // do: this file's ids ('f1', 'msg-7') are deliberately readable rather than
-  // real UUIDs, which `sessionMessageSchema`'s `.uuid()` fields would reject
-  // for a reason unrelated to what this test is pinning.
-  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
-
-  await turn(7)
-
-  const republished = publishedEvents.filter((e) => e.kind === 'message')
-  expect(republished).toHaveLength(1)
-  expect(Object.keys(republished[0]?.message as object).sort()).toEqual(
-    Object.keys(sessionMessageSchema.shape).sort(),
-  )
+  expect(publishedEvents.filter((e) => e.kind === 'message')).toEqual([])
 })
 
 test('a turn that links nothing new publishes no extra message event', async () => {
@@ -543,36 +501,13 @@ test('a Jira task is announced as the task, with the note that its text is not i
   expect(prompt.endsWith('implement this')).toBe(true)
 })
 
-test('the link written for a Jira task carries its origin, and a plain file in the same batch does not', async () => {
-  files = [jiraFile(), file({ id: 'f2', createdAt: new Date('2026-09-01T10:01:00Z') })]
-
-  await turn(7)
-
-  expect(messageFileLinks).toEqual([
-    { messageId: 'msg-7', fileId: 'j1', originalFilename: 'AB-1234.md', origin: JIRA_ORIGIN },
-    { messageId: 'msg-7', fileId: 'f2', originalFilename: 'error.log', origin: null },
-  ])
-})
-
-test('a malformed stored origin is not copied onto the link, and the file is announced as a file', async () => {
+test('a malformed stored origin is announced as a plain file', async () => {
   files = [jiraFile({ origin: { kind: 'jira', key: 7 } })]
 
   const prompt = await turn(7)
 
-  expect(messageFileLinks[0]?.origin).toBeNull()
   expect(prompt).toContain('AB-1234.md, text/markdown')
   expect(prompt).not.toContain('Jira task')
-})
-
-test('the republished prompt carries the origin on its file', async () => {
-  files = [jiraFile()]
-
-  await turn(7)
-
-  const message = publishedEvents.find((e) => e.kind === 'message')?.message as {
-    files: { origin: unknown }[]
-  }
-  expect(message.files[0]?.origin).toEqual(JIRA_ORIGIN)
 })
 
 test('a Jira task sent with no text still produces a prompt for the agent: the announcement', async () => {
@@ -681,7 +616,7 @@ test('a file announced on a turn that died is announced again next turn', async 
   expect(second).toContain('[attachments added]')
 })
 
-test('the un-stamp clears announcedSeq and the message_files link the dead turn wrote', async () => {
+test('the un-stamp clears the announcedSeq the dead turn wrote', async () => {
   files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
   queryBehaviour = () => throwing('Claude Code process exited with code 143')
 
@@ -748,61 +683,40 @@ test('an interrupted turn that ends its stream cleanly also re-opens what it sta
   expect(messageFileLinks).toEqual([])
 })
 
-// --- telling clients the waiting set changed ---------------------------------
+// --- no files events from a turn -------------------------------------------------
 //
-// A client showing "waiting to go with the next message" has to refetch when a
-// turn takes the files (they stop waiting) and when a failed turn gives them
-// back (they wait again). Both are `files` events, which carry nothing else:
-// the files list is the one shape of the answer.
+// A turn announcing files (or giving the announcement back when it dies) does
+// not change the session's files, so clients have nothing to refetch: there is
+// no "waiting for the next message" set any more for a turn to change.
 
 const filesEvents = () => publishedEvents.filter((e) => e.kind === 'files')
 
-test('a turn that links files publishes files, after the prompt is republished', async () => {
+test('a turn that announces files publishes no files event', async () => {
   files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
 
   await turn(7)
 
-  expect(filesEvents()).toEqual([{ kind: 'files', sessionId: SESSION_ID }])
-  const kinds = publishedEvents.map((e) => e.kind)
-  expect(kinds.indexOf('files')).toBeGreaterThan(kinds.indexOf('message'))
-})
-
-test('a turn that links nothing publishes no files event', async () => {
-  await turn(4, 'just talking')
-
   expect(filesEvents()).toEqual([])
 })
 
-test('a turn that dies gives the files back, and says so', async () => {
-  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
-  queryBehaviour = () => throwing('Claude Code returned an error result: something went wrong')
+test('a turn that dies, is interrupted or is killed gives the announcement back quietly', async () => {
+  for (const behaviour of [
+    () => throwing('Claude Code returned an error result: something went wrong'),
+    () => throwing('Claude Code process exited with code 143'),
+    () =>
+      (async function* () {
+        for (const interrupt of interrupters) interrupt({ kind: 'interrupt' })
+      })(),
+  ]) {
+    files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
+    publishedEvents = []
+    queryBehaviour = behaviour
 
-  await turn(4)
+    await turn(4)
 
-  // Once when the turn took them, once when it gave them back.
-  expect(filesEvents()).toHaveLength(2)
-  expect(files[0]?.announcedSeq).toBeNull()
-})
-
-test('an interrupted turn gives the files back, and says so', async () => {
-  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
-  queryBehaviour = () =>
-    (async function* () {
-      for (const interrupt of interrupters) interrupt({ kind: 'interrupt' })
-    })()
-
-  await turn(4)
-
-  expect(filesEvents()).toHaveLength(2)
-})
-
-test('a killed process gives the files back, and says so', async () => {
-  files = [file({ id: 'f1', createdAt: new Date('2026-09-01T10:00:00Z') })]
-  queryBehaviour = () => throwing('Claude Code process exited with code 143')
-
-  await turn(4)
-
-  expect(filesEvents().length).toBeGreaterThanOrEqual(2)
+    expect(files[0]?.announcedSeq).toBeNull()
+    expect(filesEvents()).toEqual([])
+  }
 })
 
 test('a turn with nothing to give back publishes no files event when it fails', async () => {

@@ -1,6 +1,7 @@
 // Jira tasks from Telegram: the confirmation the bot posts when the task picker
-// has attached files (telegram_attached), its "Send now" button, the /task command
-// that opens the picker, and the picker's button next to "Open in app".
+// has attached files (telegram_attached), what an old "Send now" button does now,
+// the /task command that opens the picker, and the picker's button next to
+// "Open in app".
 // Driven through createOutbound.handleEvent and through createBot end to end,
 // with a fake Bot API, in-memory services and a virtual clock.
 
@@ -11,7 +12,7 @@ import { t, tHtml } from '../src/features/telegram/i18n'
 import { createOutbound } from '../src/features/telegram/outbound'
 import { createBot } from '../src/features/telegram/poller'
 import type { TelegramSettings } from '../src/features/telegram/settings'
-import { MAX_WAITING_LINES } from '../src/features/telegram/waiting'
+import { MAX_ATTACHED_LINES } from '../src/features/telegram/attached'
 import { AppError } from '../src/lib/errors'
 import type { SessionEvent } from '../src/lib/events'
 import {
@@ -59,6 +60,13 @@ const attached = (ids: string[] = []): SessionEvent => ({
   fileIds: ids,
 })
 
+/** The event as the picker sends it after attaching every file `files` holds. */
+const attachedAll = (files: Map<string, { id: string }[]>): SessionEvent =>
+  attached((files.get(SESSION_ID) ?? []).map((f) => f.id))
+
+const HEADER_EN = '📎 Attached to this session — the agent can use them right away:'
+const HEADER_RU = '📎 Добавлено в сессию — агент может пользоваться сразу:'
+
 /** A file created `minutes` after T0, so the order the bot lists them in is the one the test means. */
 const at = (minutes: number) => new Date(T0 + minutes * 60_000).toISOString()
 
@@ -96,7 +104,7 @@ function outboundSetup(p: { twoChats?: boolean } = {}) {
 }
 
 describe('telegram_attached', () => {
-  test('one message per bound topic, in that chat’s language, listing what is waiting', async () => {
+  test('one message per bound topic, in that chat’s language, listing what was attached', async () => {
     const s = outboundSetup({ twoChats: true })
     s.world.files.set(SESSION_ID, [
       jiraFileDto({
@@ -109,7 +117,7 @@ describe('telegram_attached', () => {
       fileDto({ sessionId: SESSION_ID, originalFilename: 'error.log', createdAt: at(2) }),
     ])
 
-    await s.event(attached())
+    await s.event(attachedAll(s.world.files))
 
     const sent = s.tg.of('sendMessage')
     expect(sent).toHaveLength(2)
@@ -119,57 +127,45 @@ describe('telegram_attached', () => {
     expect(boris.params.message_thread_id).toBe(B_THREAD)
     expect(alice.params.parse_mode).toBe('HTML')
     expect(alice.params.text).toBe(
-      '📎 Waiting to go with your next message:\n' +
+      `${HEADER_EN}\n` +
         '<b>AB-1234</b> · Login fails with a plus sign (In Progress)\n' +
         'error.log',
     )
     expect(boris.params.text).toBe(
-      '📎 Ждёт отправки вместе со следующим сообщением:\n' +
+      `${HEADER_RU}\n` +
         '<b>AB-1234</b> · Login fails with a plus sign (In Progress)\n' +
         'error.log',
     )
     expect(htmlProblem(String(alice.params.text))).toBeNull()
-    // Each message carries its own topic's button.
-    expect(buttonsOf(alice.params)).toEqual([
-      { text: '▶ Send now', callback_data: `sn:${s.a.id}` },
-    ])
-    expect(buttonsOf(boris.params)).toEqual([
-      { text: '▶ Отправить сейчас', callback_data: `sn:${s.b.id}` },
-    ])
+    // Nothing to press: they are the session's already.
+    expect(buttonsOf(alice.params)).toEqual([])
+    expect(buttonsOf(boris.params)).toEqual([])
   })
 
-  test('what is listed is read fresh: the files waiting now, not the ids in the event', async () => {
+  test('what is listed is what the event names, read fresh: not other files, not removed ones', async () => {
     const s = outboundSetup()
-    const first = jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'First', createdAt: at(1) })
-    const second = jiraFileDto({ sessionId: SESSION_ID, key: 'AB-2', summary: 'Second', createdAt: at(2) })
-    const sentAlready = jiraFileDto({
-      sessionId: SESSION_ID,
-      key: 'AB-3',
-      summary: 'Third',
-      createdAt: at(3),
-      waiting: false,
-    })
-    s.world.files.set(SESSION_ID, [sentAlready, second, first])
+    const earlier = jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'Earlier', createdAt: at(1) })
+    const first = jiraFileDto({ sessionId: SESSION_ID, key: 'AB-2', summary: 'First', createdAt: at(2) })
+    const second = jiraFileDto({ sessionId: SESSION_ID, key: 'AB-3', summary: 'Second', createdAt: at(3) })
+    s.world.files.set(SESSION_ID, [second, first, earlier])
 
-    // The page only named the newest; the next message will carry both waiting ones.
-    await s.event(attached([second.id, sentAlready.id]))
+    // The page attached two; a third id it names was removed (from the app) meanwhile.
+    await s.event(attached([second.id, first.id, crypto.randomUUID()]))
 
     const text = String(last(s.tg.of('sendMessage')).params.text)
-    expect(text).toContain('<b>AB-1</b> · First (In Progress)')
-    expect(text).toContain('<b>AB-2</b> · Second (In Progress)')
-    expect(text).not.toContain('AB-3')
-    // Oldest first: the order the agent is told about them in.
-    expect(text.indexOf('AB-1')).toBeLessThan(text.indexOf('AB-2'))
+    expect(text).not.toContain('AB-1')
+    expect(text).toContain('<b>AB-2</b> · First (In Progress)')
+    expect(text).toContain('<b>AB-3</b> · Second (In Progress)')
+    // Oldest first.
+    expect(text.indexOf('AB-2')).toBeLessThan(text.indexOf('AB-3'))
     expect(s.world.callsOf('attachments.listFiles').map((c) => c.args)).toEqual([[SESSION_ID]])
   })
 
-  test('nothing waiting any more (the user already sent): nothing is posted', async () => {
+  test('none of the named files is there any more: nothing is posted', async () => {
     const s = outboundSetup({ twoChats: true })
-    s.world.files.set(SESSION_ID, [
-      jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'Sent', waiting: false }),
-    ])
+    s.world.files.set(SESSION_ID, [jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'X' })])
 
-    await s.event(attached())
+    await s.event(attached([crypto.randomUUID()]))
 
     expect(s.tg.sends()).toEqual([])
   })
@@ -179,7 +175,7 @@ describe('telegram_attached', () => {
     s.world.topics.clear()
     s.world.files.set(SESSION_ID, [jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'X' })])
 
-    await s.event(attached())
+    await s.event(attachedAll(s.world.files))
 
     expect(s.tg.sends()).toEqual([])
   })
@@ -197,11 +193,11 @@ describe('telegram_attached', () => {
       fileDto({ sessionId: SESSION_ID, originalFilename: 'a<b>&c.txt', createdAt: at(2) }),
     ])
 
-    await s.event(attached())
+    await s.event(attachedAll(s.world.files))
 
     const text = String(last(s.tg.of('sendMessage')).params.text)
     expect(text.split('\n')).toEqual([
-      '📎 Waiting to go with your next message:',
+      HEADER_EN,
       '<b>AB-7</b> · Fix &lt;b&gt;bold&lt;/b&gt; &amp; "quotes" second line',
       'a&lt;b&gt;&amp;c.txt',
     ])
@@ -210,7 +206,7 @@ describe('telegram_attached', () => {
 
   test('a long list is capped, with how many more', async () => {
     const s = outboundSetup()
-    const total = MAX_WAITING_LINES + 3
+    const total = MAX_ATTACHED_LINES + 3
     s.world.files.set(
       SESSION_ID,
       Array.from({ length: total }, (_, i) =>
@@ -223,29 +219,18 @@ describe('telegram_attached', () => {
       ),
     )
 
-    await s.event(attached())
+    await s.event(attachedAll(s.world.files))
 
     const text = String(last(s.tg.of('sendMessage')).params.text)
     const lines = text.split('\n')
     // The header, the capped lines, and the count of the rest.
-    expect(lines).toHaveLength(1 + MAX_WAITING_LINES + 1)
+    expect(lines).toHaveLength(1 + MAX_ATTACHED_LINES + 1)
     expect(lines.at(-1)).toBe('+3 more')
     expect(lines[1]).toContain('<b>AB-1</b>')
-    expect(text).not.toContain(`AB-${MAX_WAITING_LINES + 1}<`)
+    expect(text).not.toContain(`AB-${MAX_ATTACHED_LINES + 1}<`)
     // Summaries are cut, so the message is far from Telegram's cap.
     expect(text.length).toBeLessThan(3000)
     expect(lines[1]?.length).toBeLessThan(200)
-  })
-
-  test('the Send now button fits in callback_data', async () => {
-    const s = outboundSetup()
-    s.world.files.set(SESSION_ID, [jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'X' })])
-
-    await s.event(attached())
-
-    const data = buttonsOf(last(s.tg.of('sendMessage')).params)[0]?.callback_data as string
-    expect(new TextEncoder().encode(data).length).toBeLessThanOrEqual(MAX_CALLBACK_BYTES)
-    expect(decodeCallback(data)).toEqual({ kind: 'sendNow', topicId: s.a.id })
   })
 
   test('one topic that cannot be written to does not cost the others their message', async () => {
@@ -259,7 +244,7 @@ describe('telegram_attached', () => {
       (params) => params.chat_id === ALICE.id,
     )
 
-    await s.event(attached())
+    await s.event(attachedAll(s.world.files))
 
     expect(s.world.callsOf('bindings.dropBinding').map((c) => c.args)).toEqual([[s.a.id]])
     const delivered = s.tg.of('sendMessage').filter((c) => c.params.chat_id === BORIS.id)
@@ -283,7 +268,7 @@ describe('telegram_attached', () => {
     s.world.files.set(SESSION_ID, [jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'X' })])
     s.tg.fail('sendMessage', { code: 500, description: 'Internal Server Error' })
 
-    await s.event(attached())
+    await s.event(attachedAll(s.world.files))
 
     expect(
       s.ctx.log.lines.some((l) => l.level === 'warn' && l.message.includes('Could not confirm')),
@@ -348,19 +333,9 @@ async function running(
 }
 
 describe('Send now', () => {
-  /** The picker attached AB-1234; returns the confirmation the bot posted. */
-  async function confirmed(s: Awaited<ReturnType<typeof running>>) {
-    s.world.files.set(SESSION_ID, [
-      jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1234', summary: 'Login fails' }),
-    ])
-    expect(s.world.emit(SESSION_ID, attached())).toBe(true)
-    await s.bot.idle()
-    const post = last(s.tg.of('sendMessage'))
-    const data = buttonsOf(post.params)[0]?.callback_data as string
-    s.tg.clear()
-    s.world.calls.length = 0
-    return { data, messageId: 1000 }
-  }
+  // Attachments used to wait for the next message, and the confirmation had a
+  // button to send them on their own. They go straight to the session now, so
+  // the bot no longer posts one — but old ones are still in people's chats.
 
   test('through the running bot, an attach is confirmed in the topic', async () => {
     const topic = boundTopic()
@@ -369,124 +344,67 @@ describe('Send now', () => {
       jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1234', summary: 'Login fails' }),
     ])
 
-    expect(s.world.emit(SESSION_ID, attached())).toBe(true)
+    expect(s.world.emit(SESSION_ID, attachedAll(s.world.files))).toBe(true)
     await s.bot.idle()
 
     const post = last(s.tg.of('sendMessage'))
     expect(post.params.chat_id).toBe(ALICE.id)
     expect(post.params.message_thread_id).toBe(THREAD)
     expect(String(post.params.text)).toContain('<b>AB-1234</b> · Login fails (In Progress)')
+    expect(buttonsOf(post.params)).toEqual([])
   })
 
-  test('sends an empty message in the topic’s mode, answers with a toast, removes the button', async () => {
+  test('an old button sends nothing: it says why, in the presser’s language, and goes', async () => {
     const topic = boundTopic({ mode: 'qa' })
     const s = await running({ topics: [topic] })
-    const { data, messageId } = await confirmed(s)
+    const messageId = 1000
 
-    await s.deliver(callback(ALICE, data, { messageId, thread: THREAD }))
+    await s.deliver(callback(ALICE, `sn:${topic.id}`, { messageId, thread: THREAD }))
 
-    expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
-      [SESSION_ID, '', 'qa'],
+    expect(s.world.callsOf('sessions.sendMessage')).toEqual([])
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([
+      t('en', 'toast.sendNowGone'),
     ])
-    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual(['Sent'])
-    const edits = s.tg.of('editMessageReplyMarkup')
-    expect(edits).toHaveLength(1)
-    expect(edits[0]?.params).toEqual({
-      chat_id: ALICE.id,
-      message_id: messageId,
-      reply_markup: { inline_keyboard: [] },
-    })
+    expect(s.tg.of('editMessageReplyMarkup').map((c) => c.params)).toEqual([
+      { chat_id: ALICE.id, message_id: messageId, reply_markup: { inline_keyboard: [] } },
+    ])
     // The toast comes first: the edit can wait on the chat's rate limit.
     const order = s.tg.calls.map((c) => c.method)
     expect(order.indexOf('answerCallbackQuery')).toBeLessThan(order.indexOf('editMessageReplyMarkup'))
-    // Nothing is said in the topic: the status message of the turn is the answer.
     expect(s.tg.of('sendMessage')).toEqual([])
-    // And what was waiting went with it.
-    expect(s.world.files.get(SESSION_ID)?.every((f) => !f.waiting)).toBe(true)
   })
 
-  test('the toast is in the presser’s language', async () => {
+  test('in Russian', async () => {
     const topic = boundTopic({ chatId: BORIS.id })
     const s = await running({ topics: [topic] })
-    const { data } = await confirmed(s)
 
-    await s.deliver(callback(BORIS, data, { thread: THREAD }))
+    await s.deliver(callback(BORIS, `sn:${topic.id}`, { thread: THREAD }))
 
-    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual(['Отправлено'])
-  })
-
-  test('pressed again, or after the user sent from the app: "Nothing is waiting", button removed', async () => {
-    const topic = boundTopic()
-    const s = await running({ topics: [topic] })
-    const { data, messageId } = await confirmed(s)
-
-    await s.deliver(callback(ALICE, data, { messageId, thread: THREAD }))
-    await s.deliver(callback(ALICE, data, { messageId, thread: THREAD }))
-
-    expect(s.world.callsOf('sessions.sendMessage')).toHaveLength(2)
     expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([
-      'Sent',
-      'Nothing is waiting to be sent',
+      t('ru', 'toast.sendNowGone'),
     ])
-    // Removed both times: a stale button has nothing left to offer.
-    expect(s.tg.of('editMessageReplyMarkup')).toHaveLength(2)
   })
 
-  test('nothing waiting, in Russian', async () => {
-    const topic = boundTopic({ chatId: BORIS.id })
-    const s = await running({ topics: [topic] })
-    const { data } = await confirmed(s)
-    s.world.files.set(SESSION_ID, [])
-
-    await s.deliver(callback(BORIS, data, { thread: THREAD }))
-
-    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual(['Нечего отправлять'])
-  })
-
-  test('any other failure is the generic toast, and the button stays', async () => {
+  test('a button whose message cannot be edited is still answered', async () => {
     const topic = boundTopic()
     const s = await running({ topics: [topic] })
-    const { data, messageId } = await confirmed(s)
-    s.world.failNext('sessions.sendMessage', new Error('database is down'))
-
-    await s.deliver(callback(ALICE, data, { messageId, thread: THREAD }))
-
-    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([t('en', 'toast.failed')])
-    expect(s.tg.of('editMessageReplyMarkup')).toEqual([])
-  })
-
-  test('a conflict (409, the project is not ready) is a failure too, not "nothing is waiting"', async () => {
-    const topic = boundTopic()
-    const s = await running({ topics: [topic] })
-    const { data } = await confirmed(s)
-    s.world.failNext('sessions.sendMessage', new AppError('Project is "cloning"', 409))
-
-    await s.deliver(callback(ALICE, data, { thread: THREAD }))
-
-    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([t('en', 'toast.failed')])
-  })
-
-  test('a button whose message cannot be edited still counts as sent', async () => {
-    const topic = boundTopic()
-    const s = await running({ topics: [topic] })
-    const { data } = await confirmed(s)
     s.tg.fail('editMessageReplyMarkup', {
       code: 400,
       description: "Bad Request: message can't be edited",
     })
 
-    await s.deliver(callback(ALICE, data, { thread: THREAD }))
+    await s.deliver(callback(ALICE, `sn:${topic.id}`, { thread: THREAD }))
 
-    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual(['Sent'])
-    expect(s.world.callsOf('sessions.sendMessage')).toHaveLength(1)
+    expect(s.tg.of('answerCallbackQuery').map((c) => c.params.text)).toEqual([
+      t('en', 'toast.sendNowGone'),
+    ])
   })
 
-  test("another chat's topic, an unknown topic and a deleted session send nothing", async () => {
+  test("another chat's topic, an unknown topic and a deleted session: the generic toast", async () => {
     const theirs = topicRow({ chatId: BORIS.id, messageThreadId: 8, sessionId: SESSION_ID })
     const tomb = topicRow({ chatId: ALICE.id, messageThreadId: 9, sessionId: null })
     const s = await running({ topics: [theirs, tomb] })
 
-    // Alice presses (or forges) a button that names Boris's topic, a tombstone, and a topic that is not there.
     await s.deliver(callback(ALICE, `sn:${theirs.id}`))
     await s.deliver(callback(ALICE, `sn:${tomb.id}`))
     await s.deliver(callback(ALICE, 'sn:11111111-2222-4333-8444-555555555555'))
@@ -564,7 +482,7 @@ describe('/task', () => {
     const reply = replies[0] as TgCall
     expect(reply.params.chat_id).toBe(ALICE.id)
     expect(reply.params.message_thread_id).toBe(THREAD)
-    expect(reply.params.text).toBe('Pick Jira tasks to attach to your next message.')
+    expect(reply.params.text).toBe('Pick Jira tasks to attach to this session.')
     expect(buttonsOf(reply.params)).toEqual([
       { text: '📎 Choose Jira tasks', web_app: { url: TASK_URL } },
     ])
@@ -586,41 +504,36 @@ describe('/task', () => {
     ])
   })
 
-  test('files already waiting are listed under it, the way the confirmation lists them', async () => {
+  test('the tasks the session already has are listed under it, the way the confirmation lists them', async () => {
     const s = await running({ topics: [boundTopic()], jira: true })
     s.world.files.set(SESSION_ID, [
       jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'First', createdAt: at(1) }),
-      jiraFileDto({
-        sessionId: SESSION_ID,
-        key: 'AB-2',
-        summary: 'Already sent',
-        createdAt: at(2),
-        waiting: false,
-      }),
+      jiraFileDto({ sessionId: SESSION_ID, key: 'AB-2', summary: 'Second', createdAt: at(2) }),
       fileDto({ sessionId: SESSION_ID, originalFilename: 'notes.md', createdAt: at(3) }),
     ])
 
     await s.deliver(fromAlice('/task'))
 
     const reply = last(s.tg.of('sendMessage'))
+    // Tasks only: a plain file is not what this command is about.
     expect(reply.params.text).toBe(
-      'Pick Jira tasks to attach to your next message.\n\n' +
-        '📎 Waiting to go with your next message:\n' +
+      'Pick Jira tasks to attach to this session.\n\n' +
+        '📎 Already in this session:\n' +
         '<b>AB-1</b> · First (In Progress)\n' +
-        'notes.md',
+        '<b>AB-2</b> · Second (In Progress)',
     )
     expect(htmlProblem(String(reply.params.text))).toBeNull()
     expect(buttonsOf(reply.params)).toHaveLength(1)
   })
 
-  test('a failed read of the waiting files costs only the list', async () => {
+  test('a failed read of the session’s files costs only the list', async () => {
     const s = await running({ topics: [boundTopic()], jira: true })
     s.world.failNext('attachments.listFiles', new Error('database is down'))
 
     await s.deliver(fromAlice('/task'))
 
     const reply = last(s.tg.of('sendMessage'))
-    expect(reply.params.text).toBe('Pick Jira tasks to attach to your next message.')
+    expect(reply.params.text).toBe('Pick Jira tasks to attach to this session.')
     expect(buttonsOf(reply.params)).toHaveLength(1)
   })
 
@@ -913,7 +826,7 @@ describe('the picker beside "Open in app" under a topic’s messages', () => {
 })
 
 describe('a typed message in a topic', () => {
-  test('still goes through sendMessage with its text, and takes what was waiting', async () => {
+  test('still goes through sendMessage with its text; attached files stay the session’s', async () => {
     const s = await running({ topics: [boundTopic()], jira: true })
     s.world.files.set(SESSION_ID, [jiraFileDto({ sessionId: SESSION_ID, key: 'AB-1', summary: 'X' })])
 
@@ -922,6 +835,6 @@ describe('a typed message in a topic', () => {
     expect(s.world.callsOf('sessions.sendMessage').map((c) => c.args)).toEqual([
       [SESSION_ID, 'look at the task', 'auto'],
     ])
-    expect(s.world.files.get(SESSION_ID)?.[0]?.waiting).toBe(false)
+    expect(s.world.files.get(SESSION_ID)).toHaveLength(1)
   })
 })

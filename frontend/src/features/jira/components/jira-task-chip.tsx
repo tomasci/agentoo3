@@ -31,15 +31,16 @@ const ATTACHMENT_STATE = {
 
 /**
  * A Jira task as a tile, in the same shape as the file tiles beside it — in
- * the composer's tray while it waits for the message, and in the transcript
- * under the message it went with. Wider than a file tile (`w-40`) because the
+ * the transcript, under a message an older version of the app sent it with.
+ * (A task attached today is a row of the session's "Used in this session"
+ * panel instead, which is why nothing renders the `saving` and `error` states
+ * any more.) Wider than a file tile (`w-40`) because the
  * summary is the part that says which task this is: the key alone is a
  * number, and two lines of summary are what makes it recognisable at a glance.
  *
- * Presentational: the tray and the transcript each know different things
- * about a task (one has a request in flight, the other a link row that may have
- * outlived its file), so they say which `state` it is in and what the tile's
- * click and × do, and this only draws it. `onOpen` makes the whole tile a
+ * Presentational: whoever renders it knows things it cannot (a link row that
+ * may have outlived its file), so they say which `state` it is in and what the
+ * tile's click and × do, and this only draws it. `onOpen` makes the whole tile a
  * button; `onRemove` adds the × above it (`attachment.tsx` puts actions over
  * the trigger so both stay independently clickable).
  */
@@ -125,8 +126,8 @@ export function JiraTaskChip({
 }
 
 /**
- * A task copy that is saved as a session file, for the tray (once the save
- * finished) and the transcript (the file linked to a sent message). Clicking it
+ * A task copy that is saved as a session file, for the transcript (the file
+ * linked to a message an older version sent it with). Clicking it
  * opens the stored copy in a sheet — what the agent gets, which is not
  * necessarily what Jira says today.
  *

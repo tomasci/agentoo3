@@ -65,14 +65,14 @@ await english.init({
 let attached: string[][] = []
 let cancels = 0
 let navigations = 0
-let waiting: ReadonlySet<string> = new Set()
+let inSession: ReadonlySet<string> = new Set()
 
 function Shell({ variant }: { variant: Variant }) {
   const body = (
     <JiraTaskPickerBody
       variant={variant}
       projectId="p1"
-      inTrayKeys={waiting}
+      attachedKeys={inSession}
       onAttach={(keys) => attached.push(keys)}
       onCancel={() => cancels++}
       onNavigate={() => navigations++}
@@ -140,7 +140,7 @@ beforeEach(() => {
   attached = []
   cancels = 0
   navigations = 0
-  waiting = new Set()
+  inSession = new Set()
   issueCalls = []
   listHandler = () => ({ issues: [], nextCursor: null })
 })
@@ -207,7 +207,7 @@ const VARIANTS: Variant[] = ['dialog', 'page']
 // --- the same body, two shells ---------------------------------------------------
 
 test('both variants show the same rows, tabs, marks and preview for the same data', async () => {
-  waiting = new Set(['AB-2'])
+  inSession = new Set(['AB-2'])
   listHandler = () => ({
     issues: [
       issue('AB-1', { summary: 'Login fails', status: 'In Progress', issueType: 'Bug' }),
@@ -233,7 +233,7 @@ test('both variants show the same rows, tabs, marks and preview for the same dat
   expect(seen.dialog.rows.map((r) => r.key)).toEqual(['AB-1', 'AB-2'])
   expect(seen.page).toEqual(seen.dialog)
   // …and it really is the same body doing it: the mark, the preview text.
-  expect(seen.page.rows[1]?.text).toContain('Waiting')
+  expect(seen.page.rows[1]?.text).toContain('In session')
   expect(seen.page.rows[1]?.selected).toBe('true')
   expect(seen.page.rows[1]?.disabled).toBe('true')
   expect(seen.page.pane).toContain('Body of AB-1')

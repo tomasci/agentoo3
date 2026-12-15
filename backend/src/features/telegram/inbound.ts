@@ -12,6 +12,7 @@
 
 import type { RequestedMode } from '@/features/sessions/schema'
 import { AppError } from '@/lib/errors'
+import { fileLinesHtml } from './attached'
 import type { TelegramTopic } from './bindings'
 import { type Callback, decodeCallback } from './callbacks'
 import {
@@ -40,7 +41,6 @@ import {
   replyHtml,
 } from './messaging'
 import { describeError } from './runtime'
-import { waitingLinesHtml } from './waiting'
 
 /** Telegram will not let a bot download a file over this, whatever the size says. */
 export const TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024
@@ -267,7 +267,7 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
 
   /** /task in a topic: the button that opens the Jira task picker for this
    * session, or what is missing for it to open (no Jira for the project, or no
-   * address for the app). Says what already waits to go with the next message. */
+   * address for the app). Lists the tasks the session already has. */
   async function offerTaskPicker(topic: TelegramTopic, locale: Locale) {
     if (topic.sessionId === null) return
     const sessionId = topic.sessionId
@@ -305,21 +305,21 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       return
     }
 
-    // What the next message will carry already, read afresh. Not essential to
-    // the picker opening, so a failure to read it is only a shorter answer.
-    const waiting = await services.attachments
+    // The tasks the session has already, read afresh. Not essential to the
+    // picker opening, so a failure to read them is only a shorter answer.
+    const tasks = await services.attachments
       .listFiles(sessionId)
-      .then(({ files }) => files.filter((file) => file.waiting))
+      .then(({ files }) => files.filter((file) => file.origin !== null))
       .catch((error) => {
         log.warn(`Could not read the files of session ${sessionId}: ${describeError(error)}`)
         return []
       })
-    const list = waiting.length > 0 ? waitingLinesHtml(waiting, locale) : ''
+    const list = tasks.length > 0 ? fileLinesHtml(tasks, locale) : ''
     await replyHtml(
       ctx,
       to,
       list
-        ? `${tHtml(locale, 'task.pick')}\n\n${tHtml(locale, 'waiting.header')}\n${list}`
+        ? `${tHtml(locale, 'task.pick')}\n\n${tHtml(locale, 'task.inSession')}\n${list}`
         : tHtml(locale, 'task.pick'),
       { inline_keyboard: [[choose]] },
     )
@@ -653,9 +653,11 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
     await ack(t(locale, 'toast.stopping'))
   }
 
-  /** "Send now" under the confirmation that tasks were attached: the next
-   * message, with nothing typed, so only what is waiting goes. The same chat
-   * check as Stop's: a forwarded button names a topic that is not this chat's. */
+  /** "Send now" under an old confirmation that tasks were attached, from when
+   * attachments waited for the next message. They go straight to the session
+   * now, so there is nothing for it to send: it says so and goes. The same
+   * chat check as Stop's: a forwarded button names a topic that is not this
+   * chat's. */
   async function onSendNowPressed(
     topicId: string,
     at: { chatId: number; messageId: number },
@@ -667,21 +669,10 @@ export function createInbound(ctx: BotContext, hooks: InboundHooks): Inbound {
       await ack(t(locale, 'toast.failed'))
       return
     }
-    let sent = true
-    try {
-      await services.sessions.sendMessage(topic.sessionId, '', topic.mode)
-    } catch (error) {
-      // The only way an empty message is refused is that nothing waits (the
-      // user sent already, from here or from the app): the buttons' premise is
-      // gone. Anything else is a failure.
-      if (!(error instanceof AppError && error.status === 400)) throw error
-      sent = false
-    }
     // Answered before the edit: that can wait on the chat's flood control, and a
     // callback query that is not answered in time expires.
-    await ack(t(locale, sent ? 'toast.sent' : 'toast.nothingWaiting'))
-    // Either way the button has done what it can; leaving it would invite a
-    // press that can only repeat this. The press itself already worked, so a
+    await ack(t(locale, 'toast.sendNowGone'))
+    // Leaving the button would invite a press that can only repeat this. A
     // message that cannot be edited (too old, deleted) is not a failure.
     try {
       await ctx.sender.run(at.chatId, () =>

@@ -2,6 +2,17 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.203 — 2026-12-15
+
+### New
+- "Used in this session": a panel beside the conversation lists every file and Jira task in the session — the ones you attached and the ones the agent opened itself — grouped by type, one line each. Click a row to open it: an image in the viewer, a task in its preview, any other file downloads. Hide the panel with its button, and it stays hidden; on a phone the same list opens from the header as a drawer.
+- A message you send while the agent is working now goes into the work in progress: the agent reads it as soon as its current step finishes, instead of waiting for the whole turn to end. Helper agents working on part of the task are told too. A message in a different mode (Talk while the agent codes, say) still waits and runs after.
+
+### Improved
+- Files and Jira tasks belong to the session the moment you attach them — there is no tray above the message box any more. The agent can open them right away, even mid-turn, and every agent working at that moment is told they arrived (or that you removed one).
+- Stop stops everything: a message the agent had not read yet stays in the conversation, marked as not read, and nothing runs on its own afterwards. Your next message starts the session again.
+- In Telegram, tasks picked with 📎 Jira tasks are attached to the session straight away; the bot confirms what was added, with nothing more to press.
+
 ## 1.5.202 — 2026-12-13
 
 ### Improved

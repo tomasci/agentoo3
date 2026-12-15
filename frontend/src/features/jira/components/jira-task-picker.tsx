@@ -127,15 +127,15 @@ function ListSkeleton() {
  * checkbox is the same: a picture of the row's selected state, not a second
  * thing to tab to.
  *
- * A task already waiting for the next message shows ticked and cannot be
- * ticked off here: attaching it again would only hand back the same copy, and
- * taking it out is the tray chip's job.
+ * A task already attached to the session shows ticked and cannot be ticked
+ * off here: attaching it again would only hand back the same copy, and taking
+ * it out is the session panel's job.
  */
 function IssueRow({
   id,
   issue,
   selected,
-  inTray,
+  attached,
   active,
   onClick,
   onPreview,
@@ -143,7 +143,7 @@ function IssueRow({
   id: string
   issue: JiraIssueSummary
   selected: boolean
-  inTray: boolean
+  attached: boolean
   active: boolean
   onClick: () => void
   onPreview: () => void
@@ -155,20 +155,20 @@ function IssueRow({
       id={id}
       role="option"
       tabIndex={-1}
-      aria-selected={selected || inTray}
-      aria-disabled={inTray || undefined}
+      aria-selected={selected || attached}
+      aria-disabled={attached || undefined}
       data-active={active || undefined}
       data-key={issue.key}
       onClick={onClick}
       className={cn(
         'flex cursor-default items-start gap-3 rounded-lg px-3 py-2 select-none',
         'hover:bg-muted/60 data-active:bg-muted',
-        inTray && 'opacity-70',
+        attached && 'opacity-70',
       )}
     >
       <Checkbox
-        checked={selected || inTray}
-        disabled={inTray}
+        checked={selected || attached}
+        disabled={attached}
         tabIndex={-1}
         aria-hidden="true"
         className="pointer-events-none mt-0.5"
@@ -184,7 +184,7 @@ function IssueRow({
           <JiraStatusBadge status={issue.status} category={issue.statusCategory} />
           {issue.issueType && <span>{issue.issueType}</span>}
           {issue.assignee && <span className="truncate">{issue.assignee}</span>}
-          {inTray && <Badge variant="secondary">{t('jira.picker.waiting')}</Badge>}
+          {attached && <Badge variant="secondary">{t('jira.picker.inSession')}</Badge>}
         </div>
       </div>
       {/* The preview pane sits beside the list from `md` up; below that there
@@ -367,16 +367,16 @@ function PickerFooter({
 export function JiraTaskPickerBody({
   variant,
   projectId,
-  inTrayKeys,
+  attachedKeys,
   onAttach,
   onCancel,
   onNavigate,
 }: {
   variant: JiraTaskPickerVariant
   projectId: string
-  /** Keys of the Jira tasks already waiting for the next message, wherever
-   * they were attached from. */
-  inTrayKeys: ReadonlySet<string>
+  /** Keys of the Jira tasks already attached to the session, wherever they
+   * were attached from. */
+  attachedKeys: ReadonlySet<string>
   /** The ticked keys, in the order they were ticked. */
   onAttach: (keys: string[]) => void
   /** Cancel in the footer. */
@@ -467,14 +467,14 @@ export function JiraTaskPickerBody({
 
   const toggle = useCallback(
     (key: string) => {
-      if (inTrayKeys.has(key)) return
+      if (attachedKeys.has(key)) return
       setSelected((prev) => {
         const next = new Set(prev)
         if (!next.delete(key)) next.add(key)
         return next
       })
     },
-    [inTrayKeys],
+    [attachedKeys],
   )
 
   // Enter in the list: the ticked rows, or — with nothing ticked — just the
@@ -485,7 +485,7 @@ export function JiraTaskPickerBody({
   }
   const attachFromList = () => {
     if (selected.size > 0) attach([...selected])
-    else if (activeIssue && !inTrayKeys.has(activeIssue.key)) attach([activeIssue.key])
+    else if (activeIssue && !attachedKeys.has(activeIssue.key)) attach([activeIssue.key])
   }
 
   const move = (delta: number | 'first' | 'last') => {
@@ -570,7 +570,7 @@ export function JiraTaskPickerBody({
               <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
               {t('jira.picker.back')}
             </Button>
-            {activeIssue && !inTrayKeys.has(activeIssue.key) && (
+            {activeIssue && !attachedKeys.has(activeIssue.key) && (
               <Button
                 type="button"
                 variant={selected.has(activeIssue.key) ? 'secondary' : 'default'}
@@ -715,7 +715,7 @@ export function JiraTaskPickerBody({
                   id={optionIdOf(baseId, issue.key)}
                   issue={issue}
                   selected={selected.has(issue.key)}
-                  inTray={inTrayKeys.has(issue.key)}
+                  attached={attachedKeys.has(issue.key)}
                   active={issue.key === activeIssue?.key}
                   onClick={() => {
                     setActiveKey(issue.key)
@@ -777,9 +777,9 @@ export function JiraTaskPickerBody({
 }
 
 /**
- * Pick Jira tasks to attach to the message being written. Opens over the
- * session from the composer's `+` menu; "Attach" hands the ticked keys to
- * `onAttach` (the tray saves each one as a session file) and closes.
+ * Pick Jira tasks to attach to the session. Opens over the session from the
+ * composer's `+` menu; "Attach" hands the ticked keys to `onAttach` (which
+ * saves each one as a session file, there and then) and closes.
  *
  * Search and the three lists all show the same rows, and the ticks outlive both
  * — a task found by search can be ticked, then the tab switched, then another
@@ -793,15 +793,15 @@ export function JiraTaskPicker({
   projectId,
   open,
   onOpenChange,
-  inTrayKeys,
+  attachedKeys,
   onAttach,
 }: {
   projectId: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Keys of the Jira tasks already waiting for the next message — in this
-   * tab's tray, being saved or saved, or attached from anywhere else. */
-  inTrayKeys: ReadonlySet<string>
+  /** Keys of the Jira tasks already attached to the session — being saved by
+   * this tab, saved, or attached from anywhere else. */
+  attachedKeys: ReadonlySet<string>
   onAttach: (keys: string[]) => void
 }) {
   const close = () => onOpenChange(false)
@@ -811,7 +811,7 @@ export function JiraTaskPicker({
         <JiraTaskPickerBody
           variant="dialog"
           projectId={projectId}
-          inTrayKeys={inTrayKeys}
+          attachedKeys={attachedKeys}
           onAttach={(keys) => {
             onAttach(keys)
             close()

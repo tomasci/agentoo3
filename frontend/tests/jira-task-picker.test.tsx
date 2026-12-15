@@ -79,7 +79,7 @@ await english.init({
 
 let attached: string[][] = []
 let openChanges: boolean[] = []
-let inTray: ReadonlySet<string> = new Set()
+let inSession: ReadonlySet<string> = new Set()
 
 function Harness() {
   const [open, setOpen] = useState(true)
@@ -91,7 +91,7 @@ function Harness() {
         openChanges.push(next)
         setOpen(next)
       }}
-      inTrayKeys={inTray}
+      attachedKeys={inSession}
       onAttach={(keys) => attached.push(keys)}
     />
   )
@@ -143,7 +143,7 @@ beforeEach(() => {
   issueCalls = []
   attached = []
   openChanges = []
-  inTray = new Set()
+  inSession = new Set()
   listHandler = () => ({ issues: [], nextCursor: null })
 })
 
@@ -334,15 +334,15 @@ test('a stale search is cancelled when the text changes again', async () => {
   expect(listCalls.at(-1)).toEqual({ q: 'login', limit: 25 })
 })
 
-test('a task already waiting for the next message shows ticked with a "Waiting" badge, cannot be unticked, and is not handed back', async () => {
-  inTray = new Set(['AB-2'])
+test('a task already attached to the session shows ticked with an "In session" badge, cannot be unticked, and is not handed back', async () => {
+  inSession = new Set(['AB-2'])
   listHandler = () => page('AB-1', 'AB-2')
   await mount()
 
   expect(row('AB-2').getAttribute('aria-selected')).toBe('true')
   expect(row('AB-2').getAttribute('aria-disabled')).toBe('true')
-  expect(text(row('AB-2'))).toContain('Waiting')
-  expect(text(row('AB-1'))).not.toContain('Waiting')
+  expect(text(row('AB-2'))).toContain('In session')
+  expect(text(row('AB-1'))).not.toContain('In session')
 
   await click(row('AB-2'))
   // Still nothing of the reader's own ticked, so nothing to attach.

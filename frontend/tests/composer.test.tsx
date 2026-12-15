@@ -1,12 +1,14 @@
-// The session composer on its own: layout of the footer (queue line, tray,
-// input box, alerts), the compact/expanded input-group switch, the attach and
-// send buttons, paste/drop, and the tray's per-upload tiles (state,
-// description, object-URL preview and its cleanup, lightbox vs the X action).
+// The session composer on its own: layout of the footer (queue line, input
+// box, alerts), the compact/expanded input-group switch, the attach and send
+// buttons, and paste/drop. Attaching puts a file straight into the session, so
+// there is no tray here — what the session's files look like is
+// tests/used-panel.test.tsx — and the send button belongs to typed text alone.
 //
 // Rendered under a private `cimode` i18n instance so `t()` returns the bare
 // key — see tests/transcript-attachments.test.tsx for why this must never be
 // react-i18next's process-wide default. One test uses a second, private `en`
-// instance to check the usage line's interpolated values, which cimode hides.
+// instance to check that no English tray or usage text shows up, which cimode's
+// bare keys would hide.
 //
 // Only the literal-newline path into expanded mode is exercised here: the
 // wrap-by-width path compares real layout heights, and happy-dom reports 0
@@ -27,10 +29,7 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { I18nextProvider } from 'react-i18next'
 import { Composer, type ComposerAttachments, hasWrapped } from '../src/features/sessions/components/composer'
-import type {
-  AttachmentUpload,
-  SessionFilesUsage,
-} from '../src/features/sessions/hooks/use-session-files'
+import type { SessionFilesUsage } from '../src/features/sessions/hooks/use-session-files'
 import en from '../src/shared/i18n/locales/en.json'
 
 const cimode = i18next.createInstance()
@@ -46,27 +45,6 @@ await english.init({
 
 type ComposerProps = Parameters<typeof Composer>[0]
 
-// --- URL.createObjectURL / revokeObjectURL stubs ---------------------------
-
-let created: { url: string; file: unknown }[] = []
-let revoked: string[] = []
-let urlSeq = 0
-const realCreate = URL.createObjectURL
-const realRevoke = URL.revokeObjectURL
-
-beforeEach(() => {
-  created = []
-  revoked = []
-  URL.createObjectURL = ((obj: unknown) => {
-    const url = `blob:http://localhost/test-${urlSeq++}`
-    created.push({ url, file: obj })
-    return url
-  }) as typeof URL.createObjectURL
-  URL.revokeObjectURL = ((url: string) => {
-    revoked.push(url)
-  }) as typeof URL.revokeObjectURL
-})
-
 // --- fixtures ---------------------------------------------------------------
 
 const usage: SessionFilesUsage = {
@@ -79,43 +57,20 @@ const usage: SessionFilesUsage = {
 const mkFile = (name: string, type: string, size = 2048) =>
   new File([new Uint8Array(size)], name, { type })
 
-let uploadSeq = 0
-// `name`/`size`/`mimeType` default from `o.file` — the shape a real `attach()`
-// produces — so every existing call site here (all of which pass a `file`)
-// needs no change of its own; `o` can still override any of the three, the
-// same as it can `id`/`progress`/`status`.
-const upload = (o: Partial<AttachmentUpload> & { file: File }): AttachmentUpload => ({
-  id: `u-${uploadSeq++}`,
-  progress: 0,
-  status: 'done',
-  name: o.file.name,
-  size: o.file.size,
-  mimeType: o.file.type,
-  ...o,
-})
-
 let calls: {
   onChange: string[]
   onSubmit: number
   onAttach: { files: File[]; usage?: SessionFilesUsage }[]
-  onCancel: string[]
-  onRemove: AttachmentUpload[]
 }
 
 const attachments = (o: Partial<ComposerAttachments> = {}): ComposerAttachments => ({
-  uploads: [],
   usage: undefined,
-  usagePending: false,
-  usageError: null,
-  pendingCount: 0,
   onAttach: (files, u) => calls.onAttach.push({ files, usage: u }),
-  onCancel: (id) => calls.onCancel.push(id),
-  onRemove: (u) => calls.onRemove.push(u),
+  attachedJiraKeys: new Set(),
   ...o,
 })
 
 const props = (o: Partial<ComposerProps> = {}): ComposerProps => ({
-  sessionId: 's1',
   value: '',
   onChange: (v) => calls.onChange.push(v),
   onSubmit: () => {
@@ -169,15 +124,13 @@ function unmount() {
 }
 
 beforeEach(() => {
-  calls = { onChange: [], onSubmit: 0, onAttach: [], onCancel: [], onRemove: [] }
+  calls = { onChange: [], onSubmit: 0, onAttach: [] }
 })
 
 afterEach(() => {
   unmount()
   root = undefined
   document.body.replaceChildren()
-  URL.createObjectURL = realCreate
-  URL.revokeObjectURL = realRevoke
 })
 
 const flush = async () => {
@@ -209,7 +162,6 @@ const textarea = () => {
   if (!t) throw new Error('no textarea')
   return t
 }
-const tiles = () => qa('[data-slot="attachment"]')
 const before = (a: Node, b: Node) =>
   (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 
@@ -230,31 +182,22 @@ const QA = 'sessions.turnMode.qa'
 
 // --- 1. footer layout -------------------------------------------------------
 
-test('root is a <footer> ordering queue line, tray, input box, then the alert', () => {
-  mount(
-    props({
-      queueLine: 'QUEUE-LINE',
-      error: 'SEND-FAILED',
-      attachments: attachments({ uploads: [upload({ file: mkFile('a.txt', 'text/plain') })] }),
-    }),
-  )
+test('root is a <footer> ordering queue line, input box, then the alert', () => {
+  mount(props({ queueLine: 'QUEUE-LINE', error: 'SEND-FAILED' }))
 
   const f = footer()
   expect(f.tagName).toBe('FOOTER')
 
   const queue = Array.from(f.querySelectorAll('span')).find((s) => s.textContent === 'QUEUE-LINE')
-  const tray = q('[data-slot="attachment-group"]')
   const group = inputGroup()
   const alerts = qa('[data-slot="alert"], [role="alert"]', f)
   const destructive = alerts.find((a) => a.textContent?.includes('SEND-FAILED'))
 
   expect(queue).toBeDefined()
-  expect(tray).not.toBeNull()
   expect(destructive).toBeDefined()
-  if (!queue || !tray || !destructive) throw new Error('missing a region')
+  if (!queue || !destructive) throw new Error('missing a region')
 
-  expect(before(queue, tray)).toBe(true)
-  expect(before(tray, group)).toBe(true)
+  expect(before(queue, group)).toBe(true)
   expect(before(group, destructive)).toBe(true)
   // The alert does not live inside the input box.
   expect(group.contains(destructive)).toBe(false)
@@ -268,104 +211,27 @@ test('an empty queueLine renders no queue line, and no alert without its flag', 
   expect(kids.map((k) => k.tagName)).toEqual(['INPUT', 'DIV'])
 })
 
-// --- 2. tray + usage only with uploads -------------------------------------
+// --- 2. no tray ------------------------------------------------------------------
 
-test('with zero uploads there is no tray and no usage/blocking/usage-error text, even with usage given', () => {
-  mount(
-    props({
-      attachments: attachments({
-        usage,
-        usagePending: true,
-        usageError: new Error('USAGE-BOOM'),
-        pendingCount: 2,
-      }),
-    }),
-  )
-  expect(q('[data-slot="attachment-group"]')).toBeNull()
-  const text = container.textContent ?? ''
-  expect(text).not.toContain('sessions.attachments.usage')
-  expect(text).not.toContain('USAGE-BOOM')
-  expect(text).not.toContain('sessions.attachments.usageLoadFailed')
-  expect(text).not.toContain('sessions.attachments.blockingSend')
-  expect(q('[data-slot="spinner"]')).toBeNull()
-})
-
-test('with zero uploads the real English usage string is absent too', () => {
+test('there is no tray, tile or usage text anywhere in the composer, even with usage given', () => {
   mount(props({ attachments: attachments({ usage }) }), english)
-  expect(container.textContent ?? '').not.toContain('files ·')
+  expect(q('[data-slot="attachment-group"]')).toBeNull()
+  expect(q('[data-slot="attachment"]')).toBeNull()
+  expect(q('[data-slot="spinner"]')).toBeNull()
+  const text = container.textContent ?? ''
+  expect(text).not.toContain('files ·')
+  expect(text).not.toContain('Waiting for')
 })
 
-test('with uploads the usage line sits directly below the tray, above the input box', () => {
-  mount(
-    props({
-      attachments: attachments({
-        usage,
-        uploads: [upload({ file: mkFile('a.txt', 'text/plain') })],
-      }),
-    }),
-  )
-  const tray = q('[data-slot="attachment-group"]')
-  const usageSpan = Array.from(container.querySelectorAll('span')).find(
-    (s) => s.textContent === 'sessions.attachments.usage',
-  )
-  expect(tray).not.toBeNull()
-  expect(usageSpan).toBeDefined()
-  if (!tray || !usageSpan) return
-  expect(tray.contains(usageSpan)).toBe(false)
-  expect(before(tray, usageSpan)).toBe(true)
-  expect(before(usageSpan, inputGroup())).toBe(true)
+test('the footer holds the queue line, the hidden file input and the input group — and nothing else', () => {
+  mount(props({ queueLine: 'QUEUE-LINE', attachments: attachments({ usage }) }))
+  expect(Array.from(footer().children).map((k) => k.tagName)).toEqual(['SPAN', 'INPUT', 'DIV'])
 })
 
-test('the usage line interpolates count, maxFiles, used and max', () => {
-  mount(
-    props({
-      attachments: attachments({
-        usage,
-        uploads: [upload({ file: mkFile('a.txt', 'text/plain') })],
-      }),
-    }),
-    english,
-  )
-  expect(container.textContent).toContain('2 of 10 files · 1.0 KB of 1.0 MB')
-})
-
-test('with uploads, the usage spinner, the usage error and the blocking line show when their inputs say so', () => {
-  mount(
-    props({
-      attachments: attachments({
-        usagePending: true,
-        usageError: new Error('USAGE-BOOM'),
-        pendingCount: 1,
-        uploads: [upload({ file: mkFile('a.txt', 'text/plain') })],
-      }),
-    }),
-  )
-  expect(q('[data-slot="spinner"]', footer())).not.toBeNull()
-  expect(container.textContent).toContain('USAGE-BOOM')
-  expect(container.textContent).toContain('sessions.attachments.blockingSend')
-  // None of it inside the input box.
-  expect(inputGroup().textContent).not.toContain('USAGE-BOOM')
-})
-
-test('a usage error with no message of its own falls back to usageLoadFailed', () => {
-  mount(
-    props({
-      attachments: attachments({
-        usageError: { some: 'thing' },
-        uploads: [upload({ file: mkFile('a.txt', 'text/plain') })],
-      }),
-    }),
-  )
-  expect(container.textContent).toContain('sessions.attachments.usageLoadFailed')
-})
-
-test('pendingCount 0 with uploads shows no blocking line', () => {
-  mount(
-    props({
-      attachments: attachments({ uploads: [upload({ file: mkFile('a.txt', 'text/plain') })] }),
-    }),
-  )
-  expect(container.textContent).not.toContain('sessions.attachments.blockingSend')
+test('a Jira task already in the session changes nothing about the composer itself', () => {
+  mount(props({ attachments: attachments({ attachedJiraKeys: new Set(['AB-1']) }) }))
+  expect(Array.from(footer().children).map((k) => k.tagName)).toEqual(['INPUT', 'DIV'])
+  expect(byLabel(SEND)).toBeNull()
 })
 
 // --- 3. empty value ---------------------------------------------------------
@@ -584,288 +450,6 @@ test('dragover on the footer is prevented so it is a valid drop target', () => {
     footer().dispatchEvent(ev)
   })
   expect(ev.defaultPrevented).toBe(true)
-})
-
-// --- 9/10. tile state + description ----------------------------------------
-
-test('every tray tile is vertical and carries data-state from the upload status', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [
-          upload({ file: mkFile('a.txt', 'text/plain'), status: 'uploading', progress: 10 }),
-          upload({ file: mkFile('b.txt', 'text/plain'), status: 'error' }),
-          upload({ file: mkFile('c.txt', 'text/plain'), status: 'done' }),
-        ],
-      }),
-    }),
-  )
-  const t = tiles()
-  expect(t.length).toBe(3)
-  expect(t.map((x) => x.getAttribute('data-orientation'))).toEqual([
-    'vertical',
-    'vertical',
-    'vertical',
-  ])
-  expect(t.map((x) => x.getAttribute('data-state'))).toEqual(['uploading', 'error', 'done'])
-  // Every tile sits inside the attachment group.
-  const group = q('[data-slot="attachment-group"]')
-  for (const x of t) expect(group?.contains(x)).toBe(true)
-})
-
-const description = (tile: Element) => q('[data-slot="attachment-description"]', tile)
-const title = (tile: Element) => q('[data-slot="attachment-title"]', tile)
-
-test('done tile: title is the filename, description is "<EXT> · <size>", no title attribute', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [upload({ file: mkFile('report.pdf', 'application/pdf', 2048) })],
-      }),
-    }),
-  )
-  const [tile] = tiles()
-  if (!tile) throw new Error('no tile')
-  expect(title(tile)?.textContent).toBe('report.pdf')
-  expect(description(tile)?.textContent).toBe('PDF · 2.0 KB')
-  expect(description(tile)?.hasAttribute('title')).toBe(false)
-})
-
-test('uploading tile: description is "<EXT> · <progress>%"', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [
-          upload({ file: mkFile('notes.md', 'text/markdown'), status: 'uploading', progress: 42 }),
-        ],
-      }),
-    }),
-  )
-  const [tile] = tiles()
-  if (!tile) throw new Error('no tile')
-  expect(description(tile)?.textContent).toBe('MD · 42%')
-})
-
-test('error tile with precheckFailed: tooLargeForSession, mirrored into title', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [
-          upload({ file: mkFile('big.bin', ''), status: 'error', precheckFailed: true }),
-        ],
-      }),
-    }),
-  )
-  const [tile] = tiles()
-  if (!tile) throw new Error('no tile')
-  const d = description(tile)
-  expect(d?.textContent).toBe('sessions.attachments.tooLargeForSession')
-  expect(d?.getAttribute('title')).toBe('sessions.attachments.tooLargeForSession')
-})
-
-test('error tile from the server: the server message, mirrored into title', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [
-          upload({
-            file: mkFile('x.exe', ''),
-            status: 'error',
-            error: { response: { data: { error: 'File type not allowed' } } },
-          }),
-        ],
-      }),
-    }),
-  )
-  const [tile] = tiles()
-  if (!tile) throw new Error('no tile')
-  const d = description(tile)
-  expect(d?.textContent).toBe('File type not allowed')
-  expect(d?.getAttribute('title')).toBe('File type not allowed')
-})
-
-test('error tile with no usable message falls back to uploadFailed, mirrored into title', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [upload({ file: mkFile('x.txt', 'text/plain'), status: 'error' })],
-      }),
-    }),
-  )
-  const [tile] = tiles()
-  if (!tile) throw new Error('no tile')
-  const d = description(tile)
-  expect(d?.textContent).toBe('sessions.attachments.uploadFailed')
-  expect(d?.getAttribute('title')).toBe('sessions.attachments.uploadFailed')
-})
-
-// --- 11. object-URL previews ------------------------------------------------
-
-for (const type of ['image/png', 'image/jpeg', 'image/webp', 'image/gif']) {
-  test(`a ${type} upload shows an <img> from URL.createObjectURL(file)`, () => {
-    const file = mkFile('pic', type)
-    mount(props({ attachments: attachments({ uploads: [upload({ file })] }) }))
-    expect(created.length).toBe(1)
-    expect(created[0]?.file).toBe(file)
-    const img = q<HTMLImageElement>('[data-slot="attachment"] img')
-    expect(img?.getAttribute('src')).toBe(created[0]?.url ?? 'missing')
-  })
-}
-
-for (const type of ['text/markdown', 'image/heic', '', 'image/svg+xml']) {
-  test(`a "${type}" upload shows no <img> and creates no object URL`, () => {
-    mount(
-      props({
-        attachments: attachments({ uploads: [upload({ file: mkFile('file.x', type) })] }),
-      }),
-    )
-    expect(tiles().length).toBe(1)
-    expect(q('img')).toBeNull()
-    expect(created.length).toBe(0)
-    expect(byLabel('sessions.attachments.preview')).toBeNull()
-  })
-}
-
-test('an uploading image already shows its preview', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [upload({ file: mkFile('a.png', 'image/png'), status: 'uploading', progress: 3 })],
-      }),
-    }),
-  )
-  expect(q('[data-slot="attachment"] img')).not.toBeNull()
-})
-
-test('removing an image upload from uploads revokes exactly its object URL', () => {
-  const a = upload({ file: mkFile('a.png', 'image/png') })
-  const b = upload({ file: mkFile('b.png', 'image/png') })
-  mount(props({ attachments: attachments({ uploads: [a, b] }) }))
-  expect(created.length).toBe(2)
-  const urlA = created.find((c) => c.file === a.file)?.url
-  const urlB = created.find((c) => c.file === b.file)?.url
-  expect(revoked).toEqual([])
-
-  render(props({ attachments: attachments({ uploads: [b] }) }))
-  expect(revoked).toEqual([urlA ?? 'missing'])
-  expect(q<HTMLImageElement>('img')?.getAttribute('src')).toBe(urlB ?? 'missing')
-})
-
-test('a status change on the same file does not recreate or revoke its URL', () => {
-  const file = mkFile('a.png', 'image/png')
-  const u = upload({ file, status: 'uploading', progress: 50 })
-  mount(props({ attachments: attachments({ uploads: [u] }) }))
-  render(props({ attachments: attachments({ uploads: [{ ...u, status: 'done', progress: 100 }] }) }))
-  expect(created.length).toBe(1)
-  expect(revoked).toEqual([])
-})
-
-test('unmounting the composer revokes every object URL it created', () => {
-  mount(
-    props({
-      attachments: attachments({
-        uploads: [
-          upload({ file: mkFile('a.png', 'image/png') }),
-          upload({ file: mkFile('b.gif', 'image/gif') }),
-          upload({ file: mkFile('c.txt', 'text/plain') }),
-        ],
-      }),
-    }),
-  )
-  expect(created.length).toBe(2)
-  unmount()
-  expect([...revoked].sort()).toEqual(created.map((c) => c.url).sort())
-})
-
-test('an <img> that fails to decode falls back to the icon tile', () => {
-  mount(
-    props({
-      attachments: attachments({ uploads: [upload({ file: mkFile('a.png', 'image/png') })] }),
-    }),
-  )
-  const img = q('img')
-  expect(img).not.toBeNull()
-  act(() => {
-    img?.dispatchEvent(new Event('error'))
-  })
-  const [tile] = tiles()
-  expect(tile).toBeDefined()
-  expect(q('img')).toBeNull()
-  expect(q('[data-slot="attachment-media"] svg', tile)).not.toBeNull()
-  // No preview onto a broken image either.
-  expect(byLabel('sessions.attachments.preview')).toBeNull()
-})
-
-// --- 12. preview trigger vs X action ---------------------------------------
-
-const dialogContent = () => document.querySelector('[data-slot="dialog-content"]')
-
-test('an image tile preview trigger opens a dialog showing the image', async () => {
-  mount(
-    props({
-      attachments: attachments({ uploads: [upload({ file: mkFile('shot.png', 'image/png') })] }),
-    }),
-  )
-  const trigger = byLabel('sessions.attachments.preview')
-  expect(trigger).not.toBeNull()
-  const [tile] = tiles()
-  expect(tile?.contains(trigger)).toBe(true)
-  expect(dialogContent()).toBeNull()
-
-  await act(async () => {
-    trigger?.click()
-  })
-  await flush()
-
-  const dlg = dialogContent()
-  expect(dlg).not.toBeNull()
-  const img = dlg?.querySelector('img')
-  expect(img?.getAttribute('src')).toBe(created[0]?.url ?? 'missing')
-  expect(img?.getAttribute('alt')).toBe('shot.png')
-  expect(dlg?.textContent).toContain('shot.png')
-})
-
-test('the X on a done image tile calls onRemove(upload) and does not open the dialog', async () => {
-  const u = upload({ file: mkFile('shot.png', 'image/png') })
-  mount(props({ attachments: attachments({ uploads: [u] }) }))
-  const x = byLabel('sessions.attachments.remove')
-  const trigger = byLabel('sessions.attachments.preview')
-  expect(x).not.toBeNull()
-  expect(trigger?.contains(x)).toBe(false)
-  expect(x?.contains(trigger)).toBe(false)
-
-  await act(async () => {
-    x?.click()
-  })
-  await flush()
-  expect(calls.onRemove).toEqual([u])
-  expect(calls.onCancel).toEqual([])
-  expect(dialogContent()).toBeNull()
-})
-
-test('the X on an uploading image tile calls onCancel(id) and does not open the dialog', async () => {
-  const u = upload({ file: mkFile('shot.png', 'image/png'), status: 'uploading', progress: 5 })
-  mount(props({ attachments: attachments({ uploads: [u] }) }))
-  const x = byLabel('sessions.attachments.cancel')
-  expect(x).not.toBeNull()
-  expect(byLabel('sessions.attachments.remove')).toBeNull()
-
-  await act(async () => {
-    x?.click()
-  })
-  await flush()
-  expect(calls.onCancel).toEqual([u.id])
-  expect(calls.onRemove).toEqual([])
-  expect(dialogContent()).toBeNull()
-})
-
-test('the X on an error tile calls onRemove(upload)', () => {
-  const u = upload({ file: mkFile('x.txt', 'text/plain'), status: 'error' })
-  mount(props({ attachments: attachments({ uploads: [u] }) }))
-  act(() => {
-    byLabel('sessions.attachments.remove')?.click()
-  })
-  expect(calls.onRemove).toEqual([u])
 })
 
 // --- 13. the stop button ----------------------------------------------------

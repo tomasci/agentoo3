@@ -22,7 +22,7 @@ const en = {
     '/sessions opens an existing session here as a topic.\n' +
     '/help shows this message.\n' +
     '/app opens agentoo itself.\n\n' +
-    'Inside a topic: /auto, /code and /talk switch the mode (Auto runs each message as Code or Talk, whichever it asks for; Talk is read-only), /stop interrupts the running turn, /task picks Jira tasks to attach to your next message. ' +
+    'Inside a topic: /auto, /code and /talk switch the mode (Auto runs each message as Code or Talk, whichever it asks for; Talk is read-only), /stop interrupts the running turn, /task picks Jira tasks to attach to the session. ' +
     'While the agent works, a status message shows its progress (plan, helper agents, recent steps) and has a Stop button; ' +
     'when the turn ends it becomes a short summary with the full step log folded away.',
 
@@ -31,7 +31,6 @@ const en = {
   'btn.openHere': 'Open here',
   'btn.openCompacted': 'Open compacted session here',
   'btn.stop': '⏹ Stop',
-  'btn.sendNow': '▶ Send now',
   'btn.chooseJira': '📎 Choose Jira tasks',
   'btn.jiraTasks': '📎 Jira tasks',
   'btn.cancel': 'Cancel',
@@ -46,8 +45,9 @@ const en = {
   'toast.failed': 'That did not work. Try again.',
   'toast.stopping': 'Stopping…',
   'toast.opening': 'Opening…',
-  'toast.sent': 'Sent',
-  'toast.nothingWaiting': 'Nothing is waiting to be sent',
+  // An old "Send now" button, from before attachments went straight to the
+  // session: there is nothing left for it to send.
+  'toast.sendNowGone': 'Attachments go straight to the session now. Just send a message.',
 
   // The keys say what is stored ('qa'), the words say what the user is told:
   // Q&A was renamed Talk, and the stored and API value stayed 'qa'.
@@ -69,17 +69,17 @@ const en = {
   'app.noLink':
     'The app link is not set, so agentoo cannot be opened from here. Set it in agentoo under System → Telegram.',
 
-  // The Jira task picker. What is waiting is the files the next message will
-  // take with it: Jira tasks attached from the picker (or the app), and any
-  // other file sent to the topic that has not gone with a message yet.
-  'task.pick': 'Pick Jira tasks to attach to your next message.',
+  // The Jira task picker. A task it attaches belongs to the session from that
+  // moment, like a file sent to the topic: the agent can use it right away.
+  'task.pick': 'Pick Jira tasks to attach to this session.',
+  'task.inSession': '📎 Already in this session:',
   'task.noJira':
     'This project has no Jira connection. Set it up in agentoo: project Settings → Jira.',
   'task.noLink':
     'The task picker opens from agentoo’s public address, which is not set. Set it in agentoo under System → Telegram.',
   'task.failed': 'Could not check this project’s Jira connection. Try again in a moment.',
-  'waiting.header': '📎 Waiting to go with your next message:',
-  'waiting.more': '+{n} more',
+  'attached.header': '📎 Attached to this session — the agent can use them right away:',
+  'attached.more': '+{n} more',
 
   // A Jira draft's card (jira-cards.ts): what the agent wants to send to Jira,
   // with buttons to send or discard it here, and to edit it on its page.
@@ -247,7 +247,7 @@ const ru: Record<MessageKey, string> = {
     '/sessions — открыть существующую сессию здесь отдельной темой.\n' +
     '/help — это сообщение.\n' +
     '/app — открыть agentoo.\n\n' +
-    'Внутри темы: /auto, /code и /talk переключают режим (в режиме Авто каждое сообщение выполняется как Code или Разговор — смотря что в нём просят; Разговор — только чтение), /stop прерывает текущий ход, /task выбирает задачи Jira, которые уйдут с вашим следующим сообщением. ' +
+    'Внутри темы: /auto, /code и /talk переключают режим (в режиме Авто каждое сообщение выполняется как Code или Разговор — смотря что в нём просят; Разговор — только чтение), /stop прерывает текущий ход, /task выбирает задачи Jira и добавляет их в сессию. ' +
     'Пока агент работает, сообщение со статусом показывает ход работы (план, помощники, последние шаги) и имеет кнопку «Стоп»; ' +
     'когда ход заканчивается, оно превращается в краткую сводку со свёрнутым списком всех шагов.',
 
@@ -256,7 +256,6 @@ const ru: Record<MessageKey, string> = {
   'btn.openHere': 'Открыть здесь',
   'btn.openCompacted': 'Открыть сжатую сессию здесь',
   'btn.stop': '⏹ Стоп',
-  'btn.sendNow': '▶ Отправить сейчас',
   'btn.chooseJira': '📎 Выбрать задачи Jira',
   'btn.jiraTasks': '📎 Задачи Jira',
   'btn.cancel': 'Отмена',
@@ -271,8 +270,7 @@ const ru: Record<MessageKey, string> = {
   'toast.failed': 'Не получилось. Попробуйте ещё раз.',
   'toast.stopping': 'Останавливаю…',
   'toast.opening': 'Открываю…',
-  'toast.sent': 'Отправлено',
-  'toast.nothingWaiting': 'Нечего отправлять',
+  'toast.sendNowGone': 'Вложения теперь сразу попадают в сессию. Просто отправьте сообщение.',
 
   'mode.name.auto': 'Авто',
   'mode.name.code': 'Code',
@@ -291,14 +289,15 @@ const ru: Record<MessageKey, string> = {
   'app.noLink':
     'Ссылка на приложение не задана, поэтому открыть agentoo отсюда нельзя. Задайте её в agentoo: Система → Telegram.',
 
-  'task.pick': 'Выберите задачи Jira, которые уйдут с вашим следующим сообщением.',
+  'task.pick': 'Выберите задачи Jira, чтобы добавить их в эту сессию.',
+  'task.inSession': '📎 Уже в этой сессии:',
   'task.noJira':
     'У этого проекта нет подключения к Jira. Настройте его в agentoo: настройки проекта → Jira.',
   'task.noLink':
     'Выбор задач открывается по публичному адресу agentoo, а он не задан. Задайте его в agentoo: Система → Telegram.',
   'task.failed': 'Не удалось проверить подключение проекта к Jira. Попробуйте ещё раз чуть позже.',
-  'waiting.header': '📎 Ждёт отправки вместе со следующим сообщением:',
-  'waiting.more': 'ещё {n}',
+  'attached.header': '📎 Добавлено в сессию — агент может пользоваться сразу:',
+  'attached.more': 'ещё {n}',
 
   'jira.draft.create': '🎫 Черновик · Новый {type} в {project}',
   'jira.draft.comment': '💬 Черновик · Комментарий к {key}',

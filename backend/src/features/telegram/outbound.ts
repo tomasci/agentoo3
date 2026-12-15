@@ -24,6 +24,7 @@ import type { SessionFileDto } from '@/features/attachments/schema'
 import type { JiraActionDto } from '@/features/jira/actions-schema'
 import type { SessionMessageDto } from '@/features/sessions/schema'
 import type { SessionEvent, TurnOutcome } from '@/lib/events'
+import { attachedNoticeHtml } from './attached'
 import type { EndedTurn, TelegramTopic } from './bindings'
 import { type InlineKeyboardMarkup, TelegramApiError } from './client'
 import type { BotContext } from './context'
@@ -33,7 +34,7 @@ import { type Locale, localeOf, t, tHtml } from './i18n'
 import { type CardView, isCardKind, renderJiraCard, replacedCardHtml, shownOf } from './jira-cards'
 import type { JiraCard } from './jira-cards-store'
 import { keyboardHasJira } from './jira-state'
-import { sendNowKeyboard, statusKeyboard, topicKeyboard } from './keyboards'
+import { statusKeyboard, topicKeyboard } from './keyboards'
 import { createKeyedQueue } from './keyed-queue'
 import { MAX_DETAIL_CHARS, outcomeLine } from './outcome'
 import {
@@ -45,7 +46,6 @@ import {
   replayProgress,
 } from './progress'
 import { describeError } from './runtime'
-import { waitingNoticeHtml } from './waiting'
 
 // Kept importable from here: it is where the answer's own header is worded.
 export { outcomeLine }
@@ -1478,29 +1478,28 @@ export function createOutbound(ctx: BotContext): Outbound {
 
   /**
    * The task picker (a Mini App page) attached files to the session: confirm it
-   * in every topic of the session, with what will go with the next message and a
-   * button to send it on its own.
+   * in every topic of the session. They are the session's from that moment —
+   * the agent can use them right away — so there is nothing more to press.
    *
-   * The list is read again, not taken from the event: the event says which files
-   * the page added, but what the user needs to see is what the next message will
-   * carry (an earlier attach, from the app, is part of it; a file the user sent
-   * a message past in the meantime is not). Nothing waiting any more means the
-   * user already sent, and there is nothing to confirm.
+   * The files are read again rather than trusted from the event, which only
+   * names them: the list is what has the names, and a file removed in the
+   * meantime (from the app) is not one to confirm.
    */
-  async function onTelegramAttached(sessionId: string): Promise<void> {
+  async function onTelegramAttached(sessionId: string, fileIds: readonly string[]): Promise<void> {
     let topics: TelegramTopic[]
-    let waiting: SessionFileDto[]
+    let attached: SessionFileDto[]
     try {
       topics = await services.bindings.bindingsForSession(sessionId)
       if (topics.length === 0) return
       const { files } = await services.attachments.listFiles(sessionId)
-      waiting = files.filter((file) => file.waiting)
+      const named = new Set(fileIds)
+      attached = files.filter((file) => named.has(file.id))
     } catch (error) {
       // A confirmation, not a delivery: nothing is lost by its absence.
-      log.warn(`Could not read what is waiting in session ${sessionId}: ${describeError(error)}`)
+      log.warn(`Could not read the files of session ${sessionId}: ${describeError(error)}`)
       return
     }
-    if (waiting.length === 0) return
+    if (attached.length === 0) return
 
     for (const topic of topics) {
       try {
@@ -1508,8 +1507,7 @@ export function createOutbound(ctx: BotContext): Outbound {
         await sendHtml(
           deliveryCtx,
           { chatId: topic.chatId, threadId: topic.messageThreadId },
-          waitingNoticeHtml(waiting, locale),
-          sendNowKeyboard(topic.id, locale),
+          attachedNoticeHtml(attached, locale),
         )
       } catch (error) {
         const kind = await onSendError(topic, error)
@@ -1597,7 +1595,7 @@ export function createOutbound(ctx: BotContext): Outbound {
         await onTitle(sessionId, event.title)
         return
       case 'telegram_attached':
-        await onTelegramAttached(sessionId)
+        await onTelegramAttached(sessionId, event.fileIds)
         return
       case 'files':
         // For the web composer's list of what is waiting; the bot has none.

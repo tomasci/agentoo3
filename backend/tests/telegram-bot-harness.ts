@@ -410,7 +410,7 @@ export function messageDto(
   }
 }
 
-/** A session file as the files list returns it: a plain upload, waiting for the next message. */
+/** A session file as the files list returns it: a plain upload. */
 export function fileDto(
   p: Partial<SessionFileDto> & { sessionId: string; originalFilename: string },
 ): SessionFileDto {
@@ -423,7 +423,6 @@ export function fileDto(
     lineCount: null,
     pageCount: null,
     origin: null,
-    waiting: true,
     createdAt: new Date(T0).toISOString(),
     ...p,
   }
@@ -568,8 +567,7 @@ export function createWorld(
   const transcripts = new Map<string, SessionMessageDto[]>()
   /** What `bindings.openTurnPromptSeq` answers, by session; absent is null. */
   const openPrompts = new Map<string, number>()
-  /** Each session's files, what `attachments.listFiles` answers. `sendMessage` takes the
-   * waiting ones, like the real one (a message claims what waits for it). */
+  /** Each session's files, what `attachments.listFiles` answers. */
   const files = new Map<string, SessionFileDto[]>()
   /** Projects with a Jira connection, what `jira.getProjectJira` answers. */
   const jiraProjects = new Set<string>()
@@ -832,12 +830,8 @@ export function createWorld(
       async sendMessage(sessionId: string, text: string, mode?: RequestedMode) {
         record('sessions.sendMessage', [sessionId, text, mode])
         if (!sessions.has(sessionId)) throw notFound('Session')
-        const waiting = (files.get(sessionId) ?? []).filter((file) => file.waiting)
-        // The real rule: a message with no text needs something to carry.
-        if (text.trim() === '' && waiting.length === 0) {
-          throw badRequest('Write a message or attach a file or task')
-        }
-        for (const file of waiting) file.waiting = false
+        // The real rule: files belong to the session, so a message is its text.
+        if (text.trim() === '') throw badRequest('Write a message')
         const seq = (maxSeq.get(sessionId) ?? -1) + 1
         maxSeq.set(sessionId, seq)
         return messageDto(sessionId, seq, 'prompt', { text }, { pending: true })

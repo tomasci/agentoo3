@@ -21,6 +21,12 @@ import { type TranscriptNode, turnIdOf } from './transcript'
  * same question (`turnWindow` in backend/src/features/telegram/bindings.ts):
  * the latest prompt that had started by the time the message was written.
  *
+ * A prompt sent while a turn was running does not start one: it is handed to
+ * the running turn (`steeredIntoId`), so it comes out with that turn's group,
+ * after the block, in the order things were written. It has no turn of its own,
+ * which is also why it can never own a node, mark the start of the window or
+ * count as the newest work (`ranPrompts` below).
+ *
  * Everything here is derived, nothing stored: a reload rebuilds exactly the
  * same blocks from the same messages. Open/closed state is the renderer's.
  */
@@ -317,8 +323,21 @@ export function buildFeed(input: FeedInput): FeedItem[] {
   const prompts = nodes.filter((node): node is PromptNode => node.kind === 'prompt')
   const promptById = new Map(prompts.map((p) => [p.id, p]))
   const promptIds = new Set(promptById.keys())
+  // The prompts that started a turn, or wait to. Left out: one handed to a
+  // running turn, and one that was never read because the run stopped — neither
+  // has a turn, so neither can own a message written after it.
+  const ranPrompts = prompts.filter((p) => p.steeredIntoId === null && p.delivery !== 'unread')
   // Newest first, for the legacy owner lookup below.
-  const promptsDesc = [...prompts].sort((a, b) => b.seq - a.seq)
+  const promptsDesc = [...ranPrompts].sort((a, b) => b.seq - a.seq)
+  // Handed-over prompts by the turn they went into, in the order they were
+  // written.
+  const steeredByHost = new Map<string, PromptNode[]>()
+  for (const prompt of prompts) {
+    if (prompt.steeredIntoId === null) continue
+    const list = steeredByHost.get(prompt.steeredIntoId)
+    if (list) list.push(prompt)
+    else steeredByHost.set(prompt.steeredIntoId, [prompt])
+  }
   // Rows with no `turnId` are only ever old ones, so the pending state that
   // matters is today's: a prompt still waiting cannot own anything.
   const pendingIds = new Set(
@@ -342,7 +361,7 @@ export function buildFeed(input: FeedInput): FeedItem[] {
   const groups = new Map<string, Group>()
   const ownerOf = new Map<TranscriptNode, string>()
   let firstPromptSeq = Number.POSITIVE_INFINITY
-  for (const prompt of prompts) firstPromptSeq = Math.min(firstPromptSeq, prompt.seq)
+  for (const prompt of ranPrompts) firstPromptSeq = Math.min(firstPromptSeq, prompt.seq)
 
   for (const node of nodes) {
     if (node.kind === 'prompt' || node.kind === 'compactContext') continue
@@ -507,9 +526,13 @@ export function buildFeed(input: FeedInput): FeedItem[] {
     if (emitted.has(id)) return
     emitted.add(id)
     const group = groups.get(id)
-    if (!group) return
-    const { block, after } = blockFor(group)
+    const steered = steeredByHost.get(id) ?? []
+    if (!group && steered.length === 0) return
+    const { block, after } = group ? blockFor(group) : { block: null, after: [] as FeedItem[] }
     if (block) feed.push({ kind: 'block', key: `block:${block.id}`, block })
+    // Sorted in with the answer and the alerts by `seq`, below: a message the
+    // reader added mid-turn reads before the answer that follows it.
+    for (const prompt of steered) after.push({ kind: 'node', key: prompt.id, node: prompt })
     // In the order they were written: a notice about the next attempt comes
     // after the answer it follows, an error before nothing.
     after.sort((a, b) => seqOfItem(a) - seqOfItem(b))
@@ -526,6 +549,14 @@ export function buildFeed(input: FeedInput): FeedItem[] {
       continue
     }
     if (node.kind === 'prompt') {
+      if (node.steeredIntoId !== null) {
+        // Comes out with its host's group (see `emitGroup`), which is already
+        // out by now — unless the host's own prompt is above the window, where
+        // the group has not been asked for yet and this is the first thing
+        // that names it.
+        if (!promptIds.has(node.steeredIntoId)) emitGroup(node.steeredIntoId)
+        continue
+      }
       feed.push({ kind: 'node', key: node.id, node })
       emitGroup(node.id)
       continue

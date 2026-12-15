@@ -32,6 +32,11 @@ import type { SessionMessage } from '../hooks/use-sessions'
  *     `title`, `parentToolUseId`, `pending`, `payload`, `createdAt`).
  *   - `files`, left optional rather than required, for the raw-row case above
  *     — `transcript.ts` already reads it as `message.files ?? []`.
+ *   - `delivery` and `steeredIntoId`, nullish for the same rollout reason: an
+ *     instance from before steering publishes neither. They have to be named
+ *     here at all, unlike a field nobody reads, because the strip mode below
+ *     would otherwise drop them — and with them the later frame that moves a
+ *     steered message from `steering` to `delivered` or `unread`.
  * Unknown keys are ignored rather than rejected (zod's default `strip`
  * mode for `z.object()`), so a field a newer instance adds does not start
  * failing this against an older one still finishing its rollout.
@@ -47,6 +52,11 @@ export const streamedMessageSchema = z.object({
   // turns were recorded per message publishes no such key.
   turnId: z.string().nullish(),
   pending: z.boolean(),
+  // `.catch(undefined)` rather than a rejection: a state a newer backend adds
+  // reads as "not steered" instead of costing the whole frame, the same call
+  // `streamedTurnSchema` makes for an unknown outcome.
+  delivery: z.enum(['steering', 'delivered', 'unread']).nullish().catch(undefined),
+  steeredIntoId: z.string().nullish(),
   payload: z.unknown().nullish(),
   files: z.array(z.unknown()).optional(),
   createdAt: z.string(),

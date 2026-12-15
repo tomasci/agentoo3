@@ -2,13 +2,11 @@
  * One session's unsent composer text, kept in localStorage so it survives a
  * reload as well as navigating away and back.
  *
- * Only the text lives here. The attachments waiting for the next message are
- * the server's to say — every session file carries `waiting`, and the tray
- * (`hooks/use-session-files.ts`) is built from that list — because a file is
- * session-wide: whatever is waiting goes with the next message sent from
- * anywhere, a Telegram topic included, so a copy of its id in this browser
- * could only ever be out of date. An older build stored `fileIds` next to the
- * text; those records are still read (the text is kept) and the field is
+ * Only the text lives here. Files are never part of a draft: they belong to
+ * the session, not to a message, and go into it the moment they are attached
+ * (the server's list of them is what the session's panel shows). An older build
+ * stored `fileIds` next to the text, for a tray of files waiting for the next
+ * message; those records are still read (the text is kept) and the field is
  * ignored, and the next write of the session's text replaces the record.
  *
  * Still a patch-merging `updateDraft` rather than a bare setter, so a future

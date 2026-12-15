@@ -1,5 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import {
+  BanIcon,
+  CheckIcon,
   ChevronRightIcon,
   CodeIcon,
   FileIcon,
@@ -15,6 +17,7 @@ import { type JiraAction, JiraTaskCopyChip, JiraTurnActions } from '@/features/j
 import { formatBytes } from '@/features/system'
 import type { SessionTurn } from '@/shared/api/generated/types/SessionTurn'
 import { Code, CopyButton, Markdown, StatusBadge, type Tone } from '@/shared/components'
+import { cn } from '@/shared/lib/utils'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
 import {
   Attachment,
@@ -29,6 +32,7 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/shared/ui/collapsible'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/shared/ui/empty'
+import { Spinner } from '@/shared/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 import type { SessionMessage, TurnMode } from '../hooks/use-sessions'
 import { attachmentDescription, isInlineImage, sessionFileUrl } from '../lib/attachments'
@@ -38,6 +42,7 @@ import {
   buildTranscript,
   type MessageFile,
   modelOf,
+  type PromptDelivery,
   runAsCodeCandidate,
   type ToolResult,
   type TranscriptNode,
@@ -254,8 +259,7 @@ function readyAttachment(file: MessageFile): ReadyAttachment | null {
 }
 
 /**
- * One file a prompt carried, as the same vertical tile the composer's own
- * tray uses. An image gets a thumbnail whose `AttachmentTrigger` opens the
+ * One file an older prompt carried, as a vertical tile. An image gets a thumbnail whose `AttachmentTrigger` opens the
  * shared lightbox (`attachment-lightbox.tsx`); anything else gets a trigger
  * rendered as a real `<a download>` at the hand-built download route
  * (`lib/attachments.ts` — the OpenAPI router does not carry this one, see its
@@ -515,6 +519,41 @@ function PromptModeBadge({ mode, decision }: { mode: TurnMode; decision: ModeDec
 }
 
 /**
+ * Where a message sent while a turn was running stands — the one line under it
+ * that says whether the agent has read it. `steering` is in transit (a spinner:
+ * it will change as soon as the turn reads it); `delivered` is read, inside the
+ * turn it was handed to; `unread` is final — the run was stopped first, so it
+ * stays in the history and never runs on its own. The last is also what a
+ * message that was waiting behind the turn (a different mode) shows once Stop
+ * is pressed.
+ */
+function DeliveryNote({ delivery }: { delivery: PromptDelivery }) {
+  const { t } = useTranslation()
+  return (
+    <span
+      data-delivery={delivery}
+      className={cn(
+        'mt-1.5 flex items-center gap-1.5 text-xs',
+        delivery === 'unread' ? 'text-destructive' : 'text-muted-foreground',
+      )}
+    >
+      {delivery === 'steering' ? (
+        <Spinner aria-hidden="true" className="size-3" />
+      ) : delivery === 'delivered' ? (
+        <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
+      ) : (
+        <BanIcon aria-hidden="true" className="size-3 shrink-0" />
+      )}
+      {delivery === 'steering'
+        ? t('sessions.steering.sending')
+        : delivery === 'delivered'
+          ? t('sessions.steering.delivered')
+          : t('sessions.steering.unread')}
+    </span>
+  )
+}
+
+/**
  * "Run as Code", under the prompt Auto decided to treat as Talk: sends the same
  * text again with the agent allowed to change things. The control is a plain
  * button inside a focusable tooltip trigger, so the explanation still opens
@@ -569,14 +608,25 @@ function Node({
         className="text-[0.6875rem] text-muted-foreground tabular-nums"
       />
     )
+    // Handed to a turn that was already running: the same bubble, tighter, since
+    // it is a line added to someone else's turn and not the start of one. No
+    // mode badge — it has no mode of its own to explain, it went into the
+    // host's. Likewise a message that was never read and so never decided.
+    const steered = node.steeredIntoId !== null
+    const showModeBadge = !steered && !(node.delivery === 'unread' && node.mode === 'auto')
     return (
-      <div className="ml-auto max-w-[min(46rem,100%)] rounded-lg border bg-primary/5 px-3 py-2 wrap-anywhere">
+      <div
+        className={cn(
+          'ml-auto max-w-[min(46rem,100%)] rounded-lg border bg-primary/5 px-3 py-2 wrap-anywhere',
+          steered && 'py-1.5',
+        )}
+      >
         <span className="mb-1 flex items-baseline justify-between gap-2">
           <span className="flex items-center gap-1.5">
             <span className="text-[0.6875rem] text-muted-foreground uppercase tracking-wide">
               {t('sessions.transcript.you')}
             </span>
-            <PromptModeBadge mode={node.mode} decision={node.modeDecision} />
+            {showModeBadge && <PromptModeBadge mode={node.mode} decision={node.modeDecision} />}
           </span>
           {(promptTime || node.text) && (
             <span className="flex items-center gap-1.5">
@@ -594,8 +644,13 @@ function Node({
             `whitespace-pre-wrap` on the bubble any more either — react-markdown
             emits its own `\n` text nodes between block elements, which
             `pre-wrap` turned into stray blank lines. */}
-        {node.text && <Markdown breaks>{node.text}</Markdown>}
+        {node.text && (
+          <Markdown breaks compact={steered}>
+            {node.text}
+          </Markdown>
+        )}
         {node.files.length > 0 && <PromptAttachments sessionId={sessionId} files={node.files} />}
+        {node.delivery && <DeliveryNote delivery={node.delivery} />}
         {runAsCode && (
           <div className="mt-2 flex justify-end">
             <RunAsCodeButton onRun={runAsCode.onRun} disabled={runAsCode.disabled} />

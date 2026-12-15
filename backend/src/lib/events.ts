@@ -80,15 +80,13 @@ export type SessionEvent =
   // field a client shows that nothing else announces, whereas status and the
   // transcript already have their own events.
   | { kind: 'session'; sessionId: string; title: string | null }
-  // The session's files changed in a way a client showing "waiting to be sent"
-  // has to refetch for: one was added or removed, a message was sent that will
-  // take the waiting ones, or a turn linked them to its message (or gave them
-  // back when it failed). Carries nothing else on purpose: GET
-  // /sessions/{id}/files is the one shape of the answer.
+  // The session's files changed: one was added or removed, or the storage
+  // check marked one missing (or found it again). Carries nothing else on
+  // purpose: GET /sessions/{id}/files is the one shape of the answer.
   | { kind: 'files'; sessionId: string }
   // Files were attached from the Telegram task picker (the Mini App page), so
-  // the bot confirms it in the session's topic, with a button to send them on
-  // their own. Published by POST /telegram/sessions/{id}/attached: the bot is a
+  // the bot confirms it in the session's topic. Published by
+  // POST /telegram/sessions/{id}/attached: the bot is a
   // separate process, and this channel is the one it already listens on.
   | { kind: 'telegram_attached'; sessionId: string; fileIds: string[] }
   // The session's Jira actions changed: the agent opened a task or asked for a
@@ -96,7 +94,9 @@ export type SessionEvent =
   // `files`: GET /sessions/{id}/jira/actions is the one shape of the answer.
   | { kind: 'jira_actions'; sessionId: string }
 
-export type ControlEvent = { kind: 'interrupt' }
+// `steer`: a message was sent while a turn may be running; the worker holding
+// the turn takes in whatever is pending that it can (session-run.worker.ts).
+export type ControlEvent = { kind: 'interrupt' } | { kind: 'steer' }
 
 /**
  * Connections for pub/sub, deliberately not BullMQ's.

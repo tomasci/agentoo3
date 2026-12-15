@@ -20,8 +20,8 @@
 //    team's Jira.
 //
 // Every change Jira accepts refreshes the session's copy of the task (issues.ts
-// storeIssueCopy), stored as already announced: the agent did it and knows, and
-// the copy must not sit in the tray waiting for the next message.
+// storeIssueCopy), stored as already announced: the agent did it and knows, so
+// neither the next turn nor the mid-turn relay announces it back as news.
 
 import { join } from 'node:path'
 import {

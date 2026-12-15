@@ -189,7 +189,9 @@ test('Q&A adds no blanket deny rule: the attachments rules are the only ones, in
   for (const mode of ['code', 'qa'] as const) {
     const none = variant('none', mode).options.settings as { permissions: { deny: string[] } }
     const some = variant('attachments', mode).options.settings as { permissions: { deny: string[] } }
-    expect(none.permissions.deny).toHaveLength(3)
+    // Edit and Write over the attachments root, files or not: reads are
+    // attachmentsHook's to keep inside the session's own directory.
+    expect(none.permissions.deny).toHaveLength(2)
     expect(some.permissions.deny).toHaveLength(2)
     expect(none.permissions.deny.filter((rule) => !/^(Edit|Write|Read)\(/.test(rule))).toEqual([])
   }

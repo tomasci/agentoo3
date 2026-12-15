@@ -486,14 +486,9 @@ describe('live preview: constructs whose syntax spans a line break', () => {
 // =====================================================================================
 
 const noopAttachments: ComposerProps['attachments'] = {
-  uploads: [],
   usage: undefined,
-  usagePending: false,
-  usageError: null,
-  pendingCount: 0,
   onAttach: () => {},
-  onCancel: () => {},
-  onRemove: () => {},
+  attachedJiraKeys: new Set(),
 }
 
 let onChangeLog: { session: string; value: string }[] = []
@@ -520,7 +515,6 @@ function DraftsParent(p: { initial: Record<string, string>; start: string; mode?
   return (
     <I18nextProvider i18n={cimode}>
       <Composer
-        sessionId={current}
         value={drafts[current] ?? ''}
         onChange={(v) => {
           onChangeLog.push({ session: current, value: v })
@@ -804,7 +798,6 @@ describe('composer: a stored mode that is not "raw" reads as visual (getOnInit p
         return (
           <I18nextProvider i18n={cimode}>
             <Composer
-              sessionId="s"
               value="hi"
               onChange={() => {}}
               onSubmit={() => {}}
@@ -963,7 +956,7 @@ describe('SessionPage', () => {
     expect((sends[0]?.body as { text: string }).text === typed).toBe(true)
   })
 
-  test('Enter while an upload is still pending sends nothing and keeps the text', async () => {
+  test('Enter while an upload is still pending sends the text all the same: the file is in the session, not part of the message', async () => {
     await show('s-upload')
     const ev = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(ev, 'clipboardData', {
@@ -974,11 +967,13 @@ describe('SessionPage', () => {
     })
     await settle()
     expect(uploadCalls).toHaveLength(1)
-    await dispatchTyping('wait for it')
-    expect(sendButton()?.disabled).toBe(true)
+    await dispatchTyping('do not wait for it')
+    expect(sendButton()?.disabled).toBe(false)
     await pressKey({ key: 'Enter' })
     await settle()
-    expect(sends).toEqual([])
-    expect(doc()).toBe('wait for it')
+    expect(sends).toHaveLength(1)
+    // Text and mode only: no file ids ride along, and none are asked for.
+    expect(sends[0]?.body).toEqual({ text: 'do not wait for it', mode: 'auto' })
+    expect(doc()).toBe('')
   })
 })

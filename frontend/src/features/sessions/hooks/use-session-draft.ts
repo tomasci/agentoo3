@@ -3,8 +3,8 @@ import { readDraft, subscribeDraft, updateDraft } from '../lib/drafts'
 
 /**
  * The composer's own text for one session — see lib/drafts.ts for the
- * persisted shape. The attachments waiting for the next message are not part
- * of it: they come from the server (use-session-files.ts's tray).
+ * persisted shape. Files are not part of it: they belong to the session, not
+ * to a message (use-session-files.ts).
  *
  * Read through `useSyncExternalStore`, not a `useState` a layout effect
  * corrects afterwards: `SessionRoute` renders `SessionPage` with no `key`

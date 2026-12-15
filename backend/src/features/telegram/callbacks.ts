@@ -8,7 +8,7 @@
 // Formats (the part before the first `:` picks the kind):
 //   m:<topicId>:<a|c|q>      set a topic's mode to Auto / Code / Talk (stored as 'qa')
 //   st:<topicId>             stop the turn running in a topic (the status message's button)
-//   sn:<topicId>             send what is waiting to go with the next message, on its own (the task confirmation's button)
+//   sn:<topicId>             an old task confirmation's "Send now" — nothing to send any more; kept so old buttons still answer
 //   ck:<sessionId>           open the session a compaction produced, here (the note in the old topic)
 //   js:<actionId>            send this Jira draft (its card's button)
 //   jx:<actionId>            discard this Jira draft

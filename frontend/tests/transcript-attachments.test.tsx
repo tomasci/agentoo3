@@ -178,7 +178,7 @@ test('several files on one prompt each render on their own merits — mixed read
   expect(container.textContent).toContain('sessions.attachments.removed')
 })
 
-// --- The vertical tile layout shared with the composer's tray ---------------
+// --- The vertical tile layout of an older prompt's attachments --------------
 
 const flush = async () => {
   await act(async () => {

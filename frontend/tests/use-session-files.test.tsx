@@ -8,10 +8,10 @@
 // clients.
 //
 // The files list is mocked as a small server of its own (`serverFiles`): a
-// file an upload finished with is there, waiting, the way the real server has
-// it — the tray now keeps a finished tile only while the server says so. What
-// the tray does with the server's list (waiting files from elsewhere, taken
-// ones, the just-sent overlay) is tests/use-session-files-tray.test.tsx.
+// file an upload finished with is there, the way the real server has it. What
+// an entry does once the list has been read again, and the Jira tasks, are
+// tests/use-session-files-list.test.tsx; this file is the mechanics of one
+// upload at a time.
 
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -20,7 +20,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { mockModule } from './mock-module'
 import type { SessionFile } from '../src/features/sessions/hooks/use-session-files'
-import { useAttachmentUploads } from '../src/features/sessions/hooks/use-session-files'
+import {
+  useAttachmentUploads,
+  useSessionFiles,
+} from '../src/features/sessions/hooks/use-session-files'
 
 interface ProgressEvent {
   loaded: number
@@ -66,13 +69,19 @@ await mockModule(CLIENT_SPEC, () => ({
 // on what is waiting), so every mount fires the request: a fake server, which
 // tests add to as an upload finishes (`finish` below).
 let serverFiles: SessionFile[] = []
+/** When set, the list read a finished upload asks for waits on it — which is
+ * how a test sees the entry between "uploaded" and "listed". */
+let filesGate: Promise<void> | null = null
 await mockModule('@/shared/api/generated/clients/getApiSessionsIdFiles', () => ({
-  getApiSessionsIdFiles: async () => ({
-    data: {
-      files: serverFiles,
-      usage: { fileCount: serverFiles.length, sizeBytes: 0, maxFiles: 20, maxSessionBytes: 0 },
-    },
-  }),
+  getApiSessionsIdFiles: async () => {
+    if (filesGate) await filesGate
+    return {
+      data: {
+        files: serverFiles,
+        usage: { fileCount: serverFiles.length, sizeBytes: 0, maxFiles: 20, maxSessionBytes: 0 },
+      },
+    }
+  },
 }))
 
 const fileDto = (overrides: Partial<SessionFile> = {}): SessionFile => ({
@@ -86,7 +95,6 @@ const fileDto = (overrides: Partial<SessionFile> = {}): SessionFile => ({
   lineCount: 1,
   pageCount: null,
   origin: null,
-  waiting: true,
   createdAt: '2026-09-04T10:00:00.000Z',
   ...overrides,
 })
@@ -98,8 +106,8 @@ const finish = (call: Call | undefined, dto: SessionFile) => {
 }
 
 let client: QueryClient
-// A fresh store per test: the tray (`use-session-files.ts`'s
-// `sessionTrayAtom`) is a module-level atom keyed by session id, not by
+// A fresh store per test: the uploads (`use-session-files.ts`'s
+// `sessionUploadsAtom`) are a module-level atom keyed by session id, not by
 // test, so every test here reusing the default 's1' would otherwise see the
 // previous test's own chips still in it. `useAttachmentUploads` reads/writes
 // through `useStore()`, so wrapping `<Probe>` in a fresh `<Provider>` per
@@ -111,8 +119,11 @@ let root: Root
 // biome-ignore lint/style/useConst: reassigned by <Probe> on every render
 let api: ReturnType<typeof useAttachmentUploads>
 
+// Beside the files list, as on the session page: finishing reads that list
+// again, and has nothing to read without it.
 function Probe({ sessionId }: { sessionId: string }) {
   api = useAttachmentUploads(sessionId)
+  useSessionFiles(sessionId)
   return null
 }
 
@@ -153,6 +164,7 @@ const file = (name = 'a.txt', body = 'hello', type = 'text/plain') => new File([
 beforeEach(() => {
   calls = []
   serverFiles = []
+  filesGate = null
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   store = createStore()
 })
@@ -172,7 +184,6 @@ test('attach starts the upload immediately, as an "uploading" chip', async () =>
   expect(api.uploads).toHaveLength(1)
   expect(api.uploads[0]?.status).toBe('uploading')
   expect(api.uploads[0]?.progress).toBe(0)
-  expect(api.pendingCount).toBe(1)
 })
 
 test('onUploadProgress updates that chip, and only that chip', async () => {
@@ -190,18 +201,18 @@ test('onUploadProgress updates that chip, and only that chip', async () => {
   expect(api.uploads.find((u) => u.name === 'b.txt')?.progress).toBe(0)
 })
 
-test('a successful upload flips the chip to "done" and clears pendingCount', async () => {
+test('a successful upload flips the chip to "done", holding the server’s file until the list has it', async () => {
   await mount()
   await act(async () => {
     api.attach([file()])
   })
+  filesGate = new Promise<void>(() => {})
   finish(calls[0], fileDto())
   await flush()
 
   expect(api.uploads[0]?.status).toBe('done')
   expect(api.uploads[0]?.progress).toBe(100)
   expect(api.uploads[0]?.serverFile?.id).toBe('server-file-1')
-  expect(api.pendingCount).toBe(0)
 })
 
 test('a server rejection surfaces as an error chip, not a thrown exception', async () => {
@@ -245,24 +256,6 @@ test('a file that would obviously bust the session quota never reaches the netwo
   expect(api.uploads).toHaveLength(1)
   expect(api.uploads[0]?.status).toBe('error')
   expect(api.uploads[0]?.precheckFailed).toBe(true)
-})
-
-test('clearSent drops only the named done uploads, leaving the rest of the tray alone', async () => {
-  await mount()
-  await act(async () => {
-    api.attach([file('a.txt'), file('b.txt')])
-  })
-  finish(calls[0], fileDto({ id: 'file-a' }))
-  finish(calls[1], fileDto({ id: 'file-b' }))
-  await flush()
-  expect(api.uploads).toHaveLength(2)
-
-  await act(async () => {
-    api.clearSent(['file-a'])
-  })
-
-  expect(api.uploads).toHaveLength(1)
-  expect(api.uploads[0]?.serverFile?.id).toBe('file-b')
 })
 
 test('dismiss removes an error chip without touching anything else', async () => {

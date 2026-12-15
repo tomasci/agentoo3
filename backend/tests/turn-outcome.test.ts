@@ -165,6 +165,10 @@ async function runUpdate(t: unknown, patch: Row): Promise<Row[]> {
     // without touching `status` — nothing here needs to observe those.
     return []
   }
+  // Handing back what a dead turn was given mid-turn and never read
+  // (turn-reconcile.worker.ts): no row in this file was ever handed in, and it
+  // must not use up a turn row meant for the calls below.
+  if ('steeredIntoId' in patch) return []
   // messages: two distinct call shapes share this one table.
   if ('pending' in patch) {
     // The claim's own reset (this file's fix): unconditional, unlike
@@ -255,6 +259,16 @@ afterAll(() => {
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   query: () => turnBehaviour(),
   SYSTEM_PROMPT_DYNAMIC_BOUNDARY: '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__',
+}))
+
+// Every turn is granted its session's uploads directory now (a file can be
+// attached mid-turn), and the real one refuses an id that is not a UUID —
+// these tests' fake session ids are not. A stand-in path keeps the rest of
+// optionsFor real.
+const realStorage = await import(`${B}/features/attachments/storage.ts`)
+mock.module(`${B}/features/attachments/storage.ts`, () => ({
+  ...realStorage,
+  ensureSessionUploads: async (sessionId: string) => `/tmp/agentoo-test-uploads/${sessionId}`,
 }))
 
 const realRunnerOptions = await import(`${B}/features/sessions/runner-options.ts`)

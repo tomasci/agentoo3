@@ -108,7 +108,7 @@ dbTest('with changes turned off the agent still reads, and every change is refus
 
 // --- opening a task --------------------------------------------------------------------
 
-dbTest('opening a task returns its text and keeps a copy that is already announced, not waiting', () => {
+dbTest('opening a task returns its text and keeps a copy that is already announced', () => {
   const f = fact('open')
   expect(f.status).toBe(200)
   expect(f.body).toEqual({
@@ -121,14 +121,15 @@ dbTest('opening a task returns its text and keeps a copy that is already announc
   })
   // The path handed to the agent is the copy, byte for byte.
   expect(f.pathMatchesFile).toBe(true)
-  // Stored at the running turn's seq, so nothing waits in the tray for the next
-  // message. AB-1 was first opened in an earlier turn (changes off, above), and
-  // the same copy is the one it still is.
+  // Stored at the running turn's seq, so neither the next turn nor the mid-turn
+  // relay announces it back to the agent as news. AB-1 was first opened in an
+  // earlier turn (changes off, above), and the same copy is the one it still is.
   expect(f.files).toEqual([
     { name: 'AB-1.md', announcedSeq: f.t1.seq - 1, origin: 'AB-1' },
     { name: 'CD-12.md', announcedSeq: f.t1.seq, origin: 'CD-12' },
   ])
-  expect(f.waiting.every(([, waiting]: [string, boolean]) => waiting === false)).toBe(true)
+  // And they are the session's, listed with its other files.
+  expect(f.listed).toEqual(['AB-1.md', 'CD-12.md'])
   expect(f.missing).toBe(404)
 })
 

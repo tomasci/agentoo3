@@ -61,6 +61,13 @@ export function sessionMessagesKey(sessionId: string) {
  * Usually `pending` flips in the same event, but a tab that refetched between
  * the claim and that republish already holds the prompt with `pending: false`
  * and no files — and would drop the event that carries the chips.
+ *
+ * `delivery` and `steeredIntoId` are the last two: a message sent while a turn
+ * runs is published as `steering`, and the same row is published again at the
+ * same `seq` once the agent has read it (`delivered`) or the run stopped before
+ * it did (`unread`). Every scalar above can be unchanged between the two, so
+ * without them in this check the second frame would read as a replay and the
+ * message would say "sending to the running turn" until a reload.
  */
 function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
   return (
@@ -70,6 +77,8 @@ function sameMessage(a: SessionMessage, b: SessionMessage): boolean {
     // deploy, where an instance from before the field existed sends the same
     // message without it; the copy that has it must not be dropped as a replay.
     (a.turnId ?? null) === (b.turnId ?? null) &&
+    (a.delivery ?? null) === (b.delivery ?? null) &&
+    (a.steeredIntoId ?? null) === (b.steeredIntoId ?? null) &&
     a.type === b.type &&
     a.parentToolUseId === b.parentToolUseId &&
     a.createdAt === b.createdAt &&

@@ -293,10 +293,10 @@ jiraRouter.openapi(
     summary: 'Attach a Jira task to a session',
     description:
       'Fetches the issue from Jira now and saves it as a Markdown file in the session, like an ' +
-      'upload. It is linked to the next message the session runs, the agent is told about it, ' +
-      'and it stays readable for the rest of the session. A task that has not changed since an ' +
-      'earlier copy returns that copy with `alreadyInSession: true` (or the same pending copy, ' +
-      'if it has not been sent yet) rather than adding a duplicate.',
+      'upload. It belongs to the session from that moment: agents of a running turn are told ' +
+      'at their next tool call, otherwise the next turn tells the agent, and it stays readable ' +
+      'for the rest of the session. A task that has not changed since a copy already in the ' +
+      'session returns that copy with `alreadyInSession: true` rather than adding a duplicate.',
     request: { params: idParam, body: json(attachJiraIssueBodySchema, 'The issue key') },
     responses: {
       201: json(attachJiraIssueResultSchema, 'Saved, or the identical copy already there'),
@@ -367,8 +367,8 @@ jiraRouter.openapi(
     tags: ['jira'],
     summary: 'Open a Jira task for the agent',
     description:
-      'Fetches the task now, keeps its copy in the session (shown under the running turn, ' +
-      'not waiting for the next message), and returns its text.',
+      'Fetches the task now, keeps its copy in the session (already known to the agent, so ' +
+      'nobody announces it to it again), and returns its text.',
     request: { params: idParam, body: json(openJiraIssueBodySchema, 'The issue key') },
     responses: {
       200: json(openJiraIssueResultSchema, 'The task'),

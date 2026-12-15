@@ -1,10 +1,10 @@
 // The session event stream's `files` event (`{ kind: 'files', sessionId }`,
-// published by the backend whenever the set of files waiting for the next
-// message changes: one added or removed, a message taking the waiting ones, a
-// turn linking them or giving them back).
+// published by the backend whenever the set of the session's files changes:
+// one added or removed, from the web, the Telegram task picker or the agent
+// itself).
 //
 // use-session-stream.ts must answer it by reading the session's files list
-// again — that list's `waiting` flag is what the composer's tray is built from
+// again — that list is what the "Used in this session" panel shows
 // (hooks/use-session-files.ts) — and nothing else: not the transcript, not the
 // session row, and not another session's list. The `telegram_attached` event
 // the same channel now carries (for the bot) is none of the browser's business
@@ -156,7 +156,7 @@ test('a `files` event refetches the list when something is showing it', async ()
     },
   })
   const source = await mount()
-  // An observer, as the composer's tray is: an invalidated query is only
+  // An observer, as the session's panel is: an invalidated query is only
   // read again when something is watching it.
   const unsubscribe = new QueryObserver(client, { queryKey: FILES_KEY }).subscribe(() => {})
   await act(async () => {

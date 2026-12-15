@@ -117,6 +117,14 @@ export async function reconcileStrandedTurns(now: Date = new Date()): Promise<nu
     // overwriting a healthy outcome with a stale one.
     const rendered = await endTurn(row.promptId, 'stranded', detail)
     if (!rendered) continue
+    // Messages handed to that turn and never read go back to waiting, as they
+    // would have on any other ending but Stop (see returnUnread in
+    // session-run.worker.ts): the agent never saw them. The pass below then
+    // records them as abandoned like any other pending prompt of an idle session.
+    await db
+      .update(messages)
+      .set({ pending: true, delivery: null, steeredIntoId: null })
+      .where(and(eq(messages.sessionId, row.sessionId), eq(messages.delivery, 'steering')))
     const lastError = sanitizeForDb(detail)
     await db
       .update(sessions)
@@ -159,10 +167,10 @@ export async function reconcileStrandedTurns(now: Date = new Date()): Promise<nu
  * no explanation.
  *
  * Deliberately not cleared (`pending` stays `true`): a later message reviving
- * this session still finds this prompt and still runs it, oldest first,
- * exactly as `noticeStrandedPrompt`'s own comment describes for the
- * interrupted case — recording that it was once abandoned must not be the
- * thing that makes it stay that way.
+ * this session still finds this prompt and still runs it, oldest first —
+ * recording that it was once abandoned must not be the thing that makes it
+ * stay that way. (Stop is different: it marks what it leaves behind `unread`
+ * and nothing runs it — see settleOnStop in session-run.worker.ts.)
  */
 export async function reconcileAbandonedPrompts(): Promise<number> {
   const rows = await db
