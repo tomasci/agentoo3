@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useAtom } from 'jotai'
 import { InfoIcon, OctagonXIcon } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEditorStop } from '@/features/editor'
 import { useJiraActions, useProjectJira } from '@/features/jira'
@@ -33,12 +33,7 @@ import { Spinner } from '@/shared/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 import { useCompactSession } from '../hooks/use-compact-session'
 import { useSessionDraft } from '../hooks/use-session-draft'
-import {
-  type AttachmentUpload,
-  useAttachmentUploads,
-  useDeleteSessionFile,
-  useSessionFiles,
-} from '../hooks/use-session-files'
+import { useAttachmentUploads, useSessionFiles } from '../hooks/use-session-files'
 import { useSessionStream } from '../hooks/use-session-stream'
 import {
   useDeleteSession,
@@ -49,16 +44,30 @@ import {
   useSessionMessages,
 } from '../hooks/use-sessions'
 import { useTurnMode } from '../hooks/use-turn-mode'
+import { useUsedPanel } from '../hooks/use-used-panel'
 import { shouldSuggestCompaction } from '../lib/compaction'
 import { sessionMessagesKey } from '../lib/message-cache'
 import { STATUS_TONE } from '../lib/status'
+import { type BusyNote, busyNote, runningTurnMode } from '../lib/steering'
+import { attachedTaskKeys } from '../lib/used-files'
 import { CompactSessionButton } from './compact-session-button'
 import { CompactSuggestion } from './compact-suggestion'
 import { Composer } from './composer'
 import { SessionTitle } from './session-title'
 import { Transcript } from './transcript'
+import { UsedInSession, UsedPanelToggle } from './used-panel'
 
 const BUSY = ['queued', 'running']
+
+// Spelled out as literals, so the i18n parity tests (and a grep) still find
+// every key in this file; `satisfies` makes a note added to `BusyNote` fail
+// typecheck here instead of rendering nothing.
+const BUSY_NOTE_KEY = {
+  into: 'sessions.steering.noteInto',
+  after: 'sessions.steering.noteAfter',
+  intoIfAuto: 'sessions.steering.noteAuto',
+  intoIfSame: 'sessions.steering.noteUnknown',
+} as const satisfies Record<BusyNote, string>
 
 /**
  * A row's position relative to the *viewport*, not its `offsetTop` in the
@@ -232,11 +241,15 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   // `session.data` is known. While it loads, or if it fails, there is simply no
   // Jira option — the one-click file button is what the composer falls back to.
   const projectJira = useProjectJira(session.data?.projectId ?? '')
-  // The tray is this tab's own uploads merged with the files the server says
-  // are waiting for the next message (use-session-files.ts) — see its own
-  // comment.
+  // This tab's own uploads and task saves still in flight or failed — what the
+  // server cannot know about yet. Everything else the session has comes from the
+  // files list above; the panel shows the two merged (use-used-panel.ts).
   const uploads = useAttachmentUploads(sessionId)
-  const deleteFile = useDeleteSessionFile(sessionId)
+  const usedPanel = useUsedPanel(files.data?.files, uploads.uploads)
+  const attachedJiraKeys = useMemo(
+    () => attachedTaskKeys(files.data?.files, uploads.uploads),
+    [files.data?.files, uploads.uploads],
+  )
   // The composer's own text for this session — see use-session-draft.ts's
   // own comment on why this is `useSyncExternalStore`, not a `useState`.
   const draft = useSessionDraft(sessionId)
@@ -696,17 +709,19 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   const onTouchCancel = () => armInteractionTimer()
 
   const busy = BUSY.includes(session.data?.status ?? '')
-
-  // Something finished waiting in the tray — a file or a Jira task. With
-  // that, the text may be empty: the attachment is the message.
-  const hasReadyAttachment = uploads.uploads.some((u) => u.status === 'done')
+  // The mode the running turn is in, for the composer's note about where a
+  // message sent now would go. `null` when it cannot be told — see
+  // `runningTurnMode`.
+  const runningMode = useMemo(
+    () => runningTurnMode(messages.messages, messages.turns, session.data?.status),
+    [messages.messages, messages.turns, session.data?.status],
+  )
 
   const submit = () => {
     const value = draft.text.trim()
-    // Also refuses while an upload is still in flight — see Composer's own
-    // "why is send disabled" line, which reads this same count. Whitespace on
-    // its own is still nothing: an empty message needs an attachment.
-    if ((!value && !hasReadyAttachment) || uploads.pendingCount > 0) return
+    // A message is its text: files are attached to the session the moment they
+    // are picked, never sent with a message, and the server refuses a blank one.
+    if (!value) return
     setError(null)
     // Cleared now, not in `onSuccess`. Enter sends and people carry straight on
     // typing the next prompt, but the clear used to wait for the round-trip to
@@ -718,37 +733,25 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
     // reload to restore.
     draft.setText('')
     pinned.current = true
-    // Read before the mutation fires, not inside `onSuccess`: by the time a
-    // response comes back the reader may already have attached more files for
-    // their *next* prompt, and clearing those from the tray here would be wrong.
-    const attachedFileIds = uploads.uploads
-      .filter((u) => u.status === 'done' && u.serverFile)
-      .map((u) => u.serverFile?.id)
-      .filter((id): id is string => id !== undefined)
-    // The mode is read here, at send time, so a message queued behind a
-    // running turn carries the mode it was sent with, not whatever the switch
-    // says by the time that turn finishes. Code sends no `mode` at all — the
-    // body stays exactly the `{ text }` it always was, and the backend's own
-    // default is what makes that Code. Auto is sent as such and decided by the
-    // backend when the message's turn starts, never guessed here. The text
-    // itself is never touched: what the agent is told about a Talk turn is the
-    // backend's to add.
+    // The mode is read here, at send time, so a message sent while a turn is
+    // running carries the mode it was sent with, not whatever the switch says
+    // by the time that turn finishes — it is that mode that decides whether it
+    // goes into the running turn or waits for it to end. Code sends no `mode`
+    // at all — the body stays exactly the `{ text }` it always was, and the
+    // backend's own default is what makes that Code. Auto is sent as such and
+    // decided by the backend when the message's turn starts, never guessed
+    // here. The text itself is never touched: what the agent is told about a
+    // Talk turn is the backend's to add.
     send.mutate(
       {
         path: { id: sessionId },
         body: turnMode === 'code' ? { text: value } : { text: value, mode: turnMode },
       },
       {
-        onSuccess: () => {
-          if (attachedFileIds.length > 0) uploads.clearSent(attachedFileIds)
-        },
         onError: (e) => {
           // Hand the text back rather than losing it, but only into a box still
           // empty: by now the next prompt may already be part-typed, and
-          // restoring over that would repeat the bug this replaced. The
-          // attachments stay in the tray untouched either way — the upload
-          // itself succeeded independently of this send, and is still there
-          // to pair with a retry.
+          // restoring over that would repeat the bug this replaced.
           draft.setText((current) => (current === '' ? value : current))
           setError(apiErrorMessage(e, t('sessions.sendFailed')))
         },
@@ -873,33 +876,19 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
     },
   ]
 
-  // Queue state that matters when you are about to type, not when you glance
-  // at the title (that's why it moved out of the header): whether sending now
-  // would just join a queue, and how many prompts are already waiting in it.
-  //
-  // Worded per status rather than off `busy` alone: 'queued' has no turn
-  // running yet (saying so was the old bug — it read as a machine-wide block
-  // rather than this session's own queue), and both wordings lead with "this
-  // session" so neither can be misread as a global stall.
+  // What sending now would do, said when you are about to type rather than when
+  // you glance at the title (that's why it moved out of the header). A message
+  // sent mid-turn goes into the running turn — unless it asks for a different
+  // mode, in which case it waits for that turn to end — so the answer depends
+  // on the switch beside the text box as well as on the session. Then how many
+  // messages are already waiting behind the turn, which since steering are only
+  // the ones of a different mode.
   const queueLine = [
-    busy && t(data.status === 'running' ? 'sessions.willQueueRunning' : 'sessions.willQueueQueued'),
+    busy && t(BUSY_NOTE_KEY[busyNote(turnMode, runningMode)]),
     data.pendingPrompts > 0 && t('sessions.pendingPrompts', { count: data.pendingPrompts }),
   ]
     .filter(Boolean)
     .join(' · ')
-
-  const removeUpload = (upload: AttachmentUpload) => {
-    if (upload.status === 'error') {
-      uploads.dismiss(upload.id)
-      return
-    }
-    if (upload.serverFile) {
-      deleteFile.mutate(
-        { path: { id: sessionId, fileId: upload.serverFile.id } },
-        { onSuccess: () => uploads.dismiss(upload.id) },
-      )
-    }
-  }
 
   const onDeleteConfirm = () => {
     remove.mutate(
@@ -1036,6 +1025,9 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
             inFlight={compact.inFlight}
             onClick={compact.start}
           />
+          {/* The session's files, beside the details button: not there while it
+              has none. */}
+          <UsedPanelToggle panel={usedPanel} />
           {/* Orchestrator/branch/worktree/cost live here now, not in the
               header row itself — set-once configuration nobody needs to see
               at a glance the way the status badge does. */}
@@ -1146,83 +1138,96 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
         />
       )}
 
-      <div
-        // `overflow-y-auto` forces the x-axis to compute `auto` too, so any
-        // residual overflow we haven't caught elsewhere would otherwise let
-        // the whole history pan sideways rather than wrap; `overflow-x-hidden`
-        // is a guard clipping that instead.
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain pr-1"
-        ref={scroller}
-        onScroll={onScroll}
-        onTouchStart={onTouchStart}
-        onTouchEnd={onTouchEnd}
-        onTouchCancel={onTouchCancel}
-      >
-        {messages.isPending ? (
-          <Loading label={t('common.loading')} block />
-        ) : messages.isError ? (
-          // Distinct from an empty transcript: a rejected initial page (the
-          // boundary validator in use-sessions.ts rejecting a malformed
-          // envelope, or any other failure) must not render as though the
-          // session simply has nothing in it yet.
-          <Alert variant="destructive">
-            <OctagonXIcon />
-            <AlertDescription className="wrap-anywhere">
-              {apiErrorMessage(messages.error, t('sessions.transcript.loadFailed'))}
-            </AlertDescription>
-          </Alert>
-        ) : (
-          <div className={messages.messages.length === 0 ? 'flex h-full flex-col' : undefined}>
-            {messages.hasPreviousPage && (
-              <>
-                <div ref={setSentinelNode} className="h-0" />
-                <div className="flex flex-col items-center gap-2 pb-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => requestOlder(false)}
-                    disabled={messages.isLoadingOlder}
-                  >
-                    {messages.isLoadingOlder && (
-                      <Spinner data-icon="inline-start" aria-hidden="true" />
+      {/* The history and, beside it on a wide screen, the files the session
+          uses. A row, so the history scrolls on its own and the panel scrolls on
+          its own; the composer stays full width below. `UsedInSession` renders
+          nothing here on a narrow screen — its list is a drawer there. */}
+      <div className="flex min-h-0 flex-1 gap-3">
+        <div
+          // `overflow-y-auto` forces the x-axis to compute `auto` too, so any
+          // residual overflow we haven't caught elsewhere would otherwise let
+          // the whole history pan sideways rather than wrap; `overflow-x-hidden`
+          // is a guard clipping that instead. `min-w-0` because a flex item will
+          // not shrink below its content, and the history has the panel to make
+          // room for.
+          className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain pr-1"
+          ref={scroller}
+          onScroll={onScroll}
+          onTouchStart={onTouchStart}
+          onTouchEnd={onTouchEnd}
+          onTouchCancel={onTouchCancel}
+        >
+          {messages.isPending ? (
+            <Loading label={t('common.loading')} block />
+          ) : messages.isError ? (
+            // Distinct from an empty transcript: a rejected initial page (the
+            // boundary validator in use-sessions.ts rejecting a malformed
+            // envelope, or any other failure) must not render as though the
+            // session simply has nothing in it yet.
+            <Alert variant="destructive">
+              <OctagonXIcon />
+              <AlertDescription className="wrap-anywhere">
+                {apiErrorMessage(messages.error, t('sessions.transcript.loadFailed'))}
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <div className={messages.messages.length === 0 ? 'flex h-full flex-col' : undefined}>
+              {messages.hasPreviousPage && (
+                <>
+                  <div ref={setSentinelNode} className="h-0" />
+                  <div className="flex flex-col items-center gap-2 pb-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => requestOlder(false)}
+                      disabled={messages.isLoadingOlder}
+                    >
+                      {messages.isLoadingOlder && (
+                        <Spinner data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      {messages.isLoadingOlder
+                        ? t('sessions.transcript.loadingOlder')
+                        : t('sessions.transcript.loadOlder')}
+                    </Button>
+                    {messages.isLoadOlderError && (
+                      <Alert variant="destructive">
+                        <OctagonXIcon />
+                        <AlertDescription>
+                          {t('sessions.transcript.loadOlderFailed')}
+                        </AlertDescription>
+                      </Alert>
                     )}
-                    {messages.isLoadingOlder
-                      ? t('sessions.transcript.loadingOlder')
-                      : t('sessions.transcript.loadOlder')}
-                  </Button>
-                  {messages.isLoadOlderError && (
-                    <Alert variant="destructive">
-                      <OctagonXIcon />
-                      <AlertDescription>
-                        {t('sessions.transcript.loadOlderFailed')}
-                      </AlertDescription>
-                    </Alert>
-                  )}
-                </div>
-              </>
-            )}
-            <Transcript
-              messages={messages.messages}
-              turns={messages.turns}
-              sessionStatus={data.status}
-              workingDir={data.workingDir}
-              sessionId={sessionId}
-              projectId={data.projectId}
-              onLoadOlder={messages.hasPreviousPage ? loadEarlierSteps : undefined}
-              loadingOlder={messages.isLoadingOlder}
-              // Only once the turn is over: while it is queued or running the
-              // message is still pending or being worked on as Talk.
-              onRunAsCode={busy ? undefined : runAsCode}
-              runAsCodeDisabled={send.isPending}
-              jiraActions={jiraActions.data}
-            />
-          </div>
-        )}
+                  </div>
+                </>
+              )}
+              <Transcript
+                messages={messages.messages}
+                turns={messages.turns}
+                sessionStatus={data.status}
+                workingDir={data.workingDir}
+                sessionId={sessionId}
+                projectId={data.projectId}
+                onLoadOlder={messages.hasPreviousPage ? loadEarlierSteps : undefined}
+                loadingOlder={messages.isLoadingOlder}
+                // Only once the turn is over: while it is queued or running the
+                // message is still pending or being worked on as Talk.
+                onRunAsCode={busy ? undefined : runAsCode}
+                runAsCodeDisabled={send.isPending}
+                jiraActions={jiraActions.data}
+              />
+            </div>
+          )}
+        </div>
+        <UsedInSession
+          sessionId={sessionId}
+          panel={usedPanel}
+          onCancel={uploads.cancel}
+          onDismiss={uploads.dismiss}
+        />
       </div>
 
       <Composer
-        sessionId={sessionId}
         value={draft.text}
         onChange={draft.setText}
         onSubmit={submit}
@@ -1231,11 +1236,7 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
         turnMode={turnMode}
         onTurnModeChange={setTurnMode}
         sending={send.isPending}
-        canSend={
-          !send.isPending &&
-          (draft.text.trim().length > 0 || hasReadyAttachment) &&
-          uploads.pendingCount === 0
-        }
+        canSend={!send.isPending && draft.text.trim().length > 0}
         canStop={busy}
         stopping={interrupt.isPending}
         onStop={() =>
@@ -1250,14 +1251,9 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
         queueLine={queueLine}
         error={error}
         attachments={{
-          uploads: uploads.uploads,
           usage: files.data?.usage,
-          usagePending: files.isPending,
-          usageError: files.isError ? files.error : undefined,
-          pendingCount: uploads.pendingCount,
           onAttach: uploads.attach,
-          onCancel: uploads.cancel,
-          onRemove: removeUpload,
+          attachedJiraKeys,
           jira: projectJira.data?.connectionId
             ? { projectId: data.projectId, onAttach: uploads.attachJira }
             : undefined,

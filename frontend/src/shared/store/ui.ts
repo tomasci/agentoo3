@@ -26,6 +26,18 @@ export const composerModeAtom = atomWithStorage<'visual' | 'raw'>(
   { getOnInit: true },
 )
 
+// Whether the session page's "Used in this session" side panel is open on a
+// wide screen. One choice for every session, per browser, like the sidebar:
+// a reader who tucks it away wants it tucked away everywhere. `getOnInit` for
+// the reason `composerModeAtom` gives — without it the panel would render open
+// for the first frame of every page load and then collapse. Any stored value
+// other than the literal `false` reads as open, so a bad value in storage falls
+// back to the default. Not read on a narrow screen, where the same list is a
+// drawer the header button opens on demand.
+export const usedPanelOpenAtom = atomWithStorage('agentoo:used-panel-open', true, undefined, {
+  getOnInit: true,
+})
+
 // Persisted per browser, same rationale as `composerModeAtom` above —
 // `getOnInit` avoids a `MarkdownField` in raw mode flashing visual on every
 // page load before its own effect tears a freshly-mounted editor back down.

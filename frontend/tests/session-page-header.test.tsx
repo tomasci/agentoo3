@@ -169,8 +169,8 @@ let client: QueryClient
 let root: Root
 // A fresh store per test — see tests/session-page-scroll.test.tsx's own
 // comment on the same wrapping, for the same reason: `useAttachmentUploads`'s
-// tray (use-session-files.ts) is a module-level per-session atom keyed by session
-// id, and every test in this file mounts session id 's1'.
+// uploads (use-session-files.ts) are a module-level per-session atom keyed by
+// session id, and every test in this file mounts session id 's1'.
 let store: ReturnType<typeof createStore>
 
 async function settle(ticks = 10) {
@@ -289,10 +289,12 @@ const rowsOf = (p: Element) =>
     row.querySelector('dd')?.textContent ?? '',
   ])
 
+/** The history's scroll container: first in the row the page puts directly above
+ * the composer (the files panel, when there is one, is the second). */
 const scroller = () => {
-  const prev = composer().previousElementSibling
-  if (!prev) throw new Error('no scroll container before the composer')
-  return prev as HTMLElement
+  const row = composer().previousElementSibling
+  if (!row?.firstElementChild) throw new Error('no scroll container before the composer')
+  return row.firstElementChild as HTMLElement
 }
 const transcriptWrapper = () => {
   const w = scroller().firstElementChild

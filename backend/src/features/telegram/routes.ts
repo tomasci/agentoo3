@@ -193,7 +193,7 @@ telegramRouter.openapi(
     description:
       'Called by the Jira task picker page when it runs inside Telegram, once its attaches are ' +
       'done. The bot posts a confirmation in every topic linked to the session, listing the ' +
-      'files that are still waiting, with a button to send them on their own. Ids that are not ' +
+      "files it attached — they are the session's already. Ids that are not " +
       "this session's files are ignored. 204 whether or not any topic is linked: there is " +
       'nothing for the page to do differently either way.',
     request: {

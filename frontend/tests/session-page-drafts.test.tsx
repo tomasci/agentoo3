@@ -1,22 +1,23 @@
 // Per-session drafts through the real `SessionPage`: the composer's text
 // (hooks/use-session-draft.ts), persisted to `agentoo:draft:<sessionId>` by
-// lib/drafts.ts, and the attachment tray (hooks/use-session-files.ts), which is
-// not persisted here at all: it is this tab's uploads merged with the files
-// the server says are waiting for the next message.
+// lib/drafts.ts. The draft is text and nothing else: a session's files belong
+// to the session, not to a message, so what the "Used in this session" panel
+// (hooks/use-session-files.ts, components/used-panel.tsx) lists is this tab's
+// uploads merged with the server's list of the session's files, and a send
+// neither takes any of it nor needs it.
 //
 //   D3  text survives navigating away and back, and a reload; a successful
 //       send clears it, a failed one hands it back; a draft an older build
 //       stored with `fileIds` still gives its text and the ids are ignored;
 //   D4  several sessions' drafts coexist without touching each other;
-//   D5  a file attached, then left mid-upload, is there and done on return;
-//   D6  after a reload the tray is the server's waiting files, an image
-//       previewing through the session file URL — whatever an old draft's
-//       stored ids said;
+//   D5  a file attached, then left mid-upload, is there and listed on return;
+//   D6  after a reload the panel is the server's list, whatever an old draft's
+//       stored ids said, and files alone are not a message;
 //   D7  one mounted page re-rendered from session A to session B (what
-//       `SessionRoute` does — no `key`) shows B's text and B's waiting files,
-//       and writes nothing to storage;
-//   D8  removing a tile (the delete succeeding) or sending takes it out of the
-//       tray, and a send leaves no draft key behind.
+//       `SessionRoute` does — no `key`) shows B's text and B's files, and
+//       writes nothing to storage;
+//   D8  removing a file (the delete succeeding) takes it out of the panel,
+//       sending leaves it there, and a send leaves no draft key behind.
 //
 // Rendered like tests/session-page-scroll.test.tsx: the real page and hooks,
 // generated clients mocked per file through ./mock-module, a private
@@ -26,11 +27,11 @@
 // tooltips are covered in tests/session-page-header.test.tsx, which does
 // mount one).
 //
-// Module state: use-session-files.ts's tray-atom cache lives for the whole
-// file, as for a whole page load in the browser; a fresh Jotai store per test
-// is what empties it. Tests that care about a session's tray use an id nothing
-// else in this file has used (`fresh()`); for text alone, localStorage is all
-// there is, so a fresh store + client is the whole reload.
+// Module state: use-session-files.ts's uploads cache lives for the whole file,
+// as for a whole page load in the browser; a fresh Jotai store per test is what
+// empties it. Tests that care about a session's uploads use an id nothing else
+// in this file has used (`fresh()`); for text alone, localStorage is all there
+// is, so a fresh store + client is the whole reload.
 //
 // Assertions compare primitives, never DOM nodes — see
 // tests/session-page-header.test.tsx on why.
@@ -89,7 +90,6 @@ const sessionFile = (id: string, sessionId: string, o: Partial<SessionFile> = {}
   lineCount: 1,
   pageCount: null,
   origin: null,
-  waiting: true,
   createdAt: T,
   ...o,
 })
@@ -100,8 +100,6 @@ let projectOf: Record<string, string> = {}
 let filesBySession: Record<string, SessionFile[]> = {}
 let sends: { sessionId: string; body: unknown }[] = []
 let sendReject: unknown = null
-/** Whether a send makes the fake server mark the waiting files as taken. */
-let sendTakesFiles = true
 let sendGate: Promise<void> | null = null
 let deletes: { id: string; fileId: string }[] = []
 let deleteReject: unknown = null
@@ -139,8 +137,6 @@ await mockModule('@/shared/api/generated/clients/postApiSessionsIdMessages', () 
     sends.push({ sessionId: opts.path.id, body: opts.body })
     if (sendGate) await sendGate
     if (sendReject) throw sendReject
-    // The server's side of a send: the message takes every waiting file.
-    if (sendTakesFiles) for (const f of filesBySession[opts.path.id] ?? []) f.waiting = false
     return { data: { id: 'x', seq: 999 } }
   },
 }))
@@ -285,10 +281,12 @@ async function clickSend() {
   })
   await settle()
 }
-/** Every tray tile as `name:state`. */
+/** Every row of the session's panel as `name:state`, groups in order, newest
+ *  first inside each — `ready` once it is a file of the session. */
 const tiles = () =>
-  [...(container?.querySelectorAll('[data-slot="attachment"]') ?? [])].map(
-    (el) => `${el.querySelector('[title]')?.getAttribute('title') ?? '?'}:${el.getAttribute('data-state')}`,
+  [...(container?.querySelectorAll('aside li[data-row-key]') ?? [])].map(
+    (li) =>
+      `${li.querySelector('[data-slot="used-row-text"]')?.textContent ?? '?'}:${li.querySelector('[data-slot="item"]')?.getAttribute('data-state')}`,
   )
 
 let writes: StorageWrite[] = []
@@ -299,7 +297,6 @@ beforeEach(() => {
   filesBySession = {}
   sends = []
   sendReject = null
-  sendTakesFiles = true
   sendGate = null
   deletes = []
   deleteReject = null
@@ -342,7 +339,7 @@ test('a draft an older build stored with fileIds still gives its text; the ids a
   localStorage.setItem(key('s-a'), JSON.stringify({ text: 'left from before', fileIds: ['f-old'] }))
   await show('s-a')
   expect(textarea().value).toBe('left from before')
-  // No tile for an id the server never listed as waiting.
+  // No row for an id the server never listed.
   expect(tiles()).toEqual([])
 
   await type('left from before, edited')
@@ -436,9 +433,9 @@ test('drafts in sessions of different projects coexist, and editing one leaves t
   }
 })
 
-// --- D5. an upload left behind finishes into the tray --------------------------------
+// --- D5. an upload left behind finishes into the session --------------------------------
 
-test('a file attached, then left mid-upload, is in the tray and done on return', async () => {
+test('a file attached, then left mid-upload, is in the session and listed on return', async () => {
   const S = fresh('d5')
   await show(S)
   await paste([new File(['x'], 'left-behind.txt', { type: 'text/plain' })])
@@ -452,42 +449,40 @@ test('a file attached, then left mid-upload, is in the tray and done on return',
   await settle(3)
 
   await show(S)
-  expect(tiles()).toEqual(['left-behind.txt:done'])
+  expect(tiles()).toEqual(['left-behind.txt:ready'])
   // Nothing about the file went into the stored draft: the server has it.
   expect(localStorage.getItem(key(S))).toBeNull()
 })
 
-// --- D6. after a reload the tray is the server's waiting files ---------------------------
+// --- D6. after a reload the panel is the server's list ---------------------------
 
-test('after a reload the tray is rebuilt from the files the server says are waiting; an image previews via the file URL', async () => {
+test('after a reload the panel is rebuilt from the files the server lists — every one of them, however long ago it came', async () => {
   const S = fresh('d6')
   localStorage.setItem(key(S), JSON.stringify({ text: 'look' }))
   filesBySession[S] = [
     sessionFile('f1', S, { originalFilename: 'shot.png', mimeType: 'image/png', sizeBytes: 2048 }),
-    // Already sent with an earlier message: not in the tray.
-    sessionFile('f0', S, { waiting: false }),
+    sessionFile('f0', S, { createdAt: '2026-09-03T10:00:00.000Z' }),
   ]
   await show(S)
   expect(textarea().value).toBe('look')
-  expect(tiles()).toEqual(['shot.png:done'])
-  const img = container?.querySelector('[data-slot="attachment"] img')
-  expect(img?.getAttribute('src')).toBe(`/api/sessions/${S}/files/f1`)
-  expect(img?.getAttribute('alt')).toBe('shot.png')
+  // Images before files, whatever order the server listed them in.
+  expect(tiles()).toEqual(['shot.png:ready', 'f0.txt:ready'])
   // The text is all the draft holds.
   expect(stored(S)).toEqual({ text: 'look' })
 })
 
-test('an older draft’s stored ids do not decide the tray: the server does', async () => {
+test('an older draft’s stored ids do not decide the panel: the server does', async () => {
   const S = fresh('d6')
   localStorage.setItem(key(S), JSON.stringify({ text: 'look', fileIds: ['f1', 'f2'] }))
-  // f1 was sent since; f3 was attached from Telegram and never in the draft.
-  filesBySession[S] = [sessionFile('f1', S, { waiting: false }), sessionFile('f3', S)]
+  // f2 is not in the session (any more); f3 was attached from Telegram and
+  // never in the draft.
+  filesBySession[S] = [sessionFile('f1', S), sessionFile('f3', S, { createdAt: '2026-09-04T10:00:01.000Z' })]
   await show(S)
-  expect(tiles()).toEqual(['f3.txt:done'])
+  expect(tiles()).toEqual(['f3.txt:ready', 'f1.txt:ready'])
   expect(textarea().value).toBe('look')
 })
 
-test('a task attached from elsewhere shows in the composer’s tray, and is enough to send on its own', async () => {
+test('a task attached from elsewhere shows in the panel, and is not a message: nothing to send', async () => {
   const S = fresh('d6')
   filesBySession[S] = [
     sessionFile('f-task', S, {
@@ -507,29 +502,35 @@ test('a task attached from elsewhere shows in the composer’s tray, and is enou
     }),
   ]
   await show(S)
-  expect(container?.querySelector('[data-jira-key="AB-9"]')).not.toBeNull()
+  expect(tiles()).toEqual(['AB-9 From the phone:ready'])
+  expect(container?.querySelector('aside [data-group="tasks"]')).not.toBeNull()
 
-  await clickSend()
-  expect(sends).toEqual([{ sessionId: S, body: { text: '', mode: 'auto' } }])
+  // Files alone never make a message: no send button, and Enter sends nothing.
+  expect(byLabel('sessions.send')).toHaveLength(0)
+  await act(async () => {
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  await settle()
+  expect(sends).toEqual([])
 })
 
-test('a rehydrated non-image tile shows no preview image, and its size from the SessionFile', async () => {
+test('a plain file is a download link with the SessionFile’s own name; there is no thumbnail', async () => {
   const S = fresh('d6')
   filesBySession[S] = [
     sessionFile('doc', S, { originalFilename: 'notes.md', mimeType: 'text/markdown', sizeBytes: 2048 }),
   ]
   await show(S)
-  expect(tiles()).toEqual(['notes.md:done'])
-  const tile = container?.querySelector('[data-slot="attachment"]')
-  expect(tile?.querySelector('img')).toBeNull()
-  // Name and size come from the SessionFile, since there is no File.
-  expect(tile?.querySelector('[data-slot="attachment-description"]')?.textContent).toBe('MD · 2.0 KB')
+  expect(tiles()).toEqual(['notes.md:ready'])
+  const link = container?.querySelector('aside a[download]')
+  expect(link?.getAttribute('href')).toBe(`/api/sessions/${S}/files/doc`)
+  expect(link?.getAttribute('download')).toBe('notes.md')
+  expect(container?.querySelector('aside img')).toBeNull()
 })
 
 // --- D7. the regression: A → B on one mounted page ---------------------------------
 
 for (const aFiles of [[], ['a1']]) {
-  test(`re-rendering one page from A (${aFiles.length ? 'with' : 'without'} waiting files) to B shows B's text and B's b1 tile, and writes nothing to storage`, async () => {
+  test(`re-rendering one page from A (${aFiles.length ? 'with' : 'without'} files) to B shows B's text and B's b1 row, and writes nothing to storage`, async () => {
     const A = fresh('d7a')
     const B = fresh('d7b')
     localStorage.setItem(key(A), JSON.stringify({ text: 'alpha' }))
@@ -538,7 +539,7 @@ for (const aFiles of [[], ['a1']]) {
     filesBySession[B] = [sessionFile('b1', B, { originalFilename: 'b1.txt' })]
 
     await show(A)
-    expect(tiles()).toEqual(aFiles.map((id) => `${id}.txt:done`))
+    expect(tiles()).toEqual(aFiles.map((id) => `${id}.txt:ready`))
     const rawA = localStorage.getItem(key(A))
     const rawB = localStorage.getItem(key(B))
 
@@ -547,7 +548,7 @@ for (const aFiles of [[], ['a1']]) {
     await settle()
     restoreStorage()
 
-    expect(tiles()).toEqual(['b1.txt:done'])
+    expect(tiles()).toEqual(['b1.txt:ready'])
     expect(textarea().value).toBe('beta')
     expect(writes).toEqual([])
     expect(localStorage.getItem(key(A))).toBe(rawA)
@@ -555,78 +556,76 @@ for (const aFiles of [[], ['a1']]) {
 
     // And back: A has its own again.
     await show(A)
-    expect(tiles()).toEqual(aFiles.map((id) => `${id}.txt:done`))
+    expect(tiles()).toEqual(aFiles.map((id) => `${id}.txt:ready`))
     expect(textarea().value).toBe('alpha')
   })
 }
 
-// --- D8. removing and sending take tiles out ---------------------------------------------
+// --- D8. removing takes a file out, sending leaves it ---------------------------------------
 
-test('removing a done tile deletes the file and takes the tile out, leaving the others', async () => {
+test('removing a file deletes it from the session and takes the row out, leaving the others', async () => {
   const S = fresh('d8')
   filesBySession[S] = [
     sessionFile('r1', S),
     sessionFile('r2', S, { createdAt: '2026-09-04T10:00:05.000Z' }),
   ]
   await show(S)
-  expect(tiles()).toEqual(['r1.txt:done', 'r2.txt:done'])
+  expect(tiles()).toEqual(['r2.txt:ready', 'r1.txt:ready'])
 
-  // cimode: `sessions.attachments.remove` with no interpolated name.
-  const [x] = byLabel('sessions.attachments.remove')
+  // cimode: the label with no interpolated name. Newest first, so r2's.
+  const [x] = byLabel('sessions.usedPanel.remove')
   await act(async () => {
     x?.click()
   })
   await settle()
-  expect(deletes).toEqual([{ id: S, fileId: 'r1' }])
-  expect(tiles()).toEqual(['r2.txt:done'])
+  expect(deletes).toEqual([{ id: S, fileId: 'r2' }])
+  expect(tiles()).toEqual(['r1.txt:ready'])
 })
 
-test('a failed delete keeps the tile', async () => {
+test('a failed delete keeps the row', async () => {
   const S = fresh('d8')
   filesBySession[S] = [sessionFile('r1', S)]
   deleteReject = new Error('500')
   await show(S)
-  const [x] = byLabel('sessions.attachments.remove')
+  const [x] = byLabel('sessions.usedPanel.remove')
   await act(async () => {
     x?.click()
   })
   await settle()
   expect(deletes).toHaveLength(1)
-  expect(tiles()).toEqual(['r1.txt:done'])
+  expect(tiles()).toEqual(['r1.txt:ready'])
 })
 
-test('a successful send clears the sent tiles at once and leaves no draft key at all', async () => {
+test('a successful send leaves the files where they are — in the session — and no draft key at all', async () => {
   const S = fresh('d8')
   filesBySession[S] = [sessionFile('r1', S)]
   await show(S)
-  await type('with attachment')
+  await type('with a file in the session')
   await clickSend()
-  expect(sends).toEqual([{ sessionId: S, body: { text: 'with attachment', mode: 'auto' } }])
-  expect(tiles()).toEqual([])
+  expect(sends).toEqual([{ sessionId: S, body: { text: 'with a file in the session', mode: 'auto' } }])
+  expect(tiles()).toEqual(['r1.txt:ready'])
+  expect(deletes).toEqual([])
   expect(localStorage.getItem(key(S))).toBeNull()
 })
 
-test('a send clears the tiles without waiting for the files list to say they were taken', async () => {
-  // Here the server's list keeps saying r1 is waiting (a read that lands
-  // before the message is recorded): the tile still goes, and stays gone.
-  const S = fresh('d8')
-  filesBySession[S] = [sessionFile('r1', S)]
-  sendTakesFiles = false
-  await show(S)
-  await type('go')
-  await clickSend()
-  expect(tiles()).toEqual([])
-})
-
-test('a failed send keeps the tiles for the retry', async () => {
+test('a failed send keeps the text for the retry, and the files stay put', async () => {
   const S = fresh('d8')
   filesBySession[S] = [sessionFile('r1', S)]
   sendReject = new Error('nope')
   await show(S)
   await type('retry me')
   await clickSend()
-  expect(tiles()).toEqual(['r1.txt:done'])
+  expect(tiles()).toEqual(['r1.txt:ready'])
   expect(stored(S)).toEqual({ text: 'retry me' })
+})
+
+test('a send is text alone: nothing about files is in the request', async () => {
+  const S = fresh('d8')
+  filesBySession[S] = [sessionFile('r1', S)]
+  await show(S)
+  await type('just words')
+  await clickSend()
+  expect(Object.keys(sends[0]?.body as object).sort()).toEqual(['mode', 'text'])
 })
 
 // --- D9. visual mode: the same drafting contract, through CodeMirror ---------

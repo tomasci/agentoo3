@@ -1,35 +1,21 @@
 import {
   CodeIcon,
   CornerDownLeftIcon,
-  FileIcon,
   PaperclipIcon,
   PlusIcon,
   SquareIcon,
   TicketIcon,
-  XIcon,
 } from 'lucide-react'
 import type { DragEvent } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { JiraTaskChip, JiraTaskCopyChip, JiraTaskPicker } from '@/features/jira'
-import { apiErrorMessage } from '@/features/projects/lib/api-error'
-import { formatBytes } from '@/features/system'
+import { JiraTaskPicker } from '@/features/jira'
 import {
   MarkdownEditor,
   type MarkdownEditorHandle,
   type MarkdownEditorSelection,
 } from '@/shared/components'
 import { Alert, AlertDescription } from '@/shared/ui/alert'
-import {
-  Attachment,
-  AttachmentAction,
-  AttachmentActions,
-  AttachmentContent,
-  AttachmentDescription,
-  AttachmentGroup,
-  AttachmentMedia,
-  AttachmentTitle,
-} from '@/shared/ui/attachment'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,202 +32,27 @@ import { Spinner } from '@/shared/ui/spinner'
 import { Toggle } from '@/shared/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/shared/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
-import {
-  type AttachmentUpload,
-  jiraKeyOf,
-  jiraOriginOf,
-  type SessionFilesUsage,
-} from '../hooks/use-session-files'
+import type { SessionFilesUsage } from '../hooks/use-session-files'
 import type { TurnMode } from '../hooks/use-sessions'
-import { attachmentDescription, isInlineImage, sessionFileUrl } from '../lib/attachments'
 import { pastedTextAttachment } from '../lib/paste'
-import { AttachmentLightbox } from './attachment-lightbox'
 
 export interface ComposerAttachments {
-  uploads: AttachmentUpload[]
+  /** The session's usage from its last files read, for the upload pre-check
+   * (`attach` in use-session-files.ts). Absent until that read lands. */
   usage?: SessionFilesUsage
-  usagePending: boolean
-  usageError: unknown
-  pendingCount: number
+  /** Puts the files in the session at once — there is no tray and no message
+   * to wait for. They show up in the session's "Used in this session" panel,
+   * not here. */
   onAttach: (files: File[], usage?: SessionFilesUsage) => void
-  onCancel: (id: string) => void
-  /** Dismisses an error chip, or removes an already-uploaded file from the
-   * session — which one depends on the chip's own status, which is why this
-   * takes the whole upload rather than just its id. */
-  onRemove: (upload: AttachmentUpload) => void
+  /** Keys of the Jira tasks the session already has, or is saving, for the
+   * picker to mark: attaching one again would only hand back the same copy. */
+  attachedJiraKeys: ReadonlySet<string>
   /** Present exactly when the session's project has Jira set up: the `+`
    * button then opens a menu (file, or Jira task) instead of going straight
    * to the file dialog. `onAttach` is handed the keys the picker's Attach
    * button was pressed with. Absent while that is still being looked up, or
    * if the lookup failed — the one-click file button is the safe default. */
   jira?: { projectId: string; onAttach: (keys: string[]) => void }
-}
-
-/**
- * One tray tile — uploading, failed or done, image or not — as the same
- * vertical `Attachment` the transcript's own tiles use. An image gets a
- * preview from whichever source the tile actually has: a fresh `File` (an
- * upload started in this tab) gets a client-side `URL.createObjectURL` —
- * needs nothing from the network, so the thumbnail is there the instant a
- * file is picked rather than only once the upload finishes — created here in
- * an effect keyed on the file itself and revoked in that same effect's
- * cleanup, on removal, on unmount, and on StrictMode's throwaway extra mount
- * alike, so nothing outlives the tile that made it. A tile rehydrated from a
- * server file id (`use-session-files.ts`'s `rehydrate`, after a reload) has
- * no `File` to hand `createObjectURL`, only a `serverFile` — its preview is
- * the same `/api/sessions/:id/files/:fileId` URL the transcript's own
- * attachments use, needing no object URL or cleanup of its own at all.
- */
-function AttachmentTile({
-  sessionId,
-  upload,
-  onCancel,
-  onRemove,
-}: {
-  sessionId: string
-  upload: AttachmentUpload
-  onCancel: (id: string) => void
-  onRemove: (upload: AttachmentUpload) => void
-}) {
-  const { t } = useTranslation()
-  const state =
-    upload.status === 'uploading' ? 'uploading' : upload.status === 'error' ? 'error' : 'done'
-  const isImage = isInlineImage(upload.mimeType)
-  const [objectUrl, setObjectUrl] = useState<string | null>(null)
-  // Flips true only if the browser itself fails to decode the preview —
-  // never trusted as the sole signal of anything about the upload itself,
-  // same as the transcript's own broken-thumbnail guard.
-  const [broken, setBroken] = useState(false)
-
-  useEffect(() => {
-    if (!isImage || !upload.file) return
-    const url = URL.createObjectURL(upload.file)
-    setObjectUrl(url)
-    return () => URL.revokeObjectURL(url)
-  }, [isImage, upload.file])
-
-  const previewSrc = upload.file
-    ? objectUrl
-    : upload.serverFile
-      ? sessionFileUrl(sessionId, upload.serverFile.id)
-      : null
-  const showImage = isImage && previewSrc !== null && !broken
-
-  const description =
-    upload.status === 'error'
-      ? upload.precheckFailed
-        ? t('sessions.attachments.tooLargeForSession')
-        : apiErrorMessage(upload.error, t('sessions.attachments.uploadFailed'))
-      : upload.status === 'uploading'
-        ? attachmentDescription(upload.name, `${upload.progress}%`)
-        : attachmentDescription(upload.name, formatBytes(upload.size))
-
-  return (
-    <Attachment orientation="vertical" state={state}>
-      <AttachmentMedia variant={showImage ? 'image' : 'icon'}>
-        {showImage ? (
-          <img src={previewSrc} alt={upload.name} onError={() => setBroken(true)} />
-        ) : upload.status === 'uploading' ? (
-          <Spinner />
-        ) : (
-          <FileIcon aria-hidden="true" />
-        )}
-      </AttachmentMedia>
-      <AttachmentContent>
-        <AttachmentTitle title={upload.name}>{upload.name}</AttachmentTitle>
-        {/* The vertical tile truncates this line, so the failure a reader
-            most needs the full text of is the one case this carries a
-            `title` of its own — every other description is short enough
-            (a size, a percentage) that truncation never hides anything. */}
-        <AttachmentDescription title={upload.status === 'error' ? description : undefined}>
-          {description}
-        </AttachmentDescription>
-      </AttachmentContent>
-      <AttachmentActions>
-        <AttachmentAction
-          aria-label={
-            upload.status === 'uploading'
-              ? t('sessions.attachments.cancel', { name: upload.name })
-              : t('sessions.attachments.remove', { name: upload.name })
-          }
-          onClick={() => (upload.status === 'uploading' ? onCancel(upload.id) : onRemove(upload))}
-        >
-          <XIcon />
-        </AttachmentAction>
-      </AttachmentActions>
-      {/* Only once there is something real to show — an object URL the
-          browser has actually decoded, not merely one requested — so the
-          lightbox never opens onto a broken image. */}
-      {showImage && (
-        <AttachmentLightbox
-          filename={upload.name}
-          src={previewSrc}
-          triggerLabel={t('sessions.attachments.preview', { name: upload.name })}
-        />
-      )}
-    </Attachment>
-  )
-}
-
-/**
- * A Jira task in the tray, in whichever state it is in — being saved, failed, or
- * saved — as the Jira tile (`features/jira`) rather than a file tile: ticket
- * icon, key and summary instead of a filename and a size.
- *
- * Saving can be stopped (the tile goes at once; `cancel` in
- * `use-session-files.ts` says what happens to the request), a failure
- * dismissed, and a saved one removed — the same ×, three meanings, picked by
- * the state, exactly as on a file tile. A saved one opens its stored copy when
- * clicked: what the agent will be handed, which is what `JiraTaskCopyChip`
- * reads back.
- */
-function JiraAttachmentTile({
-  sessionId,
-  upload,
-  issueKey,
-  onCancel,
-  onRemove,
-}: {
-  sessionId: string
-  upload: AttachmentUpload
-  issueKey: string
-  onCancel: (id: string) => void
-  onRemove: (upload: AttachmentUpload) => void
-}) {
-  const { t } = useTranslation()
-  const origin = jiraOriginOf(upload)
-
-  if (upload.status === 'uploading') {
-    return (
-      <JiraTaskChip
-        issueKey={issueKey}
-        state="saving"
-        detail={t('jira.chip.saving')}
-        onRemove={() => onCancel(upload.id)}
-        removeLabel={t('jira.chip.cancel', { key: issueKey })}
-      />
-    )
-  }
-  if (upload.status === 'error' || !origin || !upload.serverFile) {
-    return (
-      <JiraTaskChip
-        issueKey={issueKey}
-        state="error"
-        detail={apiErrorMessage(upload.error, t('jira.chip.saveFailed'))}
-        onRemove={() => onRemove(upload)}
-        removeLabel={t('jira.chip.remove', { key: issueKey })}
-      />
-    )
-  }
-  return (
-    <JiraTaskCopyChip
-      sessionId={sessionId}
-      fileId={upload.serverFile.id}
-      origin={origin}
-      onRemove={() => onRemove(upload)}
-      removeLabel={t('jira.chip.remove', { key: issueKey })}
-    />
-  )
 }
 
 // The switch's three items, in display order. `satisfies Record<TurnMode, …>`
@@ -305,10 +116,13 @@ export function hasWrapped(
 }
 
 /**
- * The message composer: text, attachments, send. Extracted from
- * `session-page.tsx` once attachments gave it enough of its own concerns
- * (attach button, drag-and-drop, paste, a chip tray, per-session usage) to
- * earn a file the way `transcript.tsx` already has one.
+ * The message composer: text, attach, send. Extracted from `session-page.tsx`
+ * once attachments gave it enough of its own concerns (attach button,
+ * drag-and-drop, paste) to earn a file the way `transcript.tsx` already has
+ * one. Attaching has nothing to do with sending: a file or a Jira task goes
+ * into the session the moment it is picked, dropped or pasted, and is listed
+ * in the session's own panel — so a message is only ever text, and there is no
+ * tray here to hold files back for it.
  *
  * Built on shadcn's `input-group`: one bordered box that reflows between a
  * single compact row (attach, Auto / Code / Talk switch, text, send) and an
@@ -331,10 +145,9 @@ export function hasWrapped(
  *
  * `submit`/`text` stay owned by `SessionPage` — see its own comment on why
  * `text` clears the moment Enter is pressed rather than in `onSuccess` — this
- * component only renders them and the attachment tray built on top.
+ * component only renders them.
  */
 export function Composer({
-  sessionId,
   value,
   onChange,
   onSubmit,
@@ -351,10 +164,6 @@ export function Composer({
   error,
   attachments,
 }: {
-  /** Only ever read to build a rehydrated tile's preview URL
-   * (`sessionFileUrl`, in `AttachmentTile` above) — a fresh upload's preview
-   * comes from its own `File` instead, needing no session id at all. */
-  sessionId: string
   value: string
   onChange: (value: string) => void
   onSubmit: () => void
@@ -388,30 +197,8 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const editorRef = useRef<MarkdownEditorHandle>(null)
-  const {
-    uploads,
-    usage,
-    usagePending,
-    usageError,
-    pendingCount,
-    onAttach,
-    onCancel,
-    onRemove,
-    jira,
-  } = attachments
+  const { usage, onAttach, attachedJiraKeys, jira } = attachments
   const [pickerOpen, setPickerOpen] = useState(false)
-  // The tasks already waiting in the tray, for the picker to mark. A failed
-  // tile is not "in the tray" in any sense that matters — it holds nothing to
-  // send, and picking the task again is the retry.
-  const inTrayKeys = useMemo(() => {
-    const keys = new Set<string>()
-    for (const upload of uploads) {
-      const key = upload.status === 'error' ? null : jiraKeyOf(upload)
-      if (key) keys.add(key)
-    }
-    return keys
-  }, [uploads])
-
   // Whether the box has grown past one line — a literal newline, or wrapped
   // text — and switched to the expanded layout (full-width text surface,
   // +/send moved to a row underneath). `singleLineHeight` is the one-line
@@ -522,12 +309,10 @@ export function Composer({
     return true
   }
 
-  // A message may be nothing but what is attached: a file or a Jira task sent
-  // on its own is the point of attaching one. So the button shows for a tray
-  // with something finished in it, not only for typed text; whether it can be
-  // pressed yet (nothing still saving) is `canSend`'s, as ever.
-  const hasReadyAttachment = uploads.some((upload) => upload.status === 'done')
-  const showSend = value.trim().length > 0 || hasReadyAttachment || sending
+  // A message is its text: attaching is not part of sending, so nothing but
+  // typed text — or a send already in flight — brings the button up. Whether it
+  // can be pressed is `canSend`'s, as ever.
+  const showSend = value.trim().length > 0 || sending
 
   // Enter sends; Shift+Enter is a newline. A prompt is usually one line, and
   // reaching for the mouse for every send is worse. One rule for both
@@ -536,8 +321,8 @@ export function Composer({
   // inside a list item or a fence — there is no markdown-aware exception,
   // and no separate check for composing IME input either, since `!isComposing`
   // already covers it. `onSubmit` itself already refuses an empty or
-  // whitespace-only `text`/a pending upload (`SessionPage`'s own `submit`),
-  // so this never needs to check either.
+  // whitespace-only `text` (`SessionPage`'s own `submit`), so this never needs
+  // to check either.
   const sendOnEnter = (e: KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
@@ -545,7 +330,7 @@ export function Composer({
     }
   }
 
-  // Each tray/send/stop control is a Tooltip wrapping the button rather than
+  // Each attach/send/stop control is a Tooltip wrapping the button rather than
   // the button carrying a `title=` — same reason the status bar's own host
   // metrics use one (app/status-bar.tsx): a `title` attribute never reaches a
   // keyboard user, and Base UI's Tooltip already knows to open on focus, not
@@ -626,8 +411,8 @@ export function Composer({
       </TooltipTrigger>
       {/* A disabled trigger never opens its tooltip (Base UI, and
           `disabled:pointer-events-none` on the button itself besides) — fine
-          here: there is nothing to add to "why can't I send" that the queue
-          line/blocking text above the box does not already say. */}
+          here: the button is only up for typed text, so there is no "why can't
+          I send" to add to. */}
       <TooltipContent>{t('sessions.sendTooltip')}</TooltipContent>
     </Tooltip>
   )
@@ -693,8 +478,8 @@ export function Composer({
 
   // Auto / Code / Talk, text only. Never disabled, for the same reason attach and the
   // source toggle above stay live through a run: the mode is read when the
-  // message is sent, so a reader can queue a question behind a running turn,
-  // and the switch has to still be there to ask it with.
+  // message is sent, so a reader can send into a running turn (or behind it,
+  // in another mode), and the switch has to still be there to ask it with.
   //
   // `onValueChange` ignores an empty array, which is what Base UI reports
   // when the already-selected item is pressed again — single selection still
@@ -823,59 +608,6 @@ export function Composer({
     <footer className="flex flex-col gap-2" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
       {queueLine && <span className="text-xs text-muted-foreground">{queueLine}</span>}
 
-      {uploads.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <AttachmentGroup>
-            {uploads.map((upload) => {
-              const issueKey = jiraKeyOf(upload)
-              return issueKey ? (
-                <JiraAttachmentTile
-                  key={upload.id}
-                  sessionId={sessionId}
-                  upload={upload}
-                  issueKey={issueKey}
-                  onCancel={onCancel}
-                  onRemove={onRemove}
-                />
-              ) : (
-                <AttachmentTile
-                  key={upload.id}
-                  sessionId={sessionId}
-                  upload={upload}
-                  onCancel={onCancel}
-                  onRemove={onRemove}
-                />
-              )
-            })}
-          </AttachmentGroup>
-
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            {usagePending && <Spinner aria-hidden="true" />}
-            {Boolean(usageError) && (
-              <span className="text-destructive">
-                {apiErrorMessage(usageError, t('sessions.attachments.usageLoadFailed'))}
-              </span>
-            )}
-            {usage && (
-              <span className="tabular-nums">
-                {t('sessions.attachments.usage', {
-                  count: usage.fileCount,
-                  maxFiles: usage.maxFiles,
-                  used: formatBytes(usage.sizeBytes),
-                  max: formatBytes(usage.maxSessionBytes),
-                })}
-              </span>
-            )}
-          </div>
-
-          {pendingCount > 0 && (
-            <span className="text-xs text-muted-foreground">
-              {t('sessions.attachments.blockingSend', { count: pendingCount })}
-            </span>
-          )}
-        </div>
-      )}
-
       <input
         ref={fileInput}
         type="file"
@@ -899,7 +631,7 @@ export function Composer({
           projectId={jira.projectId}
           open={pickerOpen}
           onOpenChange={setPickerOpen}
-          inTrayKeys={inTrayKeys}
+          attachedKeys={attachedJiraKeys}
           onAttach={jira.onAttach}
         />
       )}
@@ -907,8 +639,8 @@ export function Composer({
       {/* `input-group.tsx` fades the whole group (`has-disabled:opacity-50`,
           plus a lighter fill) whenever any descendant is `:disabled` — meant
           for a disabled field, but here the only disabled things are the send
-          and stop buttons, which are disabled for a pending upload, a send or
-          a stop in flight while typing still works. The box would look locked.
+          and stop buttons, which are disabled for a send or a stop in flight
+          while typing still works. The box would look locked.
           The three `has-disabled:` utilities below replace the group's own
           (`cn` resolves the conflict like tailwind-merge, so the dimming rules
           are gone from the rendered class list, not left to CSS order): opacity

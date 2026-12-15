@@ -39,6 +39,7 @@ import { mkdir, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { mock } from 'bun:test'
 import { assertDisposableTestDb } from './disposable-db-guard'
+import { firstPromptText } from './sdk-prompt'
 
 // Before anything below can reach DATABASE_URL: refuse to run unless it is a
 // throwaway cluster from pg-cluster.ts (see disposable-db-guard.ts).
@@ -156,7 +157,7 @@ function cancelledToolResult(): Record<string, unknown> {
 }
 
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
-  query: ({ prompt, options }: { prompt: string; options?: Record<string, unknown> }) => {
+  query: ({ prompt, options }: { prompt: unknown; options?: Record<string, unknown> }) => {
     // Only features/ideas/prompt-service.ts sets outputFormat.
     if (options?.outputFormat) {
       const body = JSON.stringify(ideaAnswer)
@@ -171,9 +172,11 @@ mock.module('@anthropic-ai/claude-agent-sdk', () => ({
         yield successResult(body)
       })()
     }
-    turnPrompts.push(prompt)
+    // A turn hands the SDK a stream of messages; the first is its prompt.
+    const at = turnPrompts.push('') - 1
     const stream = turnStream
     return (async function* () {
+      turnPrompts[at] = await firstPromptText(prompt)
       for (const message of stream) yield message
     })()
   },

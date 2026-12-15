@@ -150,17 +150,14 @@ export async function getProjectIssue(projectId: string, key: string): Promise<J
 
 /**
  * Save an issue into a session as `AB-1234.md`, through the same path as an
- * upload: quotas, the dedupe on content, the manifest, and the announcement to
- * the agent on the next message are all that path's, not copies of it here.
+ * upload: quotas, the dedupe on content, the manifest, and telling the agents
+ * (mid-turn, or with the next turn) are all that path's, not copies of it here.
  *
  * Attaching the same task twice costs nothing and says so. The document holds
  * nothing that changes unless the issue does (markdown.ts), so an unchanged task
  * has the same checksum as the copy already in the session and is deduplicated
- * to it. What the caller is told depends on whether the agent has seen that
- * copy: if it was already announced, the next message would not mention it
- * again, which is what `alreadyInSession` reports; if it is still waiting in the
- * tray, attaching it again is a no-op that changes nothing, and is reported as
- * the ordinary attach it looks like to the person.
+ * to it, which is what `alreadyInSession` reports: the task is attached already,
+ * whoever attached it — the person, or the agent opening it itself.
  */
 export async function attachIssueToSession(
   sessionId: string,
@@ -175,14 +172,14 @@ export async function attachIssueToSession(
 
   const jira = await requireProjectJira(session.projectId)
   const result = await storeIssueCopy(sessionId, jira, key)
-  return { file: result.file, alreadyInSession: result.deduped && result.announced }
+  return { file: result.file, alreadyInSession: result.deduped }
 }
 
 /**
  * The issue fetched now and saved into the session as `AB-1234.md`: the attach
  * above, and the copy the agent's own Jira work keeps (actions.ts), which
  * passes `announcedSeq` because the agent already knows what it opened or
- * changed, and the copy must not wait in the tray for the next message.
+ * changed, and the copy must not be announced back to it as news.
  */
 export async function storeIssueCopy(
   sessionId: string,

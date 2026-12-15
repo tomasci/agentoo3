@@ -310,15 +310,18 @@ sessionsRouter.openapi(
     tags: ['sessions'],
     summary: 'Send a message to a session',
     description:
-      'Always accepted. If a turn is already running the message waits behind ' +
-      'it and is picked up as soon as that turn finishes.',
+      'Always accepted. If a turn is already running, the message goes into it: the agent ' +
+      'reads it as soon as the tool calls it is running finish (see `delivery` on the ' +
+      "message). A message whose mode differs from the running turn's waits for that turn " +
+      'to finish and then runs as its own. Files and Jira tasks are not sent with a message: ' +
+      'they belong to the session from the moment they are attached.',
     request: {
       params: idParam,
       body: { content: { 'application/json': { schema: sendMessageSchema } }, required: true },
     },
     responses: {
       201: json(sessionMessageSchema, 'Accepted'),
-      400: json(errorSchema, 'No orchestrator, or an empty message with nothing attached to send'),
+      400: json(errorSchema, 'No orchestrator, or an empty message'),
       404: json(errorSchema, 'Not found'),
       409: json(errorSchema, 'Project is not ready'),
     },

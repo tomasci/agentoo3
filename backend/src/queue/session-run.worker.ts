@@ -7,16 +7,15 @@
 // never retried: by the time it can fail it has already edited files and spent
 // tokens, and running it again would repeat both.
 
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { type Query, query } from '@anthropic-ai/claude-agent-sdk'
 import { Worker } from 'bullmq'
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
-import { messageFiles, messages, projects, sessionFiles, sessions } from '@/db/schema'
+import { messages, projects, sessionFiles, sessions } from '@/db/schema'
 import { env, hasClaudeCredential } from '@/env'
 import { announcementFor, type ManifestFile } from '@/features/attachments/manifest'
-import { parseFileOrigin } from '@/features/attachments/origin'
 import { toManifestFile } from '@/features/attachments/service'
 import { returnJiraNews, takeJiraNews } from '@/features/jira/actions'
 import { resolveAutoMode } from '@/features/sessions/auto-mode'
@@ -33,6 +32,7 @@ import {
   turnModeOf,
   withCompactedContext,
 } from '@/features/sessions/turn-mode'
+import { type RelayFile, TurnRelay } from '@/features/sessions/turn-relay'
 import { publishSessionEvent, subscribeControl, type TurnOutcome } from '@/lib/events'
 import { logger } from '@/lib/logger'
 import { sessionUploadsDir } from '@/lib/paths'
@@ -54,6 +54,7 @@ import {
   type SessionRunJob,
 } from './index'
 import { startUnderSessionConcurrency } from './session-concurrency'
+import { consumedUuids, TurnInput, userMessage } from './turn-input'
 
 /**
  * Allocate the next position in the transcript.
@@ -835,64 +836,65 @@ function attribution(
  * feature (see attachments-announcement.test.ts's "a file announced on a
  * turn that died" for the incident this exists for).
  */
-async function unstampAnnouncement(
-  sessionId: string,
-  seq: number,
-  messageId: string,
-): Promise<void> {
+async function unstampAnnouncement(sessionId: string, seq: number): Promise<void> {
   await db
     .update(sessionFiles)
     .set({ announcedSeq: null })
     .where(and(eq(sessionFiles.sessionId, sessionId), eq(sessionFiles.announcedSeq, seq)))
-  await db.delete(messageFiles).where(eq(messageFiles.messageId, messageId))
-  // The files are waiting for the next message again, which a client showing
-  // them as sent has to hear about (the earlier `files` event, when the turn
-  // linked them, said the opposite).
-  await publishSessionEvent({ kind: 'files', sessionId })
 }
 
-/**
- * Say so when an interrupt leaves a message waiting behind it.
- *
- * Both interrupt exits in `runTurn` return before the drain check further
- * down that would otherwise notice a message queued mid-turn, so without this
- * the session goes quiet at `interrupted` with a prompt sitting behind it
- * that nobody was told about. It is not lost: `sendMessage` moves an
- * `interrupted` session back to `queued` on the next send
- * (features/sessions/service.ts) and re-enqueues, and `runTurn` picks up the
- * *oldest* pending row — so the stranded prompt runs before whatever the
- * operator types next. Deliberately not auto-drained: see
- * session-recovery.test.ts's pending-during-an-interrupt case for why an
- * interrupted turn draining itself is the wrong fix.
- *
- * Both the read and the write are guarded, because the second call site is
- * inside `runTurn`'s `catch` block — see `recover`'s comment above for why
- * that is exactly where the database is least likely to be healthy. Neither
- * may throw out of an already-interrupted turn.
- */
-async function noticeStrandedPrompt(sessionId: string, who: string, turnId: string): Promise<void> {
+/** How long Stop waits for the SDK to say which handed-in messages it had
+ * read, before it stops the process anyway. */
+const STOP_RECEIPT_MS = 2_000
+
+/** Whether a prompt is one agentoo wrote itself — an auto-continuation — rather
+ * than something the operator sent. */
+function isAutoContinuation(payload: unknown): boolean {
+  return (payload as { auto?: unknown } | null)?.auto === true
+}
+
+function textOf(payload: unknown): string {
+  return String((payload as { text?: unknown } | null)?.text ?? '')
+}
+
+/** The session's ready, not-deleted files, as the mid-turn relay reads them. */
+async function relayFiles(sessionId: string): Promise<RelayFile[]> {
+  const rows = await db
+    .select()
+    .from(sessionFiles)
+    .where(
+      and(
+        eq(sessionFiles.sessionId, sessionId),
+        isNull(sessionFiles.deletedAt),
+        eq(sessionFiles.status, 'ready'),
+      ),
+    )
+  return rows.map((row) => ({ file: toManifestFile(row), announcedSeq: row.announcedSeq }))
+}
+
+/** The lead agent has been told about these mid-turn: the next turn must not
+ * announce them as new. */
+async function markAnnounced(sessionId: string, fileIds: string[], seq: number): Promise<void> {
+  await db
+    .update(sessionFiles)
+    .set({ announcedSeq: seq })
+    .where(
+      and(
+        eq(sessionFiles.sessionId, sessionId),
+        inArray(sessionFiles.id, fileIds),
+        isNull(sessionFiles.announcedSeq),
+      ),
+    )
+}
+
+/** A prompt's delivery changed: send clients its current shape. Best-effort,
+ * like every publish — a tab that misses it reads the same from the page. */
+async function republishPrompt(sessionId: string, id: string): Promise<void> {
   try {
-    const [stillPending] = await db
-      .select({ id: messages.id })
-      .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.pending, true)))
-      .limit(1)
-    if (!stillPending) return
-    await appendMessage(
-      sessionId,
-      {
-        type: 'notice',
-        message:
-          'A message arrived while this turn was running and is still waiting. It was not dropped: sending another message picks it up first, before whatever you type next.',
-      },
-      who,
-      turnId,
-    )
+    const dto = await messageDto(id)
+    if (dto) await publishSessionEvent({ kind: 'message', sessionId, seq: dto.seq, message: dto })
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    logger.error(
-      `Session ${sessionId}: could not check for a message stranded by the interrupt: ${detail}`,
-    )
+    logger.warn(`Session ${sessionId}: could not republish prompt ${id}: ${String(error)}`)
   }
 }
 
@@ -1203,21 +1205,9 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
           toAnnounce.map((f) => f.id),
         ),
       )
-    // "Attached at turn N" made explicit — the message that carried the
-    // announcement is the turn that first told the agent about these files.
-    // originalFilename is denormalised here (not just fileId) so a message
-    // can still say which file this was after a hard delete clears fileId —
-    // see message_files in db/schema.ts.
-    await tx.insert(messageFiles).values(
-      toAnnounce.map((f) => ({
-        messageId: userRow.id,
-        fileId: f.id,
-        originalFilename: f.originalFilename,
-        // Parsed rather than passed through: the column is JSON, and this copy
-        // is what keeps a Jira chip a Jira chip after the file is deleted.
-        origin: parseFileOrigin(f.origin),
-      })),
-    )
+    // No message_files link any more: files belong to the session, not to the
+    // message whose turn happened to mention them first, and the app shows
+    // them in the session's own list rather than under a message.
 
     announced = toAnnounce.map(toManifestFile)
     announcement = announcementFor(sessionUploadsDir(sessionId), announced)
@@ -1233,39 +1223,23 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     logger.warn(`Session ${sessionId}: could not read the Jira news: ${String(error)}`)
     return { note: '', ids: [] as string[] }
   })
-  const restoreJiraNews = () =>
-    returnJiraNews(jiraNews.ids).catch((error: unknown) => {
+  // Set once a turn of this stream has finished with the news delivered: a
+  // later failure (in a turn `promote` started) must not hand it back.
+  let jiraNewsSpent = false
+  const restoreJiraNews = async () => {
+    if (jiraNewsSpent) return
+    await returnJiraNews(jiraNews.ids).catch((error: unknown) => {
       logger.warn(`Session ${sessionId}: could not give back the Jira news: ${String(error)}`)
     })
+  }
 
   // The turn has started. Best-effort like every publish: a tab that misses
   // it learns the same from the snapshot /events sends on (re)connect.
   try {
-    const turn = await turnDto(userRow.id)
-    if (turn) await publishSessionEvent({ kind: 'turns', sessionId, turns: [turn] })
+    const started = await turnDto(userRow.id)
+    if (started) await publishSessionEvent({ kind: 'turns', sessionId, turns: [started] })
   } catch (error) {
     logger.warn(`Session ${sessionId}: could not announce the turn's start: ${String(error)}`)
-  }
-
-  // The prompt the browser is holding was published at send time, before any
-  // `message_files` row existed, so its `files` is stuck at `[]` until
-  // something tells it otherwise — this is that something. Published in the
-  // same shape `listMessages` returns (see `messageDto`), so a client that
-  // merges this event on `seq` and a client that instead refetches land on
-  // the same state. Gated on `announcement`, exactly the signal above already
-  // uses for "this turn linked files" (announcementFor returns '' only when
-  // toAnnounce was empty): a turn with nothing new to say must not add SSE
-  // traffic for a `files` the browser already has right. Deliberately not
-  // done from inside the transaction above or on the un-stamp paths below —
-  // an interrupted or failed turn already removes what it just linked, and
-  // republishing there would just be undone again.
-  if (announcement) {
-    const dto = await messageDto(userRow.id)
-    if (dto)
-      await publishSessionEvent({ kind: 'message', sessionId, seq: userRow.seq, message: dto })
-    // The same moment, from the files' side: they are announced, so no longer
-    // waiting for the next message. A client showing the waiting ones refetches.
-    await publishSessionEvent({ kind: 'files', sessionId })
   }
 
   const userText = String((userRow.payload as { text?: unknown }).text ?? '')
@@ -1304,11 +1278,252 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
         logger.warn(`Session ${sessionId}: heartbeat write failed: ${String(error)}`)
       })
   }, HEARTBEAT_INTERVAL_MS)
+  // The input side of this turn's conversation (turn-input.ts). The first
+  // message goes in once the prompt is composed; messages the operator sends
+  // while the turn runs follow it, until the turn's first result closes it.
+  const input = new TurnInput()
+  let conversation: Query | undefined
+  // The prompt whose turn the stream is answering now: the one claimed above,
+  // unless a message handed to this turn arrived too late to be read in it and
+  // the SDK gave it a turn of its own (`promote`).
+  let turn = { id: userRow.id, seq: userRow.seq }
+  const claimedPromptId = userRow.id
+  // Messages handed to the running turn that the agent has not read yet, keyed
+  // by the SDK uuid each was sent with.
+  const unread = new Map<string, { id: string; seq: number }>()
+  // Taking in pending messages — until the first result says the turn is over.
+  let accepting = true
+  // A result arrived while something handed in was still unread. The SDK keeps
+  // that message queued and starts a new turn for it, and the first frame that
+  // reads it belongs to that turn (`promote`).
+  let awaitingNextTurn = false
+  // What the SDK said it had not read yet when Stop interrupted it.
+  let stillQueued: Set<string> | undefined
+  const relay = new TurnRelay({
+    sessionId,
+    uploadsDir: () => sessionUploadsDir(sessionId),
+    loadFiles: () => relayFiles(sessionId),
+    markAnnounced: (ids) => markAnnounced(sessionId, ids, turn.seq),
+  })
+
+  // Handing pending messages to the running turn. One pass at a time, chained:
+  // two at once would read the same oldest pending row.
+  let steering: Promise<void> = Promise.resolve()
+  const steerPending = (): Promise<void> => {
+    steering = steering.then(takePending).catch((error: unknown) => {
+      logger.warn(
+        `Session ${sessionId}: could not hand a message to the running turn: ${String(error)}`,
+      )
+    })
+    return steering
+  }
+
+  /**
+   * Take in what the operator sent while this turn runs, oldest first. A
+   * message whose mode differs from this turn's cannot go in (a Talk message
+   * must not run with Code's permissions, nor the other way round), so it
+   * waits for a turn of its own — and so does everything sent after it, so
+   * nothing overtakes it.
+   */
+  async function takePending(): Promise<void> {
+    while (accepting && !interrupted && conversation) {
+      const [next] = await db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.sessionId, sessionId), eq(messages.pending, true)))
+        .orderBy(messages.seq)
+        .limit(1)
+      if (next?.type !== 'prompt' || isAutoContinuation(next.payload)) return
+      // Never the prompt this stream already answers (claimed, so not pending —
+      // this only guards a read that raced the claim).
+      if (next.id === claimedPromptId || next.id === turn.id) return
+
+      let nextMode = turnModeOf(next.payload)
+      if (requestedModeOf(next.payload) === 'auto') {
+        // Decided now rather than when its own turn would have started, since
+        // the decision is what says whether it can go into this one. Recorded
+        // on the message, so a message that cannot is not asked about again.
+        const decision = await resolveAutoMode({
+          sessionId,
+          promptId: next.id,
+          text: routerMessage(textOf(next.payload), []),
+          signal: abortController.signal,
+        })
+        if (abortController.signal.aborted) return
+        nextMode = decision.mode
+        await republishPrompt(sessionId, next.id)
+      }
+      if (nextMode !== mode || !accepting || interrupted) return
+
+      const [taken] = await db
+        .update(messages)
+        .set({ pending: false, delivery: 'steering', steeredIntoId: turn.id })
+        .where(and(eq(messages.id, next.id), eq(messages.pending, true)))
+        .returning({ id: messages.id, seq: messages.seq, payload: messages.payload })
+      if (!taken) continue
+      if (!accepting || interrupted || input.closed) {
+        // The turn ended while this was being claimed: it waits for a turn of
+        // its own, as if it had arrived a moment later.
+        await db
+          .update(messages)
+          .set({ pending: true, delivery: null, steeredIntoId: null })
+          .where(eq(messages.id, taken.id))
+        return
+      }
+
+      const text = textOf(taken.payload)
+      // Talk's instruction goes with every Talk message, this one included:
+      // it says "this message only", and this is a new message.
+      const sent = userMessage(composeTurnPrompt({ announcement: '', text, mode }), {
+        human: true,
+        priority: 'next',
+      })
+      unread.set(sent.uuid as string, { id: taken.id, seq: taken.seq })
+      input.push(sent)
+      relay.relay(text)
+      await republishPrompt(sessionId, taken.id)
+      logger.info(`Session ${sessionId}: handed message ${taken.id} to the running turn`)
+    }
+  }
+
+  /** The SDK says it read one of the messages handed in. */
+  async function noteRead(uuid: string): Promise<void> {
+    const entry = unread.get(uuid)
+    if (!entry) return
+    unread.delete(uuid)
+    if (awaitingNextTurn) {
+      awaitingNextTurn = false
+      await promote(entry)
+      return
+    }
+    await db
+      .update(messages)
+      .set({ delivery: 'delivered', steeredIntoId: turn.id })
+      .where(and(eq(messages.id, entry.id), eq(messages.delivery, 'steering')))
+    await republishPrompt(sessionId, entry.id)
+  }
+
+  /**
+   * A message handed to the turn arrived too late to be read in it, and the
+   * SDK started a turn for it: from here on, that message is the prompt this
+   * stream answers. The turn before it is over — and, like a turn followed by
+   * a queued message, says so as `drained`.
+   */
+  async function promote(entry: { id: string; seq: number }): Promise<void> {
+    await endTurn(turn.id, 'drained', null)
+    await db
+      .update(messages)
+      .set({
+        delivery: null,
+        steeredIntoId: null,
+        turnStartedAt: new Date(),
+        turnEndedAt: null,
+        turnOutcome: null,
+        turnDetail: null,
+      })
+      .where(eq(messages.id, entry.id))
+    turn = { id: entry.id, seq: entry.seq }
+    verdict = false
+    // The first turn finished: what it announced and the Jira news it carried
+    // were delivered, so a later failure has nothing of theirs to give back.
+    announcement = ''
+    jiraNewsSpent = true
+    lastResult = undefined
+    cancelledOutsideInterrupt = false
+    await republishPrompt(sessionId, entry.id)
+    try {
+      const started = await turnDto(entry.id)
+      if (started) await publishSessionEvent({ kind: 'turns', sessionId, turns: [started] })
+    } catch (error) {
+      logger.warn(`Session ${sessionId}: could not announce the turn's start: ${String(error)}`)
+    }
+  }
+
+  /** No more taking in: wait for a pass in progress to finish (or put back
+   * what it took) before deciding what happens to pending messages. */
+  async function quiesce(): Promise<void> {
+    accepting = false
+    input.close()
+    await steering
+  }
+
+  /** The turn ended some way other than Stop with handed-in messages unread:
+   * the agent never saw them, so they get a turn of their own after this one,
+   * exactly as if they had been sent a moment later. */
+  async function returnUnread(): Promise<void> {
+    for (const entry of unread.values()) {
+      await db
+        .update(messages)
+        .set({ pending: true, delivery: null, steeredIntoId: null })
+        .where(and(eq(messages.id, entry.id), eq(messages.delivery, 'steering')))
+      await republishPrompt(sessionId, entry.id)
+    }
+    unread.clear()
+  }
+
+  /**
+   * Stop stops everything. A handed-in message the agent read stays delivered;
+   * one it had not is marked unread, and so is anything still waiting behind
+   * this turn — none of it runs on its own. The operator's next message is
+   * what starts the session again. Guarded: this runs on the way out of an
+   * interrupted turn and must not throw out of it.
+   */
+  async function settleOnStop(): Promise<void> {
+    try {
+      for (const [uuid, entry] of unread) {
+        const read = stillQueued !== undefined && !stillQueued.has(uuid)
+        await db
+          .update(messages)
+          .set({ delivery: read ? 'delivered' : 'unread' })
+          .where(and(eq(messages.id, entry.id), eq(messages.delivery, 'steering')))
+        await republishPrompt(sessionId, entry.id)
+      }
+      unread.clear()
+      const dropped = await db
+        .update(messages)
+        .set({ pending: false, delivery: 'unread' })
+        .where(and(eq(messages.sessionId, sessionId), eq(messages.pending, true)))
+        .returning({ id: messages.id })
+      for (const row of dropped) await republishPrompt(sessionId, row.id)
+    } catch (error) {
+      logger.error(
+        `Session ${sessionId}: could not settle the messages Stop left unread: ${String(error)}`,
+      )
+    }
+  }
+
+  /** Stop. Asks the SDK which handed-in messages it had read — only when there
+   * are some, and not for long: Stop has to stop. */
+  async function stop(): Promise<void> {
+    if (conversation && unread.size > 0) {
+      try {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const receipt = await Promise.race([
+          conversation.interrupt(),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), STOP_RECEIPT_MS)
+          }),
+        ])
+        clearTimeout(timer)
+        if (receipt) stillQueued = new Set(receipt.still_queued)
+      } catch (error) {
+        logger.warn(`Session ${sessionId}: interrupt receipt unavailable: ${String(error)}`)
+      }
+    }
+    abortController.abort()
+    input.close()
+  }
+
   const unsubscribe = subscribeControl(sessionId, (event) => {
-    if (event.kind === 'interrupt') {
+    if (event.kind === 'steer') {
+      void steerPending()
+      return
+    }
+    if (event.kind === 'interrupt' && !interrupted) {
       interrupted = true
+      accepting = false
       logger.info(`Interrupting session ${sessionId}`)
-      abortController.abort()
+      void stop()
     }
   })
 
@@ -1365,7 +1580,15 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       mode,
     })
 
-    const options = await optionsFor(claimed, project.slug, abortController, project.sshKeyId, mode)
+    relay.start(await relayFiles(sessionId))
+    const options = await optionsFor(
+      claimed,
+      project.slug,
+      abortController,
+      project.sshKeyId,
+      mode,
+      relay.hooks(),
+    )
     logger.info(`Session ${sessionId} running in ${options.cwd}`)
     if (mode === 'qa') logger.info(`Session ${sessionId} running a Talk (read-only) turn`)
 
@@ -1381,7 +1604,15 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       ? prompt
       : withCompactedContext(prompt, await compactContextFor(sessionId))
 
-    for await (const message of query({ prompt: turnPrompt, options })) {
+    input.push(userMessage(turnPrompt, { human: !isAutoContinuation(userRow.payload) }))
+    conversation = query({ prompt: input.stream(), options })
+    // Whatever was sent while this turn was starting (queued, or waiting on
+    // the mode decision) goes in now, behind the first message.
+    void steerPending()
+
+    for await (const message of conversation) {
+      for (const uuid of consumedUuids(message)) await noteRead(uuid)
+
       if (message.type === 'system' && 'subtype' in message) {
         if (message.subtype === 'init' && message.session_id !== claimed.sdkSessionId) {
           // Persist immediately: without it a crash mid-turn loses the thread
@@ -1426,7 +1657,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
         sessionId,
         message,
         attribution(message, tasks, orchestratorName),
-        userRow.id,
+        turn.id,
       )
 
       // The kill for a cancelled tool call can arrive well after this loop
@@ -1446,19 +1677,32 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
             .set({ totalCostUsd: sql`${sessions.totalCostUsd} + ${delta}` })
             .where(eq(sessions.id, sessionId))
         }
+        // The turn this stream was opened for is over, so nothing more goes
+        // in: a message sent from now on gets a turn of its own. Closing the
+        // input does not drop what is already in the SDK's queue — a handed-in
+        // message it has not read yet gets a turn there (`promote`).
+        accepting = false
+        input.close()
+        if (unread.size > 0) awaitingNextTurn = true
       }
     }
 
+    await quiesce()
+
     if (interrupted) {
-      if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+      if (announcement) await unstampAnnouncement(sessionId, userRow.seq)
       await restoreJiraNews()
-      await noticeStrandedPrompt(sessionId, orchestratorName, userRow.id)
-      verdict = await endTurn(userRow.id, 'interrupted', null)
+      await settleOnStop()
+      verdict = await endTurn(turn.id, 'interrupted', null)
       await setStatus(sessionId, 'interrupted', null)
       return
     }
 
-    // Anything sent while this turn ran goes straight into the next one.
+    // Handed in but never read — the process ended before the SDK got to it.
+    await returnUnread()
+
+    // Anything sent while this turn ran and not taken in (a different mode,
+    // or sent after the turn's result) gets the next turn.
     const [more] = await db
       .select({ id: messages.id })
       .from(messages)
@@ -1466,7 +1710,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       .limit(1)
 
     if (more) {
-      verdict = await endTurn(userRow.id, 'drained', null)
+      verdict = await endTurn(turn.id, 'drained', null)
       await setStatus(sessionId, 'queued', null)
       await enqueueSessionRun({ sessionId })
       return
@@ -1479,7 +1723,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       lastResult?.type === 'result' ? (lastResult as { subtype?: string }).subtype : undefined
     if (resultSubtype === 'error_max_budget_usd') {
       const detail = `Stopped: the session reached its $${claimed.maxBudgetUsd} budget. Raise it to continue.`
-      verdict = await endTurn(userRow.id, 'stopped_over_budget', detail)
+      verdict = await endTurn(turn.id, 'stopped_over_budget', detail)
       await setStatus(sessionId, 'failed', detail)
       return
     }
@@ -1504,11 +1748,11 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
           instruction: `A tool call in your previous turn was reported as cancelled. That was not the operator saying no: nobody was asked, and this session runs with permissions bypassed, so there was no confirmation to refuse in the first place. The harness cancelled it on its own — most likely because the turn ended while it was still running. There is no menu to offer and no decision to wait for: re-run whatever that call was doing and carry on.`,
           giveUp: `Gave up after ${MAX_AUTO_CONTINUATIONS} continuations: a tool call keeps coming back cancelled by the harness, not refused by the operator.`,
         },
-        userRow.id,
+        turn.id,
         mode,
       )
       verdict = await endTurn(
-        userRow.id,
+        turn.id,
         recovery.outcome === 'continued' ? 'continuing' : 'stalled',
         recovery.detail,
       )
@@ -1545,11 +1789,11 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
           instruction: `Your previous turn ended while ${commands} you left running in the background ${oneCommand ? 'was' : 'were'} still going, so ${oneCommand ? 'it was' : 'they were'} stopped when the turn closed. No report is coming for ${oneCommand ? 'it' : 'them'}, and any claim that ${oneCommand ? 'it' : 'they'} finished is unsafe — check what actually happened (did it land, did it finish) before you trust it, then carry on. Backgrounding a command does not outlive your turn: run it in the foreground if you need to see it through, or check back on it again before the turn ends.`,
           giveUp: `Gave up after ${MAX_AUTO_CONTINUATIONS} continuations: every turn ended with a command still running in the background. Check whether it actually finished.`,
         },
-        userRow.id,
+        turn.id,
         mode,
       )
       verdict = await endTurn(
-        userRow.id,
+        turn.id,
         recovery.outcome === 'continued' ? 'continuing' : 'stalled',
         recovery.detail,
       )
@@ -1573,11 +1817,11 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
           instruction: `Your previous turn ended while ${tasks} ${one ? 'was' : 'were'} still running in the background, so ${one ? 'it was' : 'they were'} stopped when the turn closed. No report is coming for ${one ? 'it' : 'them'}, and any claim that ${one ? 'it' : 'they'} finished is unsafe: check what actually landed on disk first, then carry on from there. Delegation blocks — send the work again and read the result inside the turn you are in, rather than ending a turn to wait for it.`,
           giveUp: `Gave up after ${MAX_AUTO_CONTINUATIONS} continuations: every turn ended with delegated work still running in the background. Check the worktree for partial work.`,
         },
-        userRow.id,
+        turn.id,
         mode,
       )
       verdict = await endTurn(
-        userRow.id,
+        turn.id,
         recovery.outcome === 'continued' ? 'continuing' : 'stalled',
         recovery.detail,
       )
@@ -1590,15 +1834,18 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // and a genuine `is_error: true` are not the same fact as this session
     // actually finishing the work, and why writing `completed` for both was
     // exactly the lie a downstream board would advance a card on.
-    verdict = await endTurn(userRow.id, completionOutcome(resultSubtype, lastResult), null)
+    verdict = await endTurn(turn.id, completionOutcome(resultSubtype, lastResult), null)
     await setStatus(sessionId, 'completed', null)
   } catch (error) {
+    // Nothing more goes in, whatever happens next. Guarded: a pass that throws
+    // has already logged, and this is the way out of a failed turn.
+    await quiesce().catch(() => undefined)
     // An abort surfaces here as a thrown error, but it was asked for.
     if (interrupted) {
-      if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+      if (announcement) await unstampAnnouncement(sessionId, userRow.seq)
       await restoreJiraNews()
-      await noticeStrandedPrompt(sessionId, orchestratorName, userRow.id)
-      verdict = await endTurn(userRow.id, 'interrupted', null)
+      await settleOnStop()
+      verdict = await endTurn(turn.id, 'interrupted', null)
       await setStatus(sessionId, 'interrupted', null)
       return
     }
@@ -1611,9 +1858,15 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // itself back up instead of waiting for someone to notice and type
     // "Continue" — which is exactly what its operator had to do, four times in
     // one hour, before this existed.
+    // The agent never saw what was handed in and not read: it gets a turn of
+    // its own after this one, like anything else still pending.
+    await returnUnread().catch((returnError: unknown) => {
+      logger.error(`Session ${sessionId}: could not return unread messages: ${String(returnError)}`)
+    })
+
     const kill = processKill(detail)
     if (kill) {
-      if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+      if (announcement) await unstampAnnouncement(sessionId, userRow.seq)
       await restoreJiraNews()
       const recovery = await recover(
         sessionId,
@@ -1624,11 +1877,11 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
           instruction: `Your previous turn was cut short: the process running it was killed by ${kill.signal} partway through, so everything in flight stopped where it stood rather than finishing. ${kill.cause} Nothing is coming back for that work, and any note you left claiming it was done is unsafe — check what actually landed on disk before you trust it, then carry on. If a command you ran is what exhausted the machine, do not run it the same way again: split it up, run it over fewer files at a time, or cap its memory.`,
           giveUp: `Gave up after ${MAX_AUTO_CONTINUATIONS} continuations: the Claude Code process keeps being killed (${detail}). ${kill.cause}`,
         },
-        userRow.id,
+        turn.id,
         mode,
       )
       verdict = await endTurn(
-        userRow.id,
+        turn.id,
         recovery.outcome === 'continued' ? 'continuing' : 'stalled',
         recovery.detail,
       )
@@ -1638,15 +1891,17 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // Recorded in the transcript as well as on the session: a failure that only
     // shows up as a red line on the sessions list is invisible from inside the
     // session, which is where someone reading the history actually is.
-    if (announcement) await unstampAnnouncement(sessionId, userRow.seq, userRow.id)
+    if (announcement) await unstampAnnouncement(sessionId, userRow.seq)
     await restoreJiraNews()
-    await appendMessage(sessionId, { type: 'error', message: detail }, orchestratorName, userRow.id)
-    verdict = await endTurn(userRow.id, 'failed', detail)
+    await appendMessage(sessionId, { type: 'error', message: detail }, orchestratorName, turn.id)
+    verdict = await endTurn(turn.id, 'failed', detail)
     // Anything still pending stays pending. Draining it now would replay the
     // same failure against every queued message in turn.
     await setStatus(sessionId, 'failed', detail)
   } finally {
     clearInterval(heartbeat)
+    accepting = false
+    input.close()
     // The other failure domain, distinct from the reconciler's: not a killed
     // process, but a branch of the cascade above that ran to a `return` (or
     // fell through to here) without ever calling `endTurn` at all — the
@@ -1656,7 +1911,7 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     // throws — so this is safe to call unconditionally rather than trusted to
     // run only when it should.
     if (!verdict) {
-      await endTurn(userRow.id, 'unknown', 'No branch in this turn recorded an outcome.')
+      await endTurn(turn.id, 'unknown', 'No branch in this turn recorded an outcome.')
     }
     unsubscribe()
   }

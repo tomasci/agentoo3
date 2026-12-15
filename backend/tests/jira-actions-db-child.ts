@@ -220,7 +220,6 @@ async function main() {
     const rows = await db.select().from(sessionFiles).where(eq(sessionFiles.sessionId, session))
     const files = (await call('GET', `/sessions/${session}/files`)).json.files as {
       originalFilename: string
-      waiting: boolean
     }[]
     const actions = await actionsOf(session)
     const onDisk = opened.json.path ? await readFile(String(opened.json.path), 'utf8') : null
@@ -243,7 +242,7 @@ async function main() {
         announcedSeq: r.announcedSeq,
         origin: (r.origin as { key?: string } | null)?.key ?? null,
       })),
-      waiting: files.map((f) => [f.originalFilename, f.waiting]),
+      listed: files.map((f) => f.originalFilename).sort(),
       actions: actions.map((a) => ({
         kind: a.kind,
         state: a.state,

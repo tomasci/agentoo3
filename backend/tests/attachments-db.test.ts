@@ -122,18 +122,22 @@ dbTest('an agent is granted its own uploads dir and nothing else', () => {
   expect(f.additionalDirectories).toEqual([f.ownUploadsDir])
   expect(f.additionalDirectories).not.toContain(f.otherUploadsDir)
   expect(f.additionalDirectories).not.toContain(f.attachmentsRoot)
-  expect(f.additionalDirectoriesWithoutFiles).toBeUndefined()
 })
 
-dbTest('Edit and Write are denied over the whole store, Read only when there is nothing to read', () => {
+dbTest('a session with no files yet is granted its own uploads dir too, created 0700', () => {
+  // A file can be attached mid-turn, and a turn's grants are fixed when it
+  // starts: a session that starts a turn with nothing must still be able to
+  // read what arrives while it runs.
+  const f = fact('runnerOptions')
+  expect(f.additionalDirectoriesWithoutFiles).toEqual([f.ownUploadsDirWithoutFiles])
+  expect(f.uploadsDirCreatedWithoutFiles).toBe(true)
+})
+
+dbTest('Edit and Write are denied over the whole store, files or not; reads are the hook’s', () => {
   const f = fact('runnerOptions')
   const root = String(f.attachmentsRoot)
   expect(f.deny).toEqual([`Edit(/${root}/**)`, `Write(/${root}/**)`])
-  expect(f.denyWithoutFiles).toEqual([
-    `Edit(/${root}/**)`,
-    `Write(/${root}/**)`,
-    `Read(/${root}/**)`,
-  ])
+  expect(f.denyWithoutFiles).toEqual([`Edit(/${root}/**)`, `Write(/${root}/**)`])
 })
 
 dbTest('both PreToolUse matchers are registered, delegation first', () => {

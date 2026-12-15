@@ -84,8 +84,8 @@ const featureSources = () =>
   filesUnder(here('../src/features/jira'))
     .filter((p) => /\.(ts|tsx)$/.test(p))
     .map(source)
-// The composer and the tray hook also ask for Jira strings (`jira.chip.*`, the
-// `+` menu's labels) — they live in the sessions feature, which calls them.
+// The composer and the uploads hook also ask for Jira strings (`jira.chip.*`,
+// the `+` menu's labels) — they live in the sessions feature, which calls them.
 const sessionSources = () =>
   [
     '../src/features/sessions/components/composer.tsx',

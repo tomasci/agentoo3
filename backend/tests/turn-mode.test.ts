@@ -167,13 +167,12 @@ test('text is still required, and still bounded, whatever the mode', () => {
   expect(sendMessageSchema.safeParse({ text: 'x'.repeat(100_001), mode: 'qa' }).success).toBe(false)
 })
 
-// Empty is a legal value as far as the schema goes: a Jira task or a file can be
-// sent on its own. Whether there is anything waiting to go with it is the
-// service's call, since only it can see the session (requireSomethingToSend,
-// pinned in jira-db.test.ts).
-test('text may be empty at the boundary; the service decides whether that is enough', () => {
-  expect(sendMessageSchema.parse({ text: '', mode: 'qa' })).toEqual({ text: '', mode: 'qa' })
-  expect(sendMessageSchema.parse({ text: '' })).toEqual({ text: '', mode: 'code' })
+// Files and Jira tasks belong to the session from the moment they are
+// attached, so a message never has anything to carry but its text.
+test('text may not be empty or blank at the boundary', () => {
+  expect(sendMessageSchema.safeParse({ text: '', mode: 'qa' }).success).toBe(false)
+  expect(sendMessageSchema.safeParse({ text: ' \n\t ' }).success).toBe(false)
+  expect(sendMessageSchema.parse({ text: 'hi' })).toEqual({ text: 'hi', mode: 'code' })
 })
 
 test('turnModeSchema is exactly the two modes a turn can run in', () => {

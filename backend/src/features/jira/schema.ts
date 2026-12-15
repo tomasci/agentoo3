@@ -212,8 +212,8 @@ export const attachJiraIssueResultSchema = z.object({
   file: sessionFileSchema,
   alreadyInSession: z.boolean().openapi({
     description:
-      'True when an identical copy (the task has not changed in Jira) was already attached to ' +
-      'an earlier message in this session, so nothing new was added for the next one',
+      'True when an identical copy (the task has not changed in Jira) is already attached to ' +
+      'this session, so nothing new was added',
   }),
 })
 export type AttachJiraIssueResultDto = z.infer<typeof attachJiraIssueResultSchema>

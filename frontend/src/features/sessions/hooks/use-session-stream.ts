@@ -131,11 +131,11 @@ export function useSessionStream(sessionId: string, enabled = true) {
       })
 
       source.addEventListener('files', () => {
-        // The set of files waiting for the next message changed — one was
-        // added or removed, a message took the waiting ones, a turn linked or
-        // gave them back — from this tab or from anywhere else (the Telegram
-        // task picker, the bot). The composer's tray is that set, so it is
-        // read again rather than patched from the event, which names no file.
+        // The session's files changed — one was added or removed, from this
+        // tab or from anywhere else (the Telegram task picker, the bot, the
+        // agent copying a Jira task itself). The "Used in this session" panel
+        // is that list, so it is read again rather than patched from the
+        // event, which names no file.
         void queryClient.invalidateQueries({ queryKey: filesKey })
       })
 

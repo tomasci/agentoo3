@@ -26,7 +26,6 @@ import {
 import { env } from '@/env'
 import { parseFileOrigin } from '@/features/attachments/origin'
 import { deleteSessionFiles } from '@/features/attachments/storage'
-import { hasWaitingFiles } from '@/features/attachments/waiting'
 import { listScopeContainers } from '@/features/docker/containers'
 import { removeEditor } from '@/features/editor/container'
 import { materializeEnvFiles } from '@/features/env-files/materialize'
@@ -83,6 +82,8 @@ export function toMessageDto(row: MessageRow, files: MessageFileDto[] = []): Ses
     title: row.title,
     turnId: row.turnId,
     pending: row.pending,
+    delivery: row.delivery,
+    steeredIntoId: row.steeredIntoId,
     payload: row.payload,
     files,
     createdAt: row.createdAt.toISOString(),
@@ -993,32 +994,20 @@ export async function deleteSession(id: string): Promise<void> {
 // --- running ------------------------------------------------------------------
 
 /**
- * A message with no text is allowed only when something is waiting to go with
- * it: a file or a Jira task attached to the session that no turn has announced
- * and no message already sent has claimed (what the files list calls `waiting`;
- * attachments/waiting.ts has the one definition). That is what makes "send this
- * task and nothing else" work, and it keeps a bare Enter on an empty composer,
- * or a second "send now" while the first is still queued, from queueing a turn
- * with no prompt.
+ * Append a prompt and make sure the agent gets it.
  *
- * Read at send time, so a file removed between this check and the turn starting
- * leaves an empty prompt behind. That is harmless (the turn runs on what the
- * agent already has) and not worth a lock to prevent.
- */
-export async function requireSomethingToSend(sessionId: string, text: string): Promise<void> {
-  if (text.trim() !== '') return
-  if (!(await hasWaitingFiles(sessionId))) {
-    throw badRequest('Write a message or attach a file or task')
-  }
-}
-
-/**
- * Append a prompt and make sure a turn is coming.
+ * The message is always recorded, as a pending prompt. What happens next
+ * depends on the session: a conditional update moves an idle session to
+ * 'queued' and a turn starts on it; a busy one is told a message arrived, and
+ * the running turn takes it in — the agent reads it as soon as the tool calls
+ * it is running finish (see `steerPending` in session-run.worker.ts). A message
+ * whose mode differs from the running turn's stays pending and gets a turn of
+ * its own after that one. That is why this never rejects a message for being
+ * too early.
  *
- * The message is always recorded. Whether it starts a turn now or waits depends
- * on the session: a conditional update moves an idle session to 'queued', and a
- * busy one simply leaves the row pending for the running turn to pick up when it
- * finishes. That is why this never rejects a message for being too early.
+ * Never empty: files and Jira tasks belong to the session from the moment they
+ * are attached, so a message has nothing to carry but its text. The route's
+ * schema rejects a blank one; this says the same to every other caller.
  *
  * `mode` belongs to this one message: a Q&A message runs read-only and a Code
  * one right after it runs normally, in the same session. 'auto' is stored as
@@ -1033,11 +1022,7 @@ export async function sendMessage(
 ): Promise<SessionMessageDto> {
   const [session] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1)
   if (!session) throw notFound('Session')
-  await requireSomethingToSend(sessionId, text)
-  // Asked before the prompt exists: once it does, whatever was waiting has been
-  // claimed by it and the question has a different answer. A message with no
-  // text got past the check above only because something was waiting.
-  const hadWaitingFiles = text.trim() === '' || (await hasWaitingFiles(sessionId))
+  if (text.trim() === '') throw badRequest('Write a message')
 
   const project = await requireProject(session.projectId)
   if (project.status !== 'ready') {
@@ -1071,20 +1056,16 @@ export async function sendMessage(
     .returning()
   if (!row) throw new Error('Insert returned no row')
 
-  // toMessageDto's default files=[] is correct here, not a shortcut: this row has just been
-  // inserted and nothing has linked an attachment to it yet, same as the prompt case below.
+  // toMessageDto's default files=[] is correct here, not a shortcut: nothing
+  // links a file to a message any more.
   await publishSessionEvent({
     kind: 'message',
     sessionId,
     seq: row.seq,
     message: toMessageDto(row),
   })
-  // The files that were waiting are this message's now (the worker links them
-  // when its turn starts), so a client showing them as waiting has to let go.
-  if (hadWaitingFiles) await publishSessionEvent({ kind: 'files', sessionId })
 
-  // Start a turn only if nothing is already running. The running turn drains
-  // whatever accumulated behind it.
+  // Start a turn only if nothing is already running.
   const [started] = await db
     .update(sessions)
     .set({ status: 'queued', updatedAt: new Date() })
@@ -1099,6 +1080,17 @@ export async function sendMessage(
   if (started) {
     await enqueueSessionRun({ sessionId })
     await publishSessionEvent({ kind: 'status', sessionId, status: 'queued' })
+  } else {
+    // Something is running (or about to): hand it the message. Best-effort —
+    // a lost nudge leaves the message pending, and a turn that ends with a
+    // pending message gives it a turn of its own, so it is late, never lost.
+    // A turn still starting takes in whatever is pending once it is running,
+    // nudged or not.
+    try {
+      await publishControl(sessionId, { kind: 'steer' })
+    } catch (error) {
+      logger.warn(`Could not hand message ${row.id} to session ${sessionId}: ${String(error)}`)
+    }
   }
 
   return toMessageDto(row)

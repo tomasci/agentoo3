@@ -2,6 +2,7 @@ import { join, resolve, sep } from 'node:path'
 import type {
   HookCallback,
   HookCallbackMatcher,
+  HookEvent,
   HookJSONOutput,
   Options,
 } from '@anthropic-ai/claude-agent-sdk'
@@ -10,6 +11,7 @@ import type { sessions } from '@/db/schema'
 import { apiBaseUrl, env } from '@/env'
 import { attachmentsSystemPromptBlock } from '@/features/attachments/manifest'
 import { sessionAttachmentsSummary } from '@/features/attachments/service'
+import { ensureSessionUploads } from '@/features/attachments/storage'
 import { composeEnvFor } from '@/features/docker/compose-env'
 import {
   JIRA_MCP_SERVER,
@@ -213,19 +215,19 @@ function everyRootUseIsOwn(command: string, root: string, ownUploadsDir: string)
  * all: agent CLI processes are direct children of the worker, running as the
  * same OS user, no container, no uid switch.
  *
- * `settings.permissions.deny` (gitignore-style globs, no negation) can deny
- * `Read` on the whole attachments root only when a session has none — for a
- * session that does, "everything under the root except this session's own
- * subdirectory" is inexpressible in that rule language. This hook is what
- * covers that case: it runs for every matched tool, in the main thread and
+ * `settings.permissions.deny` (gitignore-style globs, no negation) cannot say
+ * "everything under the root except this session's own subdirectory", and
+ * every session now has a subdirectory of its own to read from its first turn
+ * on (a file can be attached mid-turn), so the deny rules stop at Edit and
+ * Write and this hook is what keeps reads in. It runs for every matched tool, in the main thread and
  * inside every subagent alike (hook input carries `agent_id` when it fires
  * from one — `additionalDirectories` is already session-wide and a subagent
  * inherits the parent's cwd with no per-subagent scoping the SDK can express;
  * see issue #31940, closed as not planned — so that is the behaviour wanted
  * here too, not a gap).
  *
- * `ownUploadsDir === null` denies everything under the root outright — a
- * session with no attachments has nothing of its own to allow. The non-deny
+ * `ownUploadsDir === null` denies everything under the root outright, for a
+ * caller with no session directory to allow (optionsFor always passes one). The non-deny
  * return is always `{}` (silence), never `permissionDecision: 'allow'`:
  * unlike `delegationHook`, which returns 'allow' because it has an
  * `updatedInput` to attach, this hook never changes a tool call — returning
@@ -419,6 +421,7 @@ export async function optionsFor(
   abortController: AbortController,
   sshKeyId: string | null = null,
   mode: TurnMode = 'code',
+  turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {},
 ): Promise<Options> {
   const cwd = session.worktreePath ?? projectRepo(slug)
   // Rebuilt now rather than trusted: the plugin directory is a copy of the
@@ -492,11 +495,16 @@ export async function optionsFor(
       ? undefined
       : Math.max(session.maxBudgetUsd - session.totalCostUsd, 0)
 
-  // Null for a session with no files yet — checked fresh every turn, since an
-  // upload can land between turns and this is what decides whether the next
-  // one grants the directory at all.
+  // Null for a session with no files yet. It only decides whether the system
+  // prompt mentions the files: the directory itself is granted either way.
   const attachments = await sessionAttachmentsSummary(session.id)
   const attachmentsRootGlob = `/${env.ATTACHMENTS_DIR}/**`
+  // Created and granted on every turn, files or not: a file or a Jira task is
+  // attached to the session the moment it is added, which can be in the
+  // middle of this turn, and access decided at turn start is fixed for the
+  // whole turn. A session that started the turn with no files must still be
+  // able to read one that arrives while it runs (turn-relay.ts tells it so).
+  const uploadsDir = await ensureSessionUploads(session.id)
 
   // A custom string systemPrompt (below) suppresses the SDK's entire default
   // prompt, including its own "additional working directories" env block —
@@ -584,9 +592,13 @@ export async function optionsFor(
     hooks: {
       PreToolUse: [
         delegationHook(specialists),
-        attachmentsHook(attachments?.uploadsDir ?? null),
+        attachmentsHook(uploadsDir),
         ...(mode === 'qa' ? [qaReadOnlyHook()] : []),
+        ...(turnHooks.PreToolUse ?? []),
       ],
+      // The worker's per-turn hooks (turn-relay.ts): what an agent is told
+      // when files or messages arrive while the turn is running.
+      ...Object.fromEntries(Object.entries(turnHooks).filter(([event]) => event !== 'PreToolUse')),
     },
     // The strong lever: `deny` rules bind in every permission mode, including
     // bypassPermissions, cover every tool (not just Bash), and resolve
@@ -596,20 +608,16 @@ export async function optionsFor(
     // whole root costs nothing to deny unconditionally: the store is user
     // data an agent must never mutate, and ATTACHMENTS.md is harness-
     // generated. Read is only deniable wholesale when there is nothing of the
-    // agent's own under the root to need — attachmentsHook above is what
-    // covers the case where there is.
+    // agent's own under the root to need — and since a file can now arrive
+    // mid-turn, every session has its own directory to need from the first
+    // turn on. attachmentsHook above is what keeps reads inside it.
     settings: {
       permissions: {
-        deny: [
-          `Edit(${attachmentsRootGlob})`,
-          `Write(${attachmentsRootGlob})`,
-          ...(attachments ? [] : [`Read(${attachmentsRootGlob})`]),
-        ],
+        deny: [`Edit(${attachmentsRootGlob})`, `Write(${attachmentsRootGlob})`],
       },
     },
-    // Never created until the first upload, and never the storage root —
-    // only this session's own uploads directory.
-    ...(attachments && { additionalDirectories: [attachments.uploadsDir] }),
+    // Never the storage root — only this session's own uploads directory.
+    additionalDirectories: [uploadsDir],
     ...(budget !== undefined && { maxBudgetUsd: budget }),
     // Full tool access, deliberately: this runs on a single-user box behind a
     // tailnet, and prompting for permission has nobody to ask. A Q&A turn is the

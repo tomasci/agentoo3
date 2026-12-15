@@ -226,6 +226,15 @@ export const turnOutcomeEnum = pgEnum('turn_outcome', [
   'stranded',
 ])
 
+// What became of a prompt sent while a turn was already running and handed to
+// that turn rather than waiting for its own. A pgEnum for the same reason
+// turn_outcome is one: the transcript switches on it exhaustively.
+//   steering  — pushed into the running turn, the agent has not read it yet
+//   delivered — the agent read it inside that turn
+//   unread    — the run stopped (Stop, a failure) before the agent read it; it
+//               stays in history and never runs on its own
+export const promptDeliveryEnum = pgEnum('prompt_delivery', ['steering', 'delivered', 'unread'])
+
 // Every SDK message, verbatim. This is the source of truth for history, not the
 // JSONL files Claude Code writes to disk: those are keyed to filesystem paths
 // and are an internal format.
@@ -289,6 +298,13 @@ export const messages = pgTable(
     continuesMessageId: uuid('continues_message_id').references((): AnyPgColumn => messages.id, {
       onDelete: 'set null',
     }),
+    // A prompt sent mid-turn and handed to the running turn instead of getting
+    // a turn of its own (see promptDeliveryEnum above). Null on every prompt
+    // that ran — or waits to run — as its own turn, and on every other row.
+    delivery: promptDeliveryEnum('delivery'),
+    // The prompt whose running turn this one was handed to. No foreign key,
+    // for the reason turnId gives: same session, same cascade.
+    steeredIntoId: uuid('steered_into_id'),
 
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

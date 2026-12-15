@@ -11,6 +11,7 @@
 import { afterAll, afterEach, expect, mock, test } from 'bun:test'
 import { getTableName } from 'drizzle-orm'
 import './setup-env'
+import { recordingTurn } from './sdk-prompt'
 
 const B = new URL('../src', import.meta.url).pathname
 
@@ -286,9 +287,10 @@ mock.module(`${B}/queue/index.ts`, () => ({
 // imports, so the stub has to export it too or importing that module (below)
 // fails to resolve the name against this mock rather than the real package.
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
-  query: (args: { prompt: string }) => {
-    queryCalls.push(args)
-    return turnBehaviour()
+  query: (args: { prompt: unknown }) => {
+    const call = { prompt: '' }
+    queryCalls.push(call)
+    return recordingTurn(args.prompt, (text) => (call.prompt = text), turnBehaviour())
   },
   SYSTEM_PROMPT_DYNAMIC_BOUNDARY: '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__',
 }))
@@ -298,6 +300,16 @@ mock.module('@anthropic-ai/claude-agent-sdk', () => ({
 // all nine of its tests down. Only `optionsFor` is replaced, and only while
 // this file runs — it would otherwise sync the plugin directory and shell out
 // to git for a session that does not exist.
+// Every turn is granted its session's uploads directory now (a file can be
+// attached mid-turn), and the real one refuses an id that is not a UUID —
+// these tests' fake session ids are not. A stand-in path keeps the rest of
+// optionsFor real.
+const realStorage = await import(`${B}/features/attachments/storage.ts`)
+mock.module(`${B}/features/attachments/storage.ts`, () => ({
+  ...realStorage,
+  ensureSessionUploads: async (sessionId: string) => `/tmp/agentoo-test-uploads/${sessionId}`,
+}))
+
 const realRunnerOptions = await import(`${B}/features/sessions/runner-options.ts`)
 const realOptionsFor = realRunnerOptions.optionsFor
 mock.module(`${B}/features/sessions/runner-options.ts`, () => ({
@@ -707,12 +719,10 @@ test('a message that arrived mid-turn still drains normally, without recover', a
   expect(rowsOfType('notice')).toHaveLength(0)
 })
 
-test('an interrupted turn says so when a message is left stranded behind it', async () => {
-  // Both interrupt exits return before the drain check, so without the notice
-  // a message sent mid-turn would sit `pending` with nothing telling anyone.
-  // It is not lost — sendMessage moves the session out of `interrupted` on the
-  // next send and runTurn takes the oldest pending row first — but that is
-  // exactly the fact worth saying rather than leaving to be discovered.
+test('Stop stops everything: a message waiting behind the turn is marked unread, not queued', async () => {
+  // Stop no longer leaves anything to run after it. What was waiting stays in
+  // the transcript, marked as never read; only the operator's next message
+  // starts the session again.
   transcript = [spoken]
   arrivedDuringTurn = [{ id: 'msg-2' }]
   turnBehaviour = () =>
@@ -725,7 +735,8 @@ test('an interrupted turn says so when a message is left stranded behind it', as
   expect(statuses.at(-1)?.status).toBe('interrupted')
   expect(queued).toEqual([])
   expect(rowsOfType('prompt')).toHaveLength(0)
-  expect(rowsOfType('notice')).toHaveLength(1)
+  expect(rowsOfType('notice')).toHaveLength(0)
+  expect(updateSets).toContainEqual({ pending: false, delivery: 'unread' })
 })
 
 // --- the healthy turns that must not be nudged --------------------------------
@@ -988,7 +999,7 @@ test('a maxTurns stop is not read as a harness cancellation', async () => {
   expect(rowsOfType('prompt')).toHaveLength(0)
 })
 
-// --- the stranded-prompt notice may never throw out of an interrupt -----------
+// --- settling what Stop leaves behind may never throw out of an interrupt ------
 
 test('an interrupt with nothing pending behind it says nothing', async () => {
   transcript = [spoken]
@@ -1003,10 +1014,9 @@ test('an interrupt with nothing pending behind it says nothing', async () => {
   expect(rowsOfType('notice')).toHaveLength(0)
 })
 
-test('a database that cannot answer the stranded-prompt read still interrupts cleanly', async () => {
-  // The read is the first thing the notice does, and an interrupt is exactly
-  // when the machine may be in trouble. A throw escaping here would leave the
-  // session at `running` with no worker holding it.
+test('a database that cannot read messages still interrupts cleanly', async () => {
+  // An interrupt is exactly when the machine may be in trouble. A throw
+  // escaping here would leave the session at `running` with no worker holding it.
   transcript = [spoken]
   arrivedDuringTurn = [{ id: 'msg-2' }]
   messageReadFails = true
@@ -1021,7 +1031,7 @@ test('a database that cannot answer the stranded-prompt read still interrupts cl
   expect(rowsOfType('notice')).toHaveLength(0)
 })
 
-test('a database that cannot write the stranded-prompt notice still interrupts cleanly', async () => {
+test('a database that cannot insert still interrupts cleanly from the catch path', async () => {
   // The other call site, inside runTurn's catch block — an abort surfaces there
   // as a thrown error — with the insert failing under it.
   transcript = [spoken]
@@ -1043,7 +1053,7 @@ test('a database that cannot write the stranded-prompt notice still interrupts c
   expect(rowsOfType('notice')).toHaveLength(0)
 })
 
-test('the interrupt notice is written from the catch path too, not only the clean one', async () => {
+test('Stop marks what was waiting unread from the catch path too, not only the clean one', async () => {
   transcript = [spoken]
   arrivedDuringTurn = [{ id: 'msg-2' }]
   turnBehaviour = () =>
@@ -1058,9 +1068,9 @@ test('the interrupt notice is written from the catch path too, not only the clea
   await runTurn({ sessionId: 'sess-1' })
 
   expect(statuses.at(-1)?.status).toBe('interrupted')
-  expect(rowsOfType('notice')).toHaveLength(1)
-  expect(String((rowsOfType('notice')[0]?.payload as Row)?.message)).toContain('still waiting')
-  // Still not auto-drained: the interrupt is honoured, not worked around.
+  expect(rowsOfType('notice')).toHaveLength(0)
+  expect(updateSets).toContainEqual({ pending: false, delivery: 'unread' })
+  // Not drained: the interrupt is honoured, not worked around.
   expect(queued).toEqual([])
   expect(rowsOfType('prompt')).toHaveLength(0)
 })

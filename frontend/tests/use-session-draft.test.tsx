@@ -118,7 +118,7 @@ test('a new mount reads the text stored by a previous one', async () => {
 })
 
 test('an older build\'s stored draft, with the tray\'s fileIds, still shows its text', async () => {
-  // The field is ignored (the server says what is waiting now), the text kept.
+  // The field is ignored (files belong to the session now), the text kept.
   localStorage.setItem(key('s1'), JSON.stringify({ text: 'half a thought', fileIds: ['f1', 'f2'] }))
   await render('s1')
   expect(api.text).toBe('half a thought')

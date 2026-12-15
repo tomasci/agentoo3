@@ -33,12 +33,10 @@ import {
   put as storagePut,
   writeManifest,
 } from './storage'
-import { type SessionFileRow, sessionFileSelection } from './waiting'
 
-/** The row without the derived `waiting`, for what only reads the stored columns. */
 type StoredFileRow = typeof sessionFiles.$inferSelect
 
-function toDto(row: SessionFileRow): SessionFileDto {
+function toDto(row: StoredFileRow): SessionFileDto {
   return {
     id: row.id,
     sessionId: row.sessionId,
@@ -50,7 +48,6 @@ function toDto(row: SessionFileRow): SessionFileDto {
     lineCount: row.lineCount,
     pageCount: row.pageCount,
     origin: parseFileOrigin(row.origin),
-    waiting: row.waiting,
     createdAt: row.createdAt.toISOString(),
   }
 }
@@ -107,10 +104,10 @@ export async function regenerateManifest(sessionId: string): Promise<void> {
 }
 
 /**
- * `regenerateManifest`, plus the nudge to clients showing what is waiting, for
- * the changes made outside an upload or a delete: the GC marking a file missing
- * (or bringing it back), a retention purge, an operator's remediation. Each of
- * those can change which files a client should be showing as waiting.
+ * `regenerateManifest`, plus the nudge to clients showing the session's files,
+ * for the changes made outside an upload or a delete: the GC marking a file
+ * missing (or bringing it back), a retention purge, an operator's remediation.
+ * Each of those changes what a client's "Used in this session" list shows.
  */
 export async function syncSessionFiles(sessionId: string): Promise<void> {
   await regenerateManifest(sessionId)
@@ -178,8 +175,9 @@ export interface UploadOptions {
   origin?: FileOrigin
   /** Store the file as already announced, at this prompt's seq: for a copy the
    * agent made itself (a Jira task it opened or changed), which it already
-   * knows about and which must not wait in the tray for the next message. An
-   * identical file already in the session is left as it is. */
+   * knows about and which must not be announced back to it as news (by the next
+   * turn, or by the mid-turn relay — see sessions/turn-relay.ts). An identical
+   * file already in the session is left as it is. */
   announcedSeq?: number
 }
 
@@ -188,10 +186,6 @@ export interface UploadResult {
   /** True when identical bytes were already in the session and that row is what
    * `file` is: nothing was added. */
   deduped: boolean
-  /** Only meaningful with `deduped`: whether a turn has already told the agent
-   * about that row. A deduped row that has not been announced is still waiting
-   * for the next message, so to the caller it is as good as new. */
-  announced: boolean
 }
 
 /**
@@ -280,7 +274,7 @@ export async function storeFile(
   // files".
   const findExisting = async () => {
     const [existing] = await db
-      .select(sessionFileSelection)
+      .select()
       .from(sessionFiles)
       .where(
         and(
@@ -292,15 +286,15 @@ export async function storeFile(
       .limit(1)
     return existing
   }
-  const deduped = async (existing: SessionFileRow): Promise<UploadResult> => {
+  const deduped = async (existing: StoredFileRow): Promise<UploadResult> => {
     await storageDeleteFile(sessionId, stored.fileId)
-    return { file: toDto(existing), deduped: true, announced: existing.announcedSeq !== null }
+    return { file: toDto(existing), deduped: true }
   }
 
   const existing = await findExisting()
   if (existing) return deduped(existing)
 
-  let row: SessionFileRow | undefined
+  let row: StoredFileRow | undefined
   try {
     const inserted = await db
       .insert(sessionFiles)
@@ -317,7 +311,7 @@ export async function storeFile(
         origin: options.origin ?? null,
         announcedSeq: options.announcedSeq ?? null,
       })
-      .returning(sessionFileSelection)
+      .returning()
     row = inserted[0]
   } catch (error) {
     // Two requests for the same bytes (a double-clicked task, say) both pass the
@@ -331,17 +325,17 @@ export async function storeFile(
   if (!row) throw new Error('Insert returned no row')
 
   // Before the manifest, which can fail on the disk: the row is what a client
-  // refetches, and it is already there. Only a new row changes what is waiting;
-  // the deduped returns above add nothing.
+  // refetches, and it is already there. Only a new row changes the session's
+  // files; the deduped returns above add nothing.
   await publishSessionEvent({ kind: 'files', sessionId })
   await regenerateManifest(sessionId)
-  return { file: toDto(row), deduped: false, announced: row.announcedSeq !== null }
+  return { file: toDto(row), deduped: false }
 }
 
 export async function listFiles(sessionId: string): Promise<SessionFilesListDto> {
   await requireSession(sessionId)
   const rows = await db
-    .select(sessionFileSelection)
+    .select()
     .from(sessionFiles)
     .where(and(eq(sessionFiles.sessionId, sessionId), isNull(sessionFiles.deletedAt)))
     .orderBy(desc(sessionFiles.createdAt))
@@ -357,9 +351,9 @@ export async function listFiles(sessionId: string): Promise<SessionFilesListDto>
   }
 }
 
-async function requireOwnFile(sessionId: string, fileId: string): Promise<SessionFileRow> {
+async function requireOwnFile(sessionId: string, fileId: string): Promise<StoredFileRow> {
   const [row] = await db
-    .select(sessionFileSelection)
+    .select()
     .from(sessionFiles)
     .where(
       and(

@@ -32,8 +32,8 @@ function PreviewSkeleton() {
 /**
  * One task, read-only: who and what it is, then its Markdown. The one
  * component all three places that preview a task render — the picker's pane
- * (live from Jira), the tray's chip and the transcript's chip (both the stored
- * copy) — so a task looks the same wherever it is opened. It only shows what
+ * (live from Jira), the session panel's row and the transcript's chip (both the
+ * stored copy) — so a task looks the same wherever it is opened. It only shows what
  * it is handed; `JiraLivePreview` and `JiraStoredPreview` below are the two
  * that know where it comes from.
  *
@@ -194,8 +194,8 @@ export function JiraStoredPreview({
 }
 
 /**
- * The stored copy in a side sheet, opened from a chip in the tray or in the
- * transcript. Its body is only mounted while open, so a chip that is never
+ * The stored copy in a side sheet, opened from a row of the session's panel or a
+ * chip in the transcript. Its body is only mounted while open, so a chip that is never
  * clicked never reads the file.
  */
 export function JiraStoredSheet({

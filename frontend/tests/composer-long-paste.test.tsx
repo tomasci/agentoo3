@@ -6,8 +6,8 @@
 //   a `text/plain` `pasted-YYYY-MM-DD-HHmmss.txt` holding the text verbatim;
 //   at or below both bounds the paste is left alone, as before;
 //   a clipboard with files attaches only the files, never an extra text file;
-//   a finished attachment alone does show send (it can be the whole message),
-//   while one still uploading does not;
+//   a pasted file never brings up send on its own — it goes straight into the
+//   session, and a message is only ever text;
 //   the composer's `InputGroup` never carries the `has-disabled:` dimming
 //   classes, while the send/stop buttons stay natively disabled.
 //
@@ -27,10 +27,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { I18nextProvider } from 'react-i18next'
 import { Composer, type ComposerAttachments } from '../src/features/sessions/components/composer'
-import type {
-  AttachmentUpload,
-  SessionFilesUsage,
-} from '../src/features/sessions/hooks/use-session-files'
+import type { SessionFilesUsage } from '../src/features/sessions/hooks/use-session-files'
 
 const cimode = i18next.createInstance()
 await cimode.init({ lng: 'cimode', fallbackLng: 'cimode' })
@@ -56,19 +53,13 @@ const usageB = {
 let calls: { onChange: string[]; onAttach: { files: File[]; usage?: SessionFilesUsage }[] }
 
 const attachments = (o: Partial<ComposerAttachments> = {}): ComposerAttachments => ({
-  uploads: [],
   usage: undefined,
-  usagePending: false,
-  usageError: null,
-  pendingCount: 0,
   onAttach: (files, u) => calls.onAttach.push({ files, usage: u }),
-  onCancel: () => {},
-  onRemove: () => {},
+  attachedJiraKeys: new Set(),
   ...o,
 })
 
 const props = (mode: Mode, o: Partial<ComposerProps> = {}): ComposerProps => ({
-  sessionId: 's1',
   value: '',
   onChange: (v) => calls.onChange.push(v),
   onSubmit: () => {},
@@ -277,47 +268,12 @@ for (const mode of ['raw', 'visual'] as const) {
       expect(calls.onAttach[0]?.files).toEqual(files)
     })
 
-    // --- 6. an attachment alone: send once it is finished, not before -----------
+    // --- 6. an attachment alone: never a message ----------------------------------
 
-    test('after a claimed long paste into an empty box, no send button appears — nothing has finished uploading', async () => {
+    test('after a claimed long paste into an empty box, no send button appears — the file is in the session, a message is its text', async () => {
       await mount(props(mode))
       await paste(mode, { text: LONG_CHARS })
       expect(calls.onAttach).toHaveLength(1)
-      expect(byLabel(SEND)).toBeNull()
-    })
-
-    const pastedUpload = (status: AttachmentUpload['status']): AttachmentUpload => {
-      const file = new File([LONG_CHARS], 'pasted-2026-02-03-040506.txt', { type: 'text/plain' })
-      return {
-        id: 'u1',
-        progress: status === 'done' ? 100 : 40,
-        status,
-        name: file.name,
-        size: file.size,
-        mimeType: file.type,
-        file,
-      }
-    }
-
-    test('a done text attachment with an empty box shows an enabled send button: the attachment can be the whole message', async () => {
-      await mount(
-        props(mode, { attachments: attachments({ uploads: [pastedUpload('done')], usage: usageA }) }),
-      )
-      const send = byLabel(SEND)
-      expect(send).not.toBeNull()
-      expect(send?.disabled).toBe(false)
-    })
-
-    test('an attachment still uploading, with an empty box, shows no send button', async () => {
-      await mount(
-        props(mode, {
-          attachments: attachments({
-            uploads: [pastedUpload('uploading')],
-            pendingCount: 1,
-            usage: usageA,
-          }),
-        }),
-      )
       expect(byLabel(SEND)).toBeNull()
     })
 
@@ -329,9 +285,7 @@ for (const mode of ['raw', 'visual'] as const) {
     })
 
     test('send disabled (canSend=false, text present): button natively disabled, group not dimmed', async () => {
-      await mount(
-        props(mode, { value: 'hi', canSend: false, attachments: attachments({ pendingCount: 1 }) }),
-      )
+      await mount(props(mode, { value: 'hi', canSend: false }))
       const send = byLabel(SEND)
       expect(send).not.toBeNull()
       expect(send?.disabled).toBe(true)

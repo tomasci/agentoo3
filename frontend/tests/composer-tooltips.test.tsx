@@ -39,7 +39,6 @@ type ComposerProps = Parameters<typeof Composer>[0]
 let calls: { onSubmit: number; onStop: number; onChange: string[]; onModeChange: ('visual' | 'raw')[] }
 
 const props = (o: Partial<ComposerProps> = {}): ComposerProps => ({
-  sessionId: 's1',
   value: '',
   onChange: (v) => calls.onChange.push(v),
   onSubmit: () => {
@@ -56,16 +55,7 @@ const props = (o: Partial<ComposerProps> = {}): ComposerProps => ({
   canSend: true,
   queueLine: '',
   error: null,
-  attachments: {
-    uploads: [],
-    usage: undefined,
-    usagePending: false,
-    usageError: null,
-    pendingCount: 0,
-    onAttach: () => {},
-    onCancel: () => {},
-    onRemove: () => {},
-  },
+  attachments: { usage: undefined, onAttach: () => {}, attachedJiraKeys: new Set() },
   ...o,
 })
 

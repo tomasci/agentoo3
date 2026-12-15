@@ -20,9 +20,9 @@ import { Spinner } from '@/shared/ui/spinner'
 import {
   type JiraAttachOutcome,
   notifyAttached,
+  useAttachedJiraKeys,
   useAttachJiraTasks,
   useProjectJira,
-  useWaitingJiraKeys,
 } from '../hooks/use-jira'
 import { JiraTaskPickerBody } from './jira-task-picker'
 
@@ -86,7 +86,7 @@ function RowIcon({ outcome }: { outcome: Row['outcome'] }) {
 
 /**
  * What the page shows after Attach: each key with how it ended — saved (and so
- * waiting for the next message), already in the session, or failed with the
+ * in the session at once), already in the session, or failed with the
  * server's own reason — and what the reader can do next. It stays up while a
  * key is still being saved, as a spinner on its row, so the picker is never
  * seen to "do nothing" for the seconds Jira takes.
@@ -227,12 +227,12 @@ export function PageMessage({
  * a plain browser can open too.
  *
  * The same picker body as the composer's dialog (`JiraTaskPickerBody`), with
- * the tasks already waiting for the next message — attached from the web or
- * from here earlier, whatever the device — marked from the server's own list.
- * Attach saves every ticked task as a session file (the same request the
- * composer's tray makes) and shows how each one ended. Inside Telegram, once at
- * least one was saved, it tells the bot (which posts its confirmation, with a
- * "Send now" button, in the session's topic) and closes the Mini App after a
+ * the tasks already attached to the session — from the web or from here
+ * earlier, whatever the device — marked from the server's own list. Attach
+ * saves every ticked task as a session file (the same request the composer's
+ * picker makes) and shows how each one ended. Inside Telegram, once at
+ * least one was saved, it tells the bot (which posts its confirmation in the
+ * session's topic) and closes the Mini App after a
  * short success flash — unless something failed: that stays up to be read, and
  * retried. If the bot cannot be told the tasks are attached all the same, so
  * the Mini App still closes. In a browser there is nothing to tell or close:
@@ -247,7 +247,7 @@ export function JiraAttachPage({ projectId, sessionId }: { projectId: string; se
   const { t } = useTranslation()
   const navigate = useNavigate()
   const projectJira = useProjectJira(projectId)
-  const waiting = useWaitingJiraKeys(sessionId)
+  const attached = useAttachedJiraKeys(sessionId)
   const attachTasks = useAttachJiraTasks(sessionId)
   // Decided once per mount, the way use-telegram-mini-app.ts does: the launch
   // hash it was read from is gone after the first navigation.
@@ -369,7 +369,7 @@ export function JiraAttachPage({ projectId, sessionId }: { projectId: string; se
       <JiraTaskPickerBody
         variant="page"
         projectId={projectId}
-        inTrayKeys={waiting.data ?? NO_KEYS}
+        attachedKeys={attached.data ?? NO_KEYS}
         onAttach={(keys) => void attach(keys)}
         onCancel={() => void leave()}
       />

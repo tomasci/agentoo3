@@ -136,6 +136,18 @@ async function ensureSessionUploadsDir(sessionId: string): Promise<string> {
   return ensureUploadsDir(sessionUploadsDir(sessionId), sessionAttachmentsDir(sessionId))
 }
 
+/**
+ * A session's uploads directory, created (0700) if it is not there yet. For
+ * runner-options.ts, which grants it to every turn whether or not anything has
+ * been uploaded — a file can arrive mid-turn, and the grant cannot change once
+ * the turn has started. Exported under its own name rather than as the helper
+ * above, so "only storage.ts builds a path under the root" stays true: callers
+ * get the path back, they never compose it.
+ */
+export function ensureSessionUploads(sessionId: string): Promise<string> {
+  return ensureSessionUploadsDir(sessionId)
+}
+
 async function ensureIdeaUploadsDir(ideaId: string): Promise<string> {
   return ensureUploadsDir(ideaUploadsDir(ideaId), ideaAttachmentsDir(ideaId))
 }

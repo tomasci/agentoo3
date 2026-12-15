@@ -1,26 +1,28 @@
 // Attaching Jira tasks through the real `SessionPage` — the composer's `+`
-// menu, the picker, `useAttachmentUploads`' `attachJira`, the tray and the send,
-// end to end, with only the generated clients replaced
-// (through ./mock-module), the way tests/session-page-drafts.test.tsx does for
-// uploads:
+// menu, the picker, `useAttachmentUploads`' `attachJira`, the session's "Used in
+// this session" panel and the send, end to end, with only the generated clients
+// replaced (through ./mock-module), the way tests/session-page-drafts.test.tsx
+// does for uploads:
 //
 //   J1  `+` is the one-click file button unless the project has Jira — also
 //       while that is still unknown or failed to load;
 //   J2  Attach asks the server for every ticked key, in parallel, and each task
-//       is a saving tile at once, which holds send back like an upload does;
-//   J3  a saved task is a done tile holding the file; `alreadyInSession` adds
-//       nothing and says so; a failure is an error tile; the same pending copy
-//       twice is one tile;
-//   J4  taking a task back out while it saves removes the tile at once and
+//       is a saving row in the panel at once — which holds nothing back: a
+//       message is its text and goes whenever it is written;
+//   J3  a saved task is a row holding the file; `alreadyInSession` adds nothing
+//       and says so; a failure is a row with the reason (and a toast), which
+//       can be dismissed; the same copy twice is one row;
+//   J4  taking a task back out while it saves removes the row at once and
 //       deletes the file the request then saved;
-//   J5  a message may be only attachments: send works with empty text once
-//       something finished is in the tray, and never without;
-//   J6  a task the server says is waiting — attached from the phone, or before
-//       a reload — is a Jira tile, and the picker marks it "Waiting".
+//   J5  a message is only its text: with none there is no send button however
+//       many tasks are attached, and sending leaves them where they are — in
+//       the session;
+//   J6  a task the server lists — attached from the phone, or before a reload —
+//       is a row of the panel, and the picker marks it "In session", also
+//       after a message has been sent.
 //
-// The files list is a small fake server: a saved task is in it, waiting, until
-// a message is sent (which takes it) or it is deleted — the tray keeps a
-// finished tile only while the server says so.
+// The files list is a small fake server: a saved task is in it until it is
+// deleted. Nothing about a message changes it.
 //
 // A private `cimode` i18n instance, so every label is its key.
 
@@ -104,8 +106,6 @@ await mockModule('@/shared/api/generated/clients/getApiSessionsIdFiles', () => (
 await mockModule('@/shared/api/generated/clients/postApiSessionsIdMessages', () => ({
   postApiSessionsIdMessages: async (opts: { path: { id: string }; body?: unknown }) => {
     sends.push({ sessionId: opts.path.id, body: opts.body })
-    // The message takes every file waiting for it.
-    for (const f of filesBySession[opts.path.id] ?? []) f.waiting = false
     return { data: { id: 'x', seq: 999 } }
   },
 }))
@@ -229,8 +229,8 @@ async function unmount() {
   container = undefined
 }
 
-// The tray keeps one module-level atom per session id for the whole file, so
-// every test uses a session id nothing else has.
+// This tab's uploads are one module-level atom per session id for the whole
+// file, so every test uses a session id nothing else has.
 let seq = 0
 const fresh = (label: string) => `${label}-${++seq}-${Math.random().toString(36).slice(2, 8)}`
 
@@ -261,9 +261,18 @@ const click = async (el: Element | null | undefined) => {
 
 const key = (id: string) => `agentoo:draft:${id}`
 
-/** Every Jira tile in the tray as `KEY:state`. */
+/** Every task row in the panel as `KEY:state` — `uploading` while it saves,
+ * `ready` once it is a file of the session, `failed` with the reason. */
 const tasks = () =>
-  qa('[data-jira-key]').map((el) => `${el.getAttribute('data-jira-key')}:${el.getAttribute('data-state')}`)
+  qa('aside [data-group="tasks"] li[data-row-key]').map((li) => {
+    const text = li.querySelector('[data-slot="used-row-text"]')?.textContent ?? ''
+    const state = li.querySelector('[data-slot="item"]')?.getAttribute('data-state')
+    return `${text.split(' ')[0]}:${state}`
+  })
+const taskRow = (k: string) =>
+  qa('aside [data-group="tasks"] li[data-row-key]').find((li) =>
+    li.querySelector('[data-slot="used-row-text"]')?.textContent?.startsWith(k),
+  )
 const toastTitles = () => qa('[data-slot="toast-title"]').map((el) => el.textContent ?? '')
 const row = (k: string) => q(`[role="option"][data-key="${k}"]`)
 const sendButton = () => byLabel('sessions.send')[0]
@@ -334,7 +343,7 @@ test('if the project\'s Jira failed to load, + is the one-click file button', as
 
 // --- J2. attaching ---------------------------------------------------------------
 
-test('Attach asks for every ticked key at once, closes the dialog, and each task is a saving tile that holds send back', async () => {
+test('Attach asks for every ticked key at once, closes the dialog, and each task is a saving row — with send untouched', async () => {
   const S = fresh('j2')
   await show(S)
   await type('see these')
@@ -348,19 +357,19 @@ test('Attach asks for every ticked key at once, closes the dialog, and each task
     [S, 'AB-3'],
   ])
   expect(q('[data-slot="dialog-content"]')).toBeNull()
-  expect(tasks()).toEqual(['AB-1:uploading', 'AB-3:uploading'])
-  expect(qa('[data-jira-key] [data-slot="spinner"]')).toHaveLength(2)
-  // The same rule an upload in flight has: send waits for it.
-  expect(sendButton()?.disabled).toBe(true)
-  expect(container?.textContent).toContain('sessions.attachments.blockingSend')
+  // Newest first, in the Tasks group of the panel.
+  expect(tasks()).toEqual(['AB-3:uploading', 'AB-1:uploading'])
+  expect(qa('aside [data-group="tasks"] [data-slot="spinner"]')).toHaveLength(2)
+  // Nothing waits on them: a message is its text.
+  expect(sendButton()?.disabled).toBe(false)
+  expect(container?.textContent).not.toContain('blockingSend')
 })
 
 // --- J3. outcomes ----------------------------------------------------------------
 
-test('a saved task becomes a done tile holding its file; send is open again', async () => {
+test('a saved task becomes a row holding its file, and stays one after the list is read', async () => {
   const S = fresh('j3')
   await show(S)
-  await type('see these')
   await attachFromPicker(['AB-1', 'AB-3'])
 
   await act(async () => {
@@ -369,13 +378,15 @@ test('a saved task becomes a done tile holding its file; send is open again', as
   })
   await settle()
 
-  expect(tasks()).toEqual(['AB-1:done', 'AB-3:done'])
-  expect(sendButton()?.disabled).toBe(false)
-  // The task, not a file tile: the summary is on it, no byte size.
-  expect(q('[data-jira-key="AB-1"]')?.textContent).toContain('Summary of AB-1')
+  expect(tasks().sort()).toEqual(['AB-1:ready', 'AB-3:ready'])
+  // The task, not a file: its summary is on the row.
+  expect(taskRow('AB-1')?.textContent).toContain('Summary of AB-1')
+  // Once, not once from this tab's own answer and once from the list.
+  expect(qa('aside [data-group="tasks"] li[data-row-key]')).toHaveLength(2)
+  expect(filesBySession[S]?.map((f) => f.id).sort()).toEqual(['f-AB-1', 'f-AB-3'])
 })
 
-test('"already in this session": nothing is added, no tile stays, and a toast says why', async () => {
+test('"already in this session": nothing is added, no row stays, and a toast says why', async () => {
   const S = fresh('j3')
   await show(S)
   await attachFromPicker(['AB-1'])
@@ -391,7 +402,7 @@ test('"already in this session": nothing is added, no tile stays, and a toast sa
   expect(filesBySession[S] ?? []).toEqual([])
 })
 
-test('a failed save is an error tile with the server\'s message, which can be dismissed, and does not block send', async () => {
+test('a failed save is a row with the server\'s message and a toast, which can be dismissed', async () => {
   await show(fresh('j3'))
   await type('hello')
   await attachFromPicker(['AB-1'])
@@ -401,15 +412,16 @@ test('a failed save is an error tile with the server\'s message, which can be di
   })
   await settle()
 
-  expect(tasks()).toEqual(['AB-1:error'])
-  expect(q('[data-jira-key="AB-1"]')?.textContent).toContain('Jira rejected the API token')
+  expect(tasks()).toEqual(['AB-1:failed'])
+  expect(taskRow('AB-1')?.textContent).toContain('Jira rejected the API token')
+  expect(toastTitles()).toEqual(['sessions.usedPanel.failedToast'])
   expect(sendButton()?.disabled).toBe(false)
 
-  await click(byLabel('jira.chip.remove')[0])
+  await click(byLabel('sessions.usedPanel.dismiss')[0])
   expect(tasks()).toEqual([])
 })
 
-test('a failed task can be picked again: the picker does not mark it as waiting', async () => {
+test('a failed task can be picked again: the picker does not mark it', async () => {
   await show(fresh('j3'))
   await attachFromPicker(['AB-1'])
   await act(async () => {
@@ -420,36 +432,34 @@ test('a failed task can be picked again: the picker does not mark it as waiting'
   await click(byLabel('sessions.attachments.attachMenu')[0])
   await click(qa('[role="menuitem"]').find((el) => el.textContent === 'sessions.attachments.menuJira'))
 
-  expect(row('AB-1')?.textContent).not.toContain('jira.picker.waiting')
+  expect(row('AB-1')?.textContent).not.toContain('jira.picker.inSession')
 })
 
-test('a task waiting in the tray is marked in the picker, and is not asked for twice', async () => {
+test('a task being saved, or saved, is marked in the picker and is not asked for twice', async () => {
   await show(fresh('j3'))
   await attachFromPicker(['AB-1'])
 
   await click(byLabel('sessions.attachments.attachMenu')[0])
   await click(qa('[role="menuitem"]').find((el) => el.textContent === 'sessions.attachments.menuJira'))
 
-  expect(row('AB-1')?.textContent).toContain('jira.picker.waiting')
+  expect(row('AB-1')?.textContent).toContain('jira.picker.inSession')
   expect(row('AB-1')?.getAttribute('aria-selected')).toBe('true')
   expect(attachCalls).toHaveLength(1)
 })
 
-test('the same pending copy coming back twice (the server dedupes it) is one tile', async () => {
+test('the same file answered twice (the server dedupes it) is one row', async () => {
   const S = fresh('j3')
   await show(S)
   await attachFromPicker(['AB-1'])
-  // A second route in for the same key while the first is still out: only
-  // possible by the server answering both with the one file.
   await act(async () => {
     attachCalls[0]?.resolve(attachResult('AB-1', 'f-same'))
   })
   await settle()
-  expect(tasks()).toEqual(['AB-1:done'])
+  expect(tasks()).toEqual(['AB-1:ready'])
   expect(filesBySession[S]?.map((f) => f.id)).toEqual(['f-same'])
 })
 
-test('removing a saved task deletes its file and drops the tile, like removing any file', async () => {
+test('removing a saved task deletes its file from the session and drops the row, like removing any file', async () => {
   const S = fresh('j3')
   await show(S)
   await attachFromPicker(['AB-1'])
@@ -458,31 +468,47 @@ test('removing a saved task deletes its file and drops the tile, like removing a
   })
   await settle()
 
-  await click(byLabel('jira.chip.remove')[0])
+  await click(byLabel('sessions.usedPanel.remove')[0])
+  await settle()
 
   expect(deletes).toEqual([{ id: S, fileId: 'f-1' }])
   expect(tasks()).toEqual([])
+  expect(filesBySession[S] ?? []).toEqual([])
+})
+
+test('clicking a saved task opens its stored copy', async () => {
+  await show(fresh('j3'))
+  await attachFromPicker(['AB-1'])
+  await act(async () => {
+    attachCalls[0]?.resolve(attachResult('AB-1', 'f-1'))
+  })
+  await settle()
+
+  await click(byLabel('sessions.attachments.preview')[0])
+  await settle()
+
+  expect(q('[data-slot="sheet-content"]')?.textContent).toContain('Summary of AB-1')
 })
 
 // --- J4. taking a task back while it saves ------------------------------------------
 
-test('stopping a task mid-save drops the tile at once and unblocks send', async () => {
+test('stopping a task mid-save drops the row at once', async () => {
   await show(fresh('j4'))
   await type('hello')
   await attachFromPicker(['AB-1'])
-  expect(sendButton()?.disabled).toBe(true)
+  expect(tasks()).toEqual(['AB-1:uploading'])
 
-  await click(byLabel('jira.chip.cancel')[0])
+  await click(byLabel('sessions.usedPanel.cancelTask')[0])
 
   expect(tasks()).toEqual([])
   expect(sendButton()?.disabled).toBe(false)
 })
 
-test('the file a stopped task still got saved is deleted again, so it cannot ride along with the next message', async () => {
+test('the file a stopped task still got saved is deleted again, so the agent is not left using what was cancelled', async () => {
   const S = fresh('j4')
   await show(S)
   await attachFromPicker(['AB-1'])
-  await click(byLabel('jira.chip.cancel')[0])
+  await click(byLabel('sessions.usedPanel.cancelTask')[0])
 
   await act(async () => {
     attachCalls[0]?.resolve(attachResult('AB-1', 'f-late'))
@@ -497,12 +523,12 @@ test('stopping a task and picking it again before the first answer lands does no
   const S = fresh('j4')
   await show(S)
   await attachFromPicker(['AB-1'])
-  await click(byLabel('jira.chip.cancel')[0])
+  await click(byLabel('sessions.usedPanel.cancelTask')[0])
   await attachFromPicker(['AB-1'])
   expect(attachCalls).toHaveLength(2)
 
-  // The server answers both with the one pending copy. The first answer is for
-  // the stopped request — and the file it names is the second one's too.
+  // The server answers both with the one copy. The first answer is for the
+  // stopped request — and the file it names is the second one's too.
   await act(async () => {
     attachCalls[0]?.resolve(attachResult('AB-1', 'f-same'))
   })
@@ -513,15 +539,15 @@ test('stopping a task and picking it again before the first answer lands does no
     attachCalls[1]?.resolve(attachResult('AB-1', 'f-same'))
   })
   await settle()
-  expect(tasks()).toEqual(['AB-1:done'])
+  expect(tasks()).toEqual(['AB-1:ready'])
   expect(filesBySession[S]?.map((f) => f.id)).toEqual(['f-same'])
   expect(deletes).toEqual([])
 })
 
-test('a stopped task that then fails shows nothing', async () => {
+test('a stopped task that then fails shows nothing, in the panel or as a toast', async () => {
   await show(fresh('j4'))
   await attachFromPicker(['AB-1'])
-  await click(byLabel('jira.chip.cancel')[0])
+  await click(byLabel('sessions.usedPanel.cancelTask')[0])
 
   await act(async () => {
     attachCalls[0]?.reject(httpError(503, { error: 'down' }))
@@ -529,12 +555,13 @@ test('a stopped task that then fails shows nothing', async () => {
   await settle()
 
   expect(tasks()).toEqual([])
+  expect(toastTitles()).toEqual([])
   expect(deletes).toEqual([])
 })
 
-// --- J5. a message that is only attachments -------------------------------------------
+// --- J5. a message is its text ------------------------------------------------------------
 
-test('with nothing typed and nothing attached there is no send button, and Enter sends nothing', async () => {
+test('with nothing typed there is no send button, and Enter sends nothing', async () => {
   await show(fresh('j5'))
 
   expect(sendButton()).toBeUndefined()
@@ -552,45 +579,25 @@ test('whitespace alone is still nothing', async () => {
   expect(sendButton()).toBeUndefined()
 })
 
-test('a saved task alone is a message: send is enabled with empty text, sends empty text, and clears the tray', async () => {
+test('a saved task alone is not a message: no send button, and Enter sends nothing', async () => {
   const S = fresh('j5')
   await show(S)
   await attachFromPicker(['AB-1'])
-  // Still saving: nothing to send yet, and the button (there is nothing done
-  // to make it appear) is not there.
+  await act(async () => {
+    attachCalls[0]?.resolve(attachResult('AB-1', 'f-1'))
+  })
+  await settle()
+  expect(tasks()).toEqual(['AB-1:ready'])
   expect(sendButton()).toBeUndefined()
-
-  await act(async () => {
-    attachCalls[0]?.resolve(attachResult('AB-1', 'f-1'))
-  })
-  await settle()
-  expect(sendButton()?.disabled).toBe(false)
-
-  await click(sendButton())
-
-  expect(sends).toEqual([{ sessionId: S, body: { text: '', mode: 'auto' } }])
-  expect(tasks()).toEqual([])
-  expect(localStorage.getItem(key(S))).toBeNull()
-})
-
-test('Enter in an empty box sends the waiting task too', async () => {
-  const S = fresh('j5')
-  await show(S)
-  await attachFromPicker(['AB-1'])
-  await act(async () => {
-    attachCalls[0]?.resolve(attachResult('AB-1', 'f-1'))
-  })
-  await settle()
 
   await act(async () => {
     textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
   await settle()
-
-  expect(sends).toEqual([{ sessionId: S, body: { text: '', mode: 'auto' } }])
+  expect(sends).toEqual([])
 })
 
-test('text and a task together send the text, and the task goes with it', async () => {
+test('text and a task: the message is the text alone, and the task stays in the session', async () => {
   const S = fresh('j5')
   await show(S)
   await type('  please look  ')
@@ -603,25 +610,26 @@ test('text and a task together send the text, and the task goes with it', async 
   await click(sendButton())
 
   expect(sends).toEqual([{ sessionId: S, body: { text: 'please look', mode: 'auto' } }])
-  expect(tasks()).toEqual([])
+  expect(tasks()).toEqual(['AB-1:ready'])
+  expect(deletes).toEqual([])
 })
 
-// --- J6. waiting on the server ------------------------------------------------------------
+// --- J6. what the server lists ------------------------------------------------------------
 
-test('a task the server says is waiting comes back after a reload as a Jira tile, not a file tile', async () => {
+test('a task the server lists comes back after a reload as a task row, not a file row', async () => {
   const S = fresh('j6')
   filesBySession[S] = [taskFile('AB-7', 'f-7', S)]
 
   await show(S)
 
-  expect(tasks()).toEqual(['AB-7:done'])
-  expect(q('[data-jira-key="AB-7"]')?.textContent).toContain('Summary of AB-7')
-  // Found and openable again — and enough, on its own, to send.
-  expect(byLabel('jira.chip.preview')).toHaveLength(1)
-  expect(sendButton()?.disabled).toBe(false)
+  expect(tasks()).toEqual(['AB-7:ready'])
+  expect(taskRow('AB-7')?.textContent).toContain('Summary of AB-7')
+  // Found and openable again.
+  expect(byLabel('sessions.attachments.preview')).toHaveLength(1)
+  expect(qa('aside [data-group="files"]')).toHaveLength(0)
 })
 
-test('a task attached from the phone is marked "Waiting" in the composer\'s picker, and is not asked for again', async () => {
+test('a task attached from the phone is marked "In session" in the composer\'s picker, and is not asked for again', async () => {
   const S = fresh('j6')
   filesBySession[S] = [taskFile('AB-2', 'f-2', S)]
   await show(S)
@@ -629,21 +637,23 @@ test('a task attached from the phone is marked "Waiting" in the composer\'s pick
   await click(byLabel('sessions.attachments.attachMenu')[0])
   await click(qa('[role="menuitem"]').find((el) => el.textContent === 'sessions.attachments.menuJira'))
 
-  expect(row('AB-2')?.textContent).toContain('jira.picker.waiting')
-  expect(row('AB-1')?.textContent).not.toContain('jira.picker.waiting')
+  expect(row('AB-2')?.textContent).toContain('jira.picker.inSession')
+  expect(row('AB-1')?.textContent).not.toContain('jira.picker.inSession')
   expect(attachCalls).toHaveLength(0)
 })
 
-test('a task that was sent (the message took it) is no longer in the tray or marked in the picker', async () => {
+test('a message does not take a task out of the panel or the picker: it is the session’s, not the message’s', async () => {
   const S = fresh('j6')
   filesBySession[S] = [taskFile('AB-2', 'f-2', S)]
   await show(S)
-  expect(tasks()).toEqual(['AB-2:done'])
+  expect(tasks()).toEqual(['AB-2:ready'])
 
+  await type('and now?')
   await click(sendButton())
-  expect(tasks()).toEqual([])
+  expect(sends).toHaveLength(1)
+  expect(tasks()).toEqual(['AB-2:ready'])
 
   await click(byLabel('sessions.attachments.attachMenu')[0])
   await click(qa('[role="menuitem"]').find((el) => el.textContent === 'sessions.attachments.menuJira'))
-  expect(row('AB-2')?.textContent).not.toContain('jira.picker.waiting')
+  expect(row('AB-2')?.textContent).toContain('jira.picker.inSession')
 })

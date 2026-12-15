@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { turnOutcomeEnum } from '@/db/schema'
+import { promptDeliveryEnum, turnOutcomeEnum } from '@/db/schema'
 import { fileOriginSchema, sessionFileStatusSchema } from '@/features/attachments/schema'
 import { checkBranchName } from '@/lib/branch-name'
 
@@ -68,7 +68,11 @@ export const sessionSchema = z.object({
   pendingPrompts: z
     .number()
     .int()
-    .openapi({ description: 'Messages sent while a turn was running, waiting their turn' }),
+    .openapi({
+      description:
+        'Messages waiting for a turn of their own: sent while a turn ran in a different mode, ' +
+        'so they could not go into it',
+    }),
   settledAt: z
     .string()
     .nullable()
@@ -293,11 +297,29 @@ export const sessionMessageSchema = z.object({
         'message stored before turns were recorded per message.',
     }),
   pending: z.boolean(),
+  // Optional as well as nullable, for the rollout reason turnId gives.
+  delivery: z
+    .enum(promptDeliveryEnum.enumValues)
+    .nullable()
+    .optional()
+    .openapi({
+      description:
+        'Set on a prompt sent while a turn was running and handed to that turn instead of ' +
+        "running as its own: 'steering' while the agent has not read it yet, 'delivered' once " +
+        "it has (inside the turn steeredIntoId names), 'unread' when the run stopped first — " +
+        'Stop, or a failure — so the agent never saw it and it never runs on its own. Null on ' +
+        'every other message, including a prompt that runs, or waits to run, as its own turn.',
+    }),
+  steeredIntoId: z.string().uuid().nullable().optional().openapi({
+    description: 'The prompt whose running turn this prompt was handed to (see delivery)',
+  }),
   payload: z.unknown().openapi({ description: 'The SDK message, verbatim' }),
   files: z.array(messageFileSchema).openapi({
     description:
-      "Attachments this prompt's announcement carried, empty for every message that is not " +
-      'the one that first announced a file — see message_files in db/schema.ts',
+      'Attachments linked to this prompt, from before attachments belonged to the session as a ' +
+      'whole: a prompt that started a turn used to carry whatever had been attached since the ' +
+      'last one. Nothing links new files to a message any more, so this is empty on every ' +
+      'message written since — see message_files in db/schema.ts',
   }),
   createdAt: z.string(),
 })
@@ -409,10 +431,13 @@ export const modeDecisionSchema = z.object({
 export type ModeDecisionPayload = z.infer<typeof modeDecisionSchema>
 
 export const sendMessageSchema = z.object({
-  // Empty is allowed only when something is attached and waiting for this
-  // message (a file or a Jira task): sending a task on its own is the point.
-  // The service enforces that, since only it can see the session's files.
-  text: z.string().max(100_000),
+  // Never empty: a file or a task is attached to the session the moment it is
+  // added, not carried by a message, so a message with no text has nothing to
+  // say. Blank is rejected the same as empty.
+  text: z
+    .string()
+    .max(100_000)
+    .refine((t) => t.trim() !== '', { message: 'Write a message' }),
   // Optional with a default, so a body that is just { text } — every client
   // written before this field existed, and the API's own automation callers —
   // keeps parsing, and as Code. Auto is opted into, never defaulted here.

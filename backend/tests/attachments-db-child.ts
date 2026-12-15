@@ -701,6 +701,11 @@ async function main() {
         deny: withOpts.settings?.permissions?.deny,
         denyWithoutFiles: withoutOpts.settings?.permissions?.deny,
         additionalDirectoriesWithoutFiles: withoutOpts.additionalDirectories,
+        ownUploadsDirWithoutFiles: sessionUploadsDir(withoutFiles),
+        uploadsDirCreatedWithoutFiles: await stat(sessionUploadsDir(withoutFiles)).then(
+          (st) => st.isDirectory() && (st.mode & 0o777) === 0o700,
+          () => false,
+        ),
         preToolUseMatchers: (withOpts.hooks?.PreToolUse ?? []).map((m) => m.matcher),
         attachmentsRoot: env.ATTACHMENTS_DIR,
       }

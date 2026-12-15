@@ -32,7 +32,7 @@ import {
   jiraIssueListSchema,
   projectJiraSchema,
 } from '@/features/jira/schema'
-import { listMessages, requireSomethingToSend } from '@/features/sessions/service'
+import { listMessages, sendMessage } from '@/features/sessions/service'
 import { attachmentsManifestPath, sessionUploadsDir } from '@/lib/paths'
 import { assertDisposableTestDb } from './disposable-db-guard'
 import { createFakeJira, FAKE_CLOUD_ID, FAKE_EMAIL, FAKE_SITE, FAKE_TOKEN } from './jira-fake'
@@ -617,12 +617,12 @@ async function main() {
     const manifest = await readFile(attachmentsManifestPath(s), 'utf8').catch(() => '')
     const listed = await call('GET', `/sessions/${s}/files`)
 
-    // The same task again while the first copy is still waiting for a message.
+    // The same task again, before any turn has mentioned it to the agent.
     const again = await call('POST', `/sessions/${s}/jira-issues`, { key: 'AB-1' })
     const rowsAfterAgain = await rowsFor(s)
     const blobsAfterAgain = await blobsIn(s)
 
-    // Once a turn has announced it, attaching it again is "already in the session".
+    // Once a turn has announced it: still the same copy, still already there.
     await db.update(sessionFiles).set({ announcedSeq: 1 }).where(eq(sessionFiles.sessionId, s))
     const announcedAgain = await call('POST', `/sessions/${s}/jira-issues`, { key: 'AB-1' })
 
@@ -695,7 +695,7 @@ async function main() {
         fileValid: sessionFileSchema.safeParse(first.json.file).success,
         file: firstFile,
         alreadyInSession: first.json.alreadyInSession,
-        waiting: firstFile.waiting,
+        hasWaiting: 'waiting' in firstFile,
         rowOrigin: firstRow?.origin,
         rowName: firstRow?.originalFilename,
         rowMime: firstRow?.mimeType,
@@ -711,7 +711,6 @@ async function main() {
         status: again.status,
         sameFile: (again.json.file as { id: string }).id === firstFile.id,
         alreadyInSession: again.json.alreadyInSession,
-        waiting: (again.json.file as { waiting: boolean }).waiting,
         rows: rowsAfterAgain.length,
         blobs: blobsAfterAgain.length,
       },
@@ -719,7 +718,6 @@ async function main() {
         status: announcedAgain.status,
         sameFile: (announcedAgain.json.file as { id: string }).id === firstFile.id,
         alreadyInSession: announcedAgain.json.alreadyInSession,
-        waiting: (announcedAgain.json.file as { waiting: boolean }).waiting,
       },
       changed: {
         status: changed.status,
@@ -736,7 +734,6 @@ async function main() {
         sameFile: attachedOverHandFile.id === byHand.body.id,
         origin: attachedOverHandFile.origin,
         alreadyInSession: attachedOverHand.json.alreadyInSession,
-        waiting: (attachedOverHand.json.file as { waiting: boolean }).waiting,
         rows: (await rowsFor(s2)).length,
       },
       race: {
@@ -905,10 +902,12 @@ async function main() {
     }
 
     // --- sending with no text --------------------------------------------------------
+    // Files belong to the session, not to a message, so an unannounced file
+    // never makes an empty message worth sending.
     const es = await newSession(projectId)
     const refuse = async (text: string) => {
       try {
-        await requireSomethingToSend(es, text)
+        await sendMessage(es, text)
         return 'allowed'
       } catch (error) {
         return error instanceof Error ? error.message : 'threw'
@@ -916,19 +915,8 @@ async function main() {
     }
     const noFiles = await refuse('')
     const whitespace = await refuse('  \n\t ')
-    const withText = await refuse('hello')
-
-    const pendingFile = await mkFileIn(es, 'pending.md', {})
+    await mkFileIn(es, 'pending.md', {})
     const withPending = await refuse('')
-    await db.update(sessionFiles).set({ announcedSeq: 3 }).where(eq(sessionFiles.id, pendingFile))
-    const onlyAnnounced = await refuse('')
-    await db.update(sessionFiles).set({ announcedSeq: null, status: 'missing' }).where(eq(sessionFiles.id, pendingFile))
-    const onlyMissing = await refuse('')
-    await db.update(sessionFiles).set({ status: 'ready', deletedAt: new Date() }).where(eq(sessionFiles.id, pendingFile))
-    const onlyDeleted = await refuse('')
-    const otherHasFile = await newSession(projectId)
-    await mkFileIn(otherHasFile, 'elsewhere.md', {})
-    const filesOnlyElsewhere = await refuse('')
 
     // Over the route: the same 400, in the usual envelope, before anything else.
     const emptyViaRoute = await call('POST', `/sessions/${es}/messages`, { text: '' })
@@ -938,12 +926,7 @@ async function main() {
     facts.emptySend = {
       noFiles,
       whitespace,
-      withText,
       withPending,
-      onlyAnnounced,
-      onlyMissing,
-      onlyDeleted,
-      filesOnlyElsewhere,
       emptyViaRoute: { status: emptyViaRoute.status, error: emptyViaRoute.json.error },
       spacesViaRoute: { status: spacesViaRoute.status, error: spacesViaRoute.json.error },
       tooLong: tooLong.status,

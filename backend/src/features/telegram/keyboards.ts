@@ -97,21 +97,6 @@ export function openSessionKeyboard(
   return row.length > 0 ? { inline_keyboard: [row] } : undefined
 }
 
-/** The one button under the confirmation that tasks were attached: send what is
- * waiting now, without writing anything. */
-export function sendNowKeyboard(topicId: string, locale: Locale): InlineKeyboardMarkup {
-  return {
-    inline_keyboard: [
-      [
-        {
-          text: t(locale, 'btn.sendNow'),
-          callback_data: encodeCallback({ kind: 'sendNow', topicId }),
-        },
-      ],
-    ],
-  }
-}
-
 /** The order the mode buttons appear in, left to right. */
 const MODE_ORDER: readonly RequestedMode[] = ['auto', 'code', 'qa']
 
@@ -177,7 +162,7 @@ export function statusKeyboard(args: {
   projectId: string | null
   sessionId: string
   /** The project has a Jira connection: the task picker sits beside "Open in app".
-   * A task attached while the turn runs goes with the next message. */
+   * A task attached while the turn runs reaches its agents at their next step. */
   jira?: boolean
 }): InlineKeyboardMarkup {
   const stop: InlineKeyboardButton = {

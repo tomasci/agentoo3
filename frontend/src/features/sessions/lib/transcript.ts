@@ -41,6 +41,11 @@ export const turnIdOf = (message: SessionMessage): string | null => message.turn
  * say *which* file was here. */
 export type MessageFile = SessionMessage['files'][number]
 
+/** What happened to a message sent while a turn was running: handed to that
+ * turn and not read yet (`steering`), read by the agent inside it
+ * (`delivered`), or left unread because the run stopped first (`unread`). */
+export type PromptDelivery = NonNullable<SessionMessage['delivery']>
+
 export type TranscriptNode =
   | {
       kind: 'prompt'
@@ -60,6 +65,14 @@ export type TranscriptNode =
        * something the operator wrote. Unrelated to Auto mode despite the
        * name of the key. */
       continuation: boolean
+      /** Where a message sent mid-turn stands — see `delivery` on the message
+       * schema. `null` for every prompt that ran, or waits to run, as a turn
+       * of its own. */
+      delivery: PromptDelivery | null
+      /** The prompt whose running turn this one was handed to. Such a prompt
+       * has no turn of its own: `buildFeed` (turns.ts) shows it inside that
+       * turn's group rather than as the start of one. */
+      steeredIntoId: string | null
       files: MessageFile[]
       createdAt: string
     }
@@ -375,6 +388,10 @@ export function buildTranscript(messages: SessionMessage[]): TranscriptNode[] {
         mode,
         modeDecision: decision,
         continuation: payload.auto === true,
+        // `?? null`: a message from a backend that predates steering carries
+        // neither field, and reads as an ordinary prompt.
+        delivery: message.delivery ?? null,
+        steeredIntoId: message.steeredIntoId ?? null,
         // `?? []`: the REST page always carries this (see the schema), and
         // so does the live event, but a prompt is first published at send
         // time, before its turn links any `message_files`; the worker then

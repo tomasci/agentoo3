@@ -4,8 +4,8 @@
 //
 //   A1  a project with no Jira says so and links to its settings; loading and a
 //       failed load have their own states;
-//   A2  tasks already waiting for the next message (the server's `waiting`
-//       files with a Jira origin) are marked in the list;
+//   A2  tasks already attached to the session (its readable files with a Jira
+//       origin, however they got there) are marked in the list;
 //   A3  Attach asks for every ticked key at once and shows how each ended —
 //       saved, already in the session, failed with the server's message — with
 //       Try again for the failed ones only; the files list is read again;
@@ -361,29 +361,31 @@ test('a project with Jira shows the picker, in the page variant', async () => {
   expect(q('[data-slot="dialog-content"]')).toBeNull()
 })
 
-// --- A2. tasks already waiting --------------------------------------------------
+// --- A2. tasks already in the session ---------------------------------------------
 
-test('tasks already waiting for the next message are marked, from the server’s own list', async () => {
+test('tasks already attached to the session are marked, from the server’s own list', async () => {
   filesOnServer = [
     taskFile('AB-2', 'f-2', S),
-    // Already sent with an earlier message: not waiting, so not marked.
-    { ...taskFile('AB-3', 'f-3', S), waiting: false },
-    // Waiting but not a task.
+    // Attached long ago: still in the session, so still marked.
+    taskFile('AB-3', 'f-3', S),
+    // A file, but not a task.
     { ...taskFile('AB-4', 'f-4', S), origin: null },
-    // Waiting, but its blob is gone.
+    // A task, but its blob is gone — attaching it again is how to mend it.
     { ...taskFile('AB-1', 'f-1', S), status: 'missing' as const },
   ]
   await mount()
 
-  expect(text(row('AB-2'))).toContain('Waiting')
-  expect(row('AB-2').getAttribute('aria-disabled')).toBe('true')
-  for (const key of ['AB-1', 'AB-3', 'AB-4']) {
-    expect(text(row(key))).not.toContain('Waiting')
+  for (const key of ['AB-2', 'AB-3']) {
+    expect(text(row(key))).toContain('In session')
+    expect(row(key).getAttribute('aria-disabled')).toBe('true')
+  }
+  for (const key of ['AB-1', 'AB-4']) {
+    expect(text(row(key))).not.toContain('In session')
     expect(row(key).getAttribute('aria-disabled')).toBeNull()
   }
 })
 
-test('a waiting task cannot be attached again from here', async () => {
+test('a task already in the session cannot be attached again from here', async () => {
   filesOnServer = [taskFile('AB-2', 'f-2', S)]
   await mount()
 
@@ -420,8 +422,8 @@ test('each key ends as saved, already in the session, or failed with the server�
   await settle()
 
   expect(results()).toEqual(['AB-1:saved', 'AB-2:already', 'AB-3:failed'])
-  expect(rowText('AB-1')).toContain('Will go with your next message')
-  expect(rowText('AB-2')).toContain('Already in this session, unchanged')
+  expect(rowText('AB-1')).toContain('In the session now')
+  expect(rowText('AB-2')).toContain('Already attached to this session')
   expect(rowText('AB-3')).toContain('Jira rejected the API token')
   expect(text(q('[role="status"]'))).toContain('Some tasks could not be attached')
 })
@@ -491,7 +493,7 @@ test('the files list is read again after an attach, so the picker marks what was
   expect(filesRequests).toBeGreaterThan(before)
 
   await click(button('Attach more'))
-  expect(text(row('AB-1'))).toContain('Waiting')
+  expect(text(row('AB-1'))).toContain('In session')
   expect(row('AB-2').getAttribute('aria-disabled')).toBeNull()
 })
 

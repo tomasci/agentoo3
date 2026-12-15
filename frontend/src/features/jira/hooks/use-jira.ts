@@ -251,33 +251,32 @@ export function useSessionFileText(sessionId: string, fileId: string) {
 // --- the task picker page (the Telegram Mini App) --------------------------------
 
 /**
- * The Jira keys of the tasks waiting for the next message in a session: the
- * session's files the server says are waiting (`waiting`) and readable, that
- * came from Jira. Whoever attached them — the web composer, this page on an
- * earlier visit — they are the ones the picker marks. A module-level function,
- * so `select` hands back the same set until the list itself changes.
+ * The Jira keys of the tasks already attached to a session: the readable files
+ * of the session that came from Jira, whoever attached them — the web
+ * composer, this page on an earlier visit, the agent itself. They are the ones
+ * the picker marks. A module-level function, so `select` hands back the same
+ * set until the list itself changes.
  */
-function waitingJiraKeys(data: GetApiSessionsIdFilesStatus200): ReadonlySet<string> {
+function attachedJiraKeys(data: GetApiSessionsIdFilesStatus200): ReadonlySet<string> {
   const keys = new Set<string>()
   for (const file of data.files) {
-    if (file.waiting && file.status === 'ready' && file.origin?.kind === 'jira') {
-      keys.add(file.origin.key)
-    }
+    if (file.status === 'ready' && file.origin?.kind === 'jira') keys.add(file.origin.key)
   }
   return keys
 }
 
 /** Same query as the session page's own files list (same key), so the two
- * share one cache entry and an attach here refreshes what the composer shows. */
-export function useWaitingJiraKeys(sessionId: string) {
+ * share one cache entry and an attach here refreshes what the session's panel
+ * shows. */
+export function useAttachedJiraKeys(sessionId: string) {
   return useQuery({
     ...getApiSessionsIdFilesQueryOptions({ path: { id: sessionId } }),
-    select: waitingJiraKeys,
+    select: attachedJiraKeys,
   })
 }
 
-/** How one key's attach ended. `already`: an identical copy had gone with an
- * earlier message, so the server added nothing and there is nothing waiting. */
+/** How one key's attach ended. `already`: the task was already attached to the
+ * session, so the server added nothing. */
 export type JiraAttachOutcome =
   | { kind: 'saved'; fileId: string }
   | { kind: 'already' }
@@ -302,7 +301,7 @@ async function attachOne(sessionId: string, key: string): Promise<JiraAttachOutc
  * happened to the others. `onOutcome` hears each as it lands (the page shows
  * them one by one); the promise resolves, in key order, once all have. The
  * session's files list is read again afterwards, whatever happened, so the
- * waiting marks and the composer's tray catch up.
+ * picker's marks and the session's panel catch up.
  */
 export function useAttachJiraTasks(sessionId: string) {
   const queryClient = useQueryClient()

@@ -220,10 +220,10 @@ const VIEWPORT = 300
 
 let client: QueryClient
 // A fresh store per test, the same way tests/status-bar-reconnecting.test.tsx
-// isolates its own Jotai reads/writes: `useAttachmentUploads`'s tray
-// (use-session-files.ts) is now one module-level atom per session, keyed by session
+// isolates its own Jotai reads/writes: `useAttachmentUploads`'s uploads
+// (use-session-files.ts) are one module-level atom per session, keyed by session
 // id but not by test, so two tests reusing session id 's1' would otherwise
-// see each other's tray. `mount`/`switchSession` both wrap `<SessionPage>` in
+// see each other's uploads. `mount`/`switchSession` both wrap `<SessionPage>` in
 // this same store, matching how one `<JotaiProvider>` wraps the whole real
 // app for as long as it stays open.
 let store: ReturnType<typeof createStore>
@@ -521,6 +521,17 @@ beforeEach(() => {
 })
 
 /**
+ * The history's scroll container, found structurally: the page puts it and the
+ * files panel (when the session has files) in one row directly above the
+ * composer, history first.
+ */
+function scrollContainer(): HTMLElement {
+  const row = container.querySelector('footer')?.previousElementSibling
+  if (!row?.firstElementChild) throw new Error('no scroll container before the composer')
+  return row.firstElementChild as HTMLElement
+}
+
+/**
  * Mounts the page and waits for the first transcript page to land, then wires
  * the simulated geometry — after mount, so nothing has measured 0 yet.
  *
@@ -562,9 +573,7 @@ async function mount(
       </I18nextProvider>,
     )
   })
-  const footer = container.querySelector('footer')
-  if (!footer?.previousElementSibling) throw new Error('no scroll container before the composer')
-  scroller = footer.previousElementSibling as HTMLElement
+  scroller = scrollContainer()
   // Wired up before the content lands, not after: the initial page fetch
   // resolves on a microtask the render-time `act` above does not wait out,
   // and the pin-to-bottom layout effect fires the instant that resolution
@@ -625,11 +634,7 @@ async function switchSession(
       </I18nextProvider>,
     )
   })
-  const footer = container.querySelector('footer')
-  if (!footer?.previousElementSibling) {
-    throw new Error('no scroll container before the composer after switching session')
-  }
-  scroller = footer.previousElementSibling as HTMLElement
+  scroller = scrollContainer()
   // Only reinstalled if `.scroll` turned out to be a genuinely new node:
   // `simulateLayout` closes over its own fresh `scrollTop`, starting at 0, so
   // calling it again on the *same* node here would silently throw away the

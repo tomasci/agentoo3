@@ -5,9 +5,9 @@
 //     missing key, bad JSON, or a stored value of the wrong shape all read as
 //     the empty draft (the key may have been written by an older build, or
 //     edited by hand).
-//   - A record an older build wrote, with the `fileIds` the tray used to keep
-//     there, still gives back its text, whatever `fileIds` holds: the waiting
-//     attachments are the server's to say now, so the field is ignored.
+//   - A record an older build wrote, with the `fileIds` the old tray used to keep
+//     there, still gives back its text, whatever `fileIds` holds: files belong
+//     to the session now, not to a draft, so the field is ignored.
 //   - `updateDraft` merges its patch over what is *stored now*, removes the
 //     key once the text is empty, and notifies only that session's
 //     subscribers.

@@ -362,19 +362,45 @@ state between them and a restart costs at most the turn in flight. A turn is
 never retried: by the time it can fail it has already edited files and spent
 tokens.
 
-A message sent while a turn is running is not rejected. It is stored `pending`,
-and the running turn drains whatever accumulated behind it when it finishes. On
-failure the queue is deliberately *not* drained — replaying the same failure
-against every waiting message helps nobody — so those stay pending until the
-next send. An interrupt does not drain it either, and for the same reason: an
-operator who just stopped a turn is not asking for whatever queued up behind it
-to run anyway. Both of `runTurn`'s interrupt exits return before the drain check
-below, so a message that arrived mid-turn would otherwise sit `pending` with
-nothing saying so — it isn't lost, `sendMessage` re-queues an `interrupted`
-session on its next send and `runTurn` always takes the oldest pending row
-first, so the stranded message still runs before whatever the operator types
-next — but the worker writes a transcript notice on the way out
-(`noticeStrandedPrompt`) instead of leaving that to be discovered later.
+A message sent while a turn is running is not rejected, and it does not wait
+for the turn to end either: it goes into the running turn. A turn talks to the
+SDK through a stream of user messages (`queue/turn-input.ts`), not one prompt
+string, and keeps that stream open until its first result. `sendMessage` stores
+the message `pending` and sends a `steer` control event; the worker holding the
+turn claims it (`pending` → false, `delivery: 'steering'`, `steeredIntoId` = the
+running prompt) and pushes it with priority `'next'`, so the agent reads it as
+soon as the tool calls it is running finish. The SDK echoes the uuids of the
+messages a turn has read in `user_message_uuids`, which is when it becomes
+`delivered`. Only a message in the running turn's mode goes in — a Talk message
+must not run with Code's permissions or the other way round; Auto is decided
+first, by the router — and order is kept: whatever cannot go in waits for a turn
+of its own after this one (the drain, as before), and so does everything sent
+after it. A message the SDK had not read when the turn's result arrived is still
+in its queue and gets a turn of its own in the same run: the worker records the
+turn before it as `drained` and starts this one's turn record (`promote`).
+
+Stop stops everything. A handed-in message the agent had read stays
+`delivered` (the SDK's interrupt receipt says which); one it had not is marked
+`unread`, and so is anything still waiting behind the turn — none of it runs on
+its own, and the operator's next message is what starts the session again. Any
+other ending (a failure, a killed process, a worker that died — see the
+reconciler) hands an unread message back as `pending`, to run after, since the
+agent never saw it: on failure the queue is still deliberately *not* drained,
+because replaying the same failure against every waiting message helps nobody.
+
+Files and Jira tasks belong to the session the moment they are attached, so they
+can arrive mid-turn too. Every turn is granted the session's uploads directory,
+files or not (`optionsFor`; `attachmentsHook` keeps reads inside it), and the
+worker's per-turn hooks (`features/sessions/turn-relay.ts`) tell each agent what
+changed at its next tool call: a `PostToolUse` (and `PostToolUseFailure`) hook's
+`additionalContext` lands in the conversation of the agent whose tool call fired
+it — the lead agent or a subagent, told apart by `agent_id` — and `SubagentStart`
+does the same for a subagent as it starts. An agent hears of files added during
+the turn, of files it knew about that were removed, and (subagents only) of the
+messages the operator sent the lead agent meanwhile. Once the lead agent has been
+told about a file it is stamped `announcedSeq`, so the next turn does not
+announce it again; a file that arrives while no turn runs is announced by the
+next turn's prompt, as before.
 
 ### Agent modes: Code, Talk and Auto
 
@@ -1692,9 +1718,10 @@ once and shared; each project picks one, or none, plus a scope: Jira project key
 and an optional extra JQL filter. In a session's composer the person picks Jira
 tasks, and each one is fetched, written as Markdown, and **saved into the session
 as a file** (`AB-1234.md`) through the ordinary upload path (`storeFile` in
-`features/attachments/service.ts`). That is the whole design: the task is then
-announced to the agent on the next message, shown as a chip in the history, and
-kept on disk for the session, with no mechanism of its own. Jira's own attachments
+`features/attachments/service.ts`). That is the whole design: the task then
+belongs to the session like any file — told to the agents of a running turn at
+their next tool call, or announced by the next turn, listed in the session's
+"Used in this session" panel, and kept on disk — with no mechanism of its own. Jira's own attachments
 and images are listed in the document but not downloaded. The agent can also read
 and change Jira itself, through tools of its own: see
 [The agent's Jira work](#the-agents-jira-work) below.
@@ -1726,22 +1753,15 @@ and change Jira itself, through tools of its own: see
 - **The document is stable.** It holds nothing that changes unless the issue does (no
   fetch time), so attaching an unchanged task again produces the same bytes, which the
   upload path already dedupes by checksum: the same file comes back, with
-  `alreadyInSession` true once a turn has announced it.
-- **Sending a task with no message** is allowed when something is waiting to go with it
-  (`requireSomethingToSend` in `features/sessions/service.ts`). In Auto mode the router
-  reads the message plus a line naming what was attached (`features/sessions/router-note.ts`),
-  since it sees only text.
-- **What is waiting** is one definition, `waiting` on every file the API returns
-  (`features/attachments/waiting.ts`), so the web composer, the Telegram bot and the
-  empty-send check cannot disagree: the file is ready, not deleted, no turn has announced
-  it, and no message that was sent and is still queued is newer than it (the worker links
-  every unannounced file to the message whose turn it starts, so such a file belongs to
-  that message, not to the next one). It is computed in SQL, to the microsecond, as a
-  `NOT EXISTS` over the session's pending prompts. A client does not poll for it: a
-  `files` session event (no payload; refetch `GET /sessions/{id}/files`) is published when
-  a file is added or deleted, when a message is sent that takes waiting files, when a turn
-  links them to its message or gives them back after failing, and when the attachments GC
-  marks a file missing.
+  `alreadyInSession` true — the task is in the session already, whoever attached it.
+- **A message is never empty.** Files and tasks are not carried by messages, so there is
+  nothing to send without text; `sendMessage` refuses a blank one. In Auto mode the router
+  reads the message plus a line naming what its turn announces
+  (`features/sessions/router-note.ts`), since it sees only text.
+- **The session's files** are every non-deleted file `GET /sessions/{id}/files` returns.
+  A client does not poll for them: a `files` session event (no payload) is published when
+  a file is added or deleted, and when the attachments GC marks one missing (or finds it
+  again).
 - **Trying it without Jira.** `tests/jira-fake.ts` is a small fake Jira Cloud; serve its
   `handle` with `Bun.serve` (the file's header has the one-liner) and add a connection
   with site address `http://127.0.0.1:<port>`, email `ann@example.com` and token
@@ -1793,8 +1813,8 @@ suggestion.
   token as bad; a 400, 409 or 422 comes back as a 400 with Jira's reasons, field names
   included, so the agent can fix the call.
 - **The session's copy.** Every task the agent opens, creates or changes is fetched
-  again and stored as `AB-1234.md` already announced (`announcedSeq` set), so it never
-  waits in the tray. The row's `turnId` puts its card under the turn that made it
+  again and stored as `AB-1234.md` already announced (`announcedSeq` set), so neither the
+  next turn nor the mid-turn relay announces it back as news. The row's `turnId` puts its card under the turn that made it
   (`GET /sessions/{id}/jira/actions`, refreshed on the `jira_actions` session event).
 - **What the agent is told.** A `<jira>` block after the system prompt's dynamic
   boundary (`agent-prompt.ts`): the site and keys, the rules, the team's
@@ -1824,18 +1844,16 @@ way (404 for an unknown session, 400 for a body that is not 1 to 20 uuids). The 
 separate process that already follows the session channel, so the event is how it hears.
 
 - **The confirmation.** On `telegram_attached` the bot posts one message in every topic
-  of the session: "Waiting to go with your next message", then one line per file, a Jira
-  task as `**AB-1234** · summary (Status)` and any other file as its name, capped at ten
-  lines and "+N more". The list is read again (`listFiles`, each file's `waiting`), not
-  taken from the event, so it is what the next message will carry; when nothing waits any
-  more (the user already sent) nothing is posted. It has one **Send now** button
-  (`sn:<topic id>`).
-- **Send now** sends a message with no text in the topic's mode, which takes only what is
-  waiting. The toast says "Sent" and the button is removed. A 400 (nothing is waiting: it
-  was already sent, from here or from the app) says so in a toast and removes the button;
-  anything else is the generic failure toast and leaves the button.
+  of the session: "Attached to this session — the agent can use them right away", then
+  one line per file the event names, a Jira task as `**AB-1234** · summary (Status)` and
+  any other file as its name, capped at ten lines and "+N more". The files are read again
+  (`listFiles`) for their names, so one removed in the meantime is left out; when none is
+  left, nothing is posted. There is nothing to press: the files are the session's already.
+- **An old Send now button** (`sn:<topic id>`, from when attachments waited for the next
+  message) still answers: a toast saying attachments go straight to the session now, and
+  the button is removed. It sends nothing.
 - **`/task`** in a topic answers with a button that opens the picker for that topic's
-  session, and lists what already waits. A project with no Jira connection is told to set
+  session, and lists the Jira tasks the session already has. A project with no Jira connection is told to set
   one up (project Settings → Jira); with no public address set (System → Telegram) it is
   told that instead, since a Mini App needs one. It is topic-only, so it is not in
   Telegram's command menu, only in `/help`.

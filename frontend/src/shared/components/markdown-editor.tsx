@@ -246,7 +246,7 @@ export function MarkdownEditor({
       // file as text and inserting it) never runs, but only via
       // `preventDefault()` — returning `true` here never calls
       // `stopPropagation()`, so the same event still bubbles to the
-      // composer footer's own `onDrop`, which is the tray's actual attach
+      // composer footer's own `onDrop`, which is the actual attach
       // path for a dropped file.
       drop: (event) => Array.from(event.dataTransfer?.files ?? []).length > 0,
     }),
