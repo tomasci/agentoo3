@@ -835,6 +835,9 @@ function attribution(
  * its one announcement was spent on a turn the model never saw costs the
  * feature (see attachments-announcement.test.ts's "a file announced on a
  * turn that died" for the incident this exists for).
+ *
+ * The same for a message handed into a running turn, which stamps the files it
+ * names with its own seq: when it goes unread, they go back with it.
  */
 async function unstampAnnouncement(sessionId: string, seq: number): Promise<void> {
   await db
@@ -870,6 +873,24 @@ async function relayFiles(sessionId: string): Promise<RelayFile[]> {
       ),
     )
   return rows.map((row) => ({ file: toManifestFile(row), announcedSeq: row.announcedSeq }))
+}
+
+/** The session's ready files no turn or message has told the lead agent about
+ * yet, oldest first — what a message handed into a running turn names. */
+async function unannouncedFiles(sessionId: string): Promise<ManifestFile[]> {
+  const rows = await db
+    .select()
+    .from(sessionFiles)
+    .where(
+      and(
+        eq(sessionFiles.sessionId, sessionId),
+        isNull(sessionFiles.deletedAt),
+        eq(sessionFiles.status, 'ready'),
+        isNull(sessionFiles.announcedSeq),
+      ),
+    )
+    .orderBy(sessionFiles.createdAt, sessionFiles.id)
+  return rows.map(toManifestFile)
 }
 
 /** The lead agent has been told about these mid-turn: the next turn must not
@@ -1343,10 +1364,12 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
         // Decided now rather than when its own turn would have started, since
         // the decision is what says whether it can go into this one. Recorded
         // on the message, so a message that cannot is not asked about again.
+        // The router reads the files the message will name, as it does for a
+        // turn's first prompt: "here it is" with a file is a request to look.
         const decision = await resolveAutoMode({
           sessionId,
           promptId: next.id,
-          text: routerMessage(textOf(next.payload), []),
+          text: routerMessage(textOf(next.payload), await unannouncedFiles(sessionId)),
           signal: abortController.signal,
         })
         if (abortController.signal.aborted) return
@@ -1355,15 +1378,40 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       }
       if (nextMode !== mode || !accepting || interrupted) return
 
-      const [taken] = await db
-        .update(messages)
-        .set({ pending: false, delivery: 'steering', steeredIntoId: turn.id })
-        .where(and(eq(messages.id, next.id), eq(messages.pending, true)))
-        .returning({ id: messages.id, seq: messages.seq, payload: messages.payload })
-      if (!taken) continue
+      // The message, and the files the lead agent has not been told about yet,
+      // claimed together: the files go with it, named in front of its text the
+      // way a turn's first prompt names them, so "here is the file" and the
+      // file reach the agent as one. Stamped with this message's own seq, so
+      // every way it can go unread (Stop, a failure, a dead worker) can give
+      // exactly these back for the next message to name.
+      const claim = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(messages)
+          .set({ pending: false, delivery: 'steering', steeredIntoId: turn.id })
+          .where(and(eq(messages.id, next.id), eq(messages.pending, true)))
+          .returning({ id: messages.id, seq: messages.seq, payload: messages.payload })
+        if (!row) return null
+        const files = await tx
+          .update(sessionFiles)
+          .set({ announcedSeq: row.seq })
+          .where(
+            and(
+              eq(sessionFiles.sessionId, sessionId),
+              isNull(sessionFiles.deletedAt),
+              eq(sessionFiles.status, 'ready'),
+              isNull(sessionFiles.announcedSeq),
+            ),
+          )
+          .returning()
+        return { taken: row, files: files.map(toManifestFile) }
+      })
+      if (!claim) continue
+      const { taken, files } = claim
       if (!accepting || interrupted || input.closed) {
         // The turn ended while this was being claimed: it waits for a turn of
-        // its own, as if it had arrived a moment later.
+        // its own, as if it had arrived a moment later — and that turn's
+        // prompt names its files.
+        await unstampAnnouncement(sessionId, taken.seq)
         await db
           .update(messages)
           .set({ pending: true, delivery: null, steeredIntoId: null })
@@ -1374,12 +1422,16 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       const text = textOf(taken.payload)
       // Talk's instruction goes with every Talk message, this one included:
       // it says "this message only", and this is a new message.
-      const sent = userMessage(composeTurnPrompt({ announcement: '', text, mode }), {
+      const announcement = announcementFor(sessionUploadsDir(sessionId), files)
+      const sent = userMessage(composeTurnPrompt({ announcement, text, mode }), {
         human: true,
         priority: 'next',
       })
       unread.set(sent.uuid as string, { id: taken.id, seq: taken.seq })
       input.push(sent)
+      // The lead agent hears of these files in the message itself; the relay
+      // must not tell it again. Subagents still hear of them from the relay.
+      relay.toldLead(files)
       relay.relay(text)
       await republishPrompt(sessionId, taken.id)
       logger.info(`Session ${sessionId}: handed message ${taken.id} to the running turn`)
@@ -1452,6 +1504,9 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
    * exactly as if they had been sent a moment later. */
   async function returnUnread(): Promise<void> {
     for (const entry of unread.values()) {
+      // The files it named go back too: the next message to reach the agent
+      // names them again.
+      await unstampAnnouncement(sessionId, entry.seq)
       await db
         .update(messages)
         .set({ pending: true, delivery: null, steeredIntoId: null })
@@ -1472,6 +1527,9 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
     try {
       for (const [uuid, entry] of unread) {
         const read = stillQueued !== undefined && !stillQueued.has(uuid)
+        // A message the agent never read never told it about its files: they
+        // are named again by the next message that reaches it.
+        if (!read) await unstampAnnouncement(sessionId, entry.seq)
         await db
           .update(messages)
           .set({ delivery: read ? 'delivered' : 'unread' })

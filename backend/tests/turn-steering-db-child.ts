@@ -236,6 +236,31 @@ const rowsOf = (sessionId: string) =>
 const textOf = (m: SDKUserMessage) =>
   typeof m.message.content === 'string' ? m.message.content : JSON.stringify(m.message.content)
 
+const body = (text: string) => new Response(text).body as ReadableStream<Uint8Array>
+
+/** Run one of the turn's hooks the way the SDK would, for the lead agent or,
+ * with `agent`, for that subagent; what it adds to the agent's context. */
+async function fireHook(hooks: Hooks, event: HookEvent, agent?: string): Promise<string> {
+  const hook = hooks[event]?.[0]?.hooks[0]
+  if (!hook) return ''
+  const out = (await hook(
+    {
+      hook_event_name: event,
+      session_id: 'sdk-1',
+      transcript_path: '/tmp/t',
+      cwd: '/tmp',
+      ...(agent && { agent_id: agent, agent_type: 'agentoo:backend-dev' }),
+      tool_name: 'Read',
+      tool_input: {},
+      tool_response: {},
+      tool_use_id: 'toolu_1',
+    } as never,
+    'toolu_1',
+    { signal: new AbortController().signal },
+  )) as { hookSpecificOutput?: { additionalContext?: string } }
+  return out.hookSpecificOutput?.additionalContext ?? ''
+}
+
 /** The deliveries the stream announced for one prompt, in order. */
 const deliveriesOf = (id: string) =>
   published
@@ -481,6 +506,66 @@ async function main() {
       nextPrompt,
       fileNamed: 'trace.log',
     }
+  }
+
+  // --- a message sent mid-turn names the files attached since the agent last heard -------
+  {
+    const { sessionId } = await queuedTurn('look at the logs')
+    let pushedText = ''
+    let messageId = ''
+    let fileId = ''
+    const after: Record<string, string> = {}
+    behaviour = async function* ({ input, hooks }) {
+      const first = (await input.next()).value as SDKUserMessage
+      yield toolCall('t1')
+      await fireHook(hooks, 'SubagentStart', 'sub-1')
+      // Attached, and then the message about it — before any tool call ends.
+      fileId = (await uploadFile(sessionId, 'crash.log', body('boom\n'), 'text/plain', undefined)).id
+      messageId = (await sendMessage(sessionId, 'here is the crash log')).id
+      const pushed = (await input.next()).value as SDKUserMessage
+      pushedText = textOf(pushed)
+      after.lead = await fireHook(hooks, 'PostToolUse')
+      after.sub = await fireHook(hooks, 'PostToolUse', 'sub-1')
+      yield toolAnswer('t1')
+      yield done([first.uuid as string, pushed.uuid as string])
+    }
+    await runTurn({ sessionId })
+    const [file] = await db.select().from(sessionFiles).where(eq(sessionFiles.id, fileId))
+    const message = await rowOf(messageId)
+    facts.messageNamesFiles = {
+      pushedText,
+      stampedWithMessage: file?.announcedSeq === message.seq,
+      after,
+      delivery: message.delivery,
+    }
+  }
+
+  // --- a message Stop left unread gives its files back, for the next message to name -----
+  {
+    const { sessionId } = await queuedTurn('long job')
+    let fileId = ''
+    behaviour = async function* ({ input, aborted }) {
+      await input.next()
+      yield toolCall('t1')
+      fileId = (await uploadFile(sessionId, 'spec.md', body('# spec\n'), 'text/markdown', undefined)).id
+      await sendMessage(sessionId, 'follow the spec')
+      const pushed = (await input.next()).value as SDKUserMessage
+      receipt = { still_queued: [pushed.uuid as string] }
+      await interruptSession(sessionId)
+      await aborted()
+      throw new Error('Claude Code process aborted by user')
+    }
+    await runTurn({ sessionId })
+    receipt = undefined
+    const [file] = await db.select().from(sessionFiles).where(eq(sessionFiles.id, fileId))
+    let nextPrompt = ''
+    await sendMessage(sessionId, 'try again')
+    behaviour = async function* ({ input }) {
+      nextPrompt = textOf((await input.next()).value as SDKUserMessage)
+      yield done()
+    }
+    await runTurn({ sessionId })
+    facts.stopGivesFilesBack = { announcedAfterStop: file?.announcedSeq ?? null, nextPrompt }
   }
 
   // --- a file removed mid-turn is said to be gone ------------------------------------------

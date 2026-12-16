@@ -270,3 +270,16 @@ test('a Jira copy that arrives mid-turn is named as the task', async () => {
   expect(notice).toContain('Jira task AB-7 "Login fails"')
   expect(notice).toContain('Jira task files are copies of issues the user attached')
 })
+
+test('a file a message named is not told to the lead agent again, but subagents still hear of it', async () => {
+  const s = setup()
+  const crash = file('b', 'crash.log')
+  // The worker claimed it with the message, stamping it before this relay ever
+  // read it: the stamp must not make it look like the agent's own work.
+  s.add({ file: crash, announcedSeq: 12 })
+  s.relay.toldLead([crash])
+
+  expect(await s.relay.noticeFor('main')).toBe('')
+  expect(await s.relay.noticeFor('agent-1')).toContain('crash.log')
+  expect(s.announced).toEqual([])
+})

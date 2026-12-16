@@ -114,6 +114,24 @@ export class TurnRelay {
     this.relays.push(text)
   }
 
+  /**
+   * The lead agent was told about these files another way: a message handed
+   * into the turn named them (session-run.worker.ts), so no note repeats them
+   * to it. They are the operator's, whatever their stamp says by the time this
+   * relay first reads them — a stamp it did not write must not make them look
+   * like the agent's own work — so subagents still hear of them.
+   */
+  toldLead(files: readonly ManifestFile[]): void {
+    const lead = this.views.get(MAIN)
+    for (const file of files) {
+      this.known.set(file.id, file)
+      if (!this.baseline.has(file.id) && !this.agentMade.has(file.id)) {
+        this.fromOperator.add(file.id)
+      }
+      lead?.added.add(file.id)
+    }
+  }
+
   hooks(): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     const afterTool =
       (event: 'PostToolUse' | 'PostToolUseFailure'): HookCallback =>

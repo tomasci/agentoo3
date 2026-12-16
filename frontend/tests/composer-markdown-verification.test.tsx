@@ -956,7 +956,7 @@ describe('SessionPage', () => {
     expect((sends[0]?.body as { text: string }).text === typed).toBe(true)
   })
 
-  test('Enter while an upload is still pending sends the text all the same: the file is in the session, not part of the message', async () => {
+  test('Enter while an upload is still pending holds the message until the file has landed, then sends just the text', async () => {
     await show('s-upload')
     const ev = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(ev, 'clipboardData', {
@@ -967,13 +967,36 @@ describe('SessionPage', () => {
     })
     await settle()
     expect(uploadCalls).toHaveLength(1)
-    await dispatchTyping('do not wait for it')
+    await dispatchTyping('here is the file')
     expect(sendButton()?.disabled).toBe(false)
     await pressKey({ key: 'Enter' })
     await settle()
-    expect(sends).toHaveLength(1)
-    // Text and mode only: no file ids ride along, and none are asked for.
-    expect(sends[0]?.body).toEqual({ text: 'do not wait for it', mode: 'auto' })
+    // Held: the box is cleared and says why it is waiting, but nothing has
+    // gone out — the agent is told about the file in front of this message,
+    // so the file has to be in the session first.
+    expect(sends).toHaveLength(0)
     expect(doc()).toBe('')
+    expect(container?.textContent).toContain('sessions.steering.waitingForAttaches')
+
+    await act(async () => {
+      uploadCalls[0]?.resolve({
+        id: 'f1',
+        sessionId: 's-upload',
+        originalFilename: 'a.txt',
+        mimeType: 'text/plain',
+        sizeBytes: 1,
+        checksum: '0'.repeat(64),
+        status: 'ready',
+        lineCount: 1,
+        pageCount: null,
+        origin: null,
+        createdAt: T,
+      })
+    })
+    await settle()
+    expect(sends).toHaveLength(1)
+    // Text and mode only: no file ids ride along — the server names the files.
+    expect(sends[0]?.body).toEqual({ text: 'here is the file', mode: 'auto' })
+    expect(container?.textContent).not.toContain('sessions.steering.waitingForAttaches')
   })
 })

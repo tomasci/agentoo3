@@ -202,3 +202,27 @@ dbTest('a file removed mid-turn is said to be gone to an agent that knew it', ()
   expect(f.notice).toContain('[attachments removed]')
   expect(f.notice).toContain('kept.md')
 })
+
+dbTest('a message sent mid-turn names the files attached since the agent last heard, before its text', () => {
+  const f = fact('messageNamesFiles')
+  expect(f.pushedText).toStartWith('[attachments added] 1 file is now available')
+  expect(f.pushedText).toContain('crash.log')
+  expect(f.pushedText.endsWith('here is the crash log')).toBe(true)
+  expect(f.delivery).toBe('delivered')
+  // Marked with the message that named it, so it is not announced again.
+  expect(f.stampedWithMessage).toBe(true)
+})
+
+dbTest('the lead agent is not told twice; a subagent still hears of the file', () => {
+  const f = fact('messageNamesFiles')
+  expect(f.after.lead).toBe('')
+  expect(f.after.sub).toContain('crash.log')
+  expect(f.after.sub).toContain('here is the crash log')
+})
+
+dbTest('a message Stop left unread gives its files back, and the next message names them', () => {
+  const f = fact('stopGivesFilesBack')
+  expect(f.announcedAfterStop).toBeNull()
+  expect(f.nextPrompt).toContain('spec.md')
+  expect(f.nextPrompt.endsWith('try again')).toBe(true)
+})

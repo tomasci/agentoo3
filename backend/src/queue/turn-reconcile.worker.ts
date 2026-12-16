@@ -44,7 +44,7 @@ import { Worker } from 'bullmq'
 import { and, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
-import { messages, sessions } from '@/db/schema'
+import { messages, sessionFiles, sessions } from '@/db/schema'
 import { reconcileOrphanedIdeaRuns } from '@/features/ideas/run-close'
 import { reconcileStaleLearningRuns } from '@/features/learning/stale'
 import { publishSessionEvent } from '@/lib/events'
@@ -119,12 +119,29 @@ export async function reconcileStrandedTurns(now: Date = new Date()): Promise<nu
     if (!rendered) continue
     // Messages handed to that turn and never read go back to waiting, as they
     // would have on any other ending but Stop (see returnUnread in
-    // session-run.worker.ts): the agent never saw them. The pass below then
-    // records them as abandoned like any other pending prompt of an idle session.
-    await db
+    // session-run.worker.ts): the agent never saw them. So do the files they
+    // named, stamped with their own seqs, for the next message to name. The
+    // pass below then records them as abandoned like any other pending prompt
+    // of an idle session.
+    const handedIn = await db
       .update(messages)
       .set({ pending: true, delivery: null, steeredIntoId: null })
       .where(and(eq(messages.sessionId, row.sessionId), eq(messages.delivery, 'steering')))
+      .returning({ seq: messages.seq })
+    if (handedIn.length > 0) {
+      await db
+        .update(sessionFiles)
+        .set({ announcedSeq: null })
+        .where(
+          and(
+            eq(sessionFiles.sessionId, row.sessionId),
+            inArray(
+              sessionFiles.announcedSeq,
+              handedIn.map((m) => m.seq),
+            ),
+          ),
+        )
+    }
     const lastError = sanitizeForDb(detail)
     await db
       .update(sessions)

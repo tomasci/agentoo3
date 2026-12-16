@@ -33,7 +33,7 @@ import { Spinner } from '@/shared/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 import { useCompactSession } from '../hooks/use-compact-session'
 import { useSessionDraft } from '../hooks/use-session-draft'
-import { useAttachmentUploads, useSessionFiles } from '../hooks/use-session-files'
+import { attachesSettled, useAttachmentUploads, useSessionFiles } from '../hooks/use-session-files'
 import { useSessionStream } from '../hooks/use-session-stream'
 import {
   useDeleteSession,
@@ -262,6 +262,18 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   const [turnMode, setTurnMode] = useTurnMode(sessionId)
 
   const [error, setError] = useState<string | null>(null)
+  // Messages sent while something was still being attached, held until it has
+  // landed (see `submit`). A count, not a flag: two sends can be held at once.
+  const [heldForAttaches, setHeldForAttaches] = useState(0)
+  // Whether this page is still on screen, for a held send that lands after the
+  // reader moved on: its failure then has nowhere to show but a toast.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   // Guards `requestOlder` against re-entry — not only while the fetch itself
@@ -742,21 +754,40 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
     // decided by the backend when the message's turn starts, never guessed
     // here. The text itself is never touched: what the agent is told about a
     // Talk turn is the backend's to add.
-    send.mutate(
-      {
-        path: { id: sessionId },
-        body: turnMode === 'code' ? { text: value } : { text: value, mode: turnMode },
-      },
-      {
-        onError: (e) => {
-          // Hand the text back rather than losing it, but only into a box still
-          // empty: by now the next prompt may already be part-typed, and
-          // restoring over that would repeat the bug this replaced.
-          draft.setText((current) => (current === '' ? value : current))
-          setError(apiErrorMessage(e, t('sessions.sendFailed')))
-        },
-      },
-    )
+    const body = turnMode === 'code' ? { text: value } : { text: value, mode: turnMode }
+    // `mutateAsync` and a catch, not `mutate`'s per-call `onError`: a held
+    // send can land after this page unmounted, and per-call callbacks only
+    // fire for a mounted observer — its failure would vanish.
+    const deliver = () =>
+      send.mutateAsync({ path: { id: sessionId }, body }).catch((e: unknown) => {
+        if (!mounted.current) {
+          toast.add({
+            title: t('sessions.sendFailed'),
+            description: apiErrorMessage(e, ''),
+            type: 'error',
+          })
+          return
+        }
+        // Hand the text back rather than losing it, but only into a box still
+        // empty: by now the next prompt may already be part-typed, and
+        // restoring over that would repeat the bug this replaced.
+        draft.setText((current) => (current === '' ? value : current))
+        setError(apiErrorMessage(e, t('sessions.sendFailed')))
+      })
+    if (!uploads.uploads.some((u) => u.status === 'uploading')) {
+      void deliver()
+      return
+    }
+    // Something is still being attached: the message waits for it to land, so
+    // it goes out once the file is in the session and the agent is told about
+    // the file in front of this very message — "here it is" and the file
+    // arrive together. Waits for the attach to end however it ends: a failed
+    // or cancelled one is simply not there to name.
+    setHeldForAttaches((n) => n + 1)
+    void attachesSettled(sessionId).then(() => {
+      if (mounted.current) setHeldForAttaches((n) => Math.max(n - 1, 0))
+      return deliver()
+    })
   }
 
   // "Run as Code" under a message Auto ran as Talk: the same text, sent again
@@ -884,6 +915,7 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
   // messages are already waiting behind the turn, which since steering are only
   // the ones of a different mode.
   const queueLine = [
+    heldForAttaches > 0 && t('sessions.steering.waitingForAttaches'),
     busy && t(BUSY_NOTE_KEY[busyNote(turnMode, runningMode)]),
     data.pendingPrompts > 0 && t('sessions.pendingPrompts', { count: data.pendingPrompts }),
   ]
@@ -1235,7 +1267,7 @@ export function SessionPage({ sessionId }: { projectId: string; sessionId: strin
         onModeChange={setComposerMode}
         turnMode={turnMode}
         onTurnModeChange={setTurnMode}
-        sending={send.isPending}
+        sending={send.isPending || heldForAttaches > 0}
         canSend={!send.isPending && draft.text.trim().length > 0}
         canStop={busy}
         stopping={interrupt.isPending}
