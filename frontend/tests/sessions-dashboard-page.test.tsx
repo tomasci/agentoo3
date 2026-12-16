@@ -68,6 +68,7 @@ const row = (overrides: Partial<OverviewSession> = {}): OverviewSession => ({
   pendingPrompts: 0,
   settledAt: null,
   seenAt: null,
+  flaggedAt: null,
   unchecked: false,
   createdAt: '2026-09-01T00:00:00.000Z',
   updatedAt: T_UPDATED,

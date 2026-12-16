@@ -78,6 +78,7 @@ const session = (overrides: Partial<Session> = {}): Session => ({
   createdAt: T,
   updatedAt: T,
   lastMessageAt: null,
+  flaggedAt: null,
   ...overrides,
 })
 
@@ -776,11 +777,12 @@ test('a ready project: submit enabled, no finish-setup note', async () => {
 
 // --- 2. the sessions table -------------------------------------------------
 
-test('exactly four columns: Title, Last updated, Status and an unlabelled actions column', async () => {
+test('exactly five columns: the flag, Title, Last updated, Status and an unlabelled actions column', async () => {
   sessions = [session()]
   await mount()
-  expect(headerTexts()).toEqual(['Title', 'Last updated', 'Status', ''])
-  for (const row of bodyRows()) expect(row.querySelectorAll('td').length).toBe(4)
+  // The flag column's header is visually hidden but still read out.
+  expect(headerTexts()).toEqual(['Flag', 'Title', 'Last updated', 'Status', ''])
+  for (const row of bodyRows()) expect(row.querySelectorAll('td').length).toBe(5)
 })
 
 test('none of the old card fields reach the list', async () => {
@@ -846,7 +848,7 @@ test('the Last updated column carries date and time for older sessions, and diff
   ]
   await mount()
   const dateOf = Object.fromEntries(
-    bodyRows().map((r) => [r.querySelector('td a')?.textContent, cellTexts(r)[1] ?? '']),
+    bodyRows().map((r) => [r.querySelector('td a')?.textContent, cellTexts(r)[2] ?? '']),
   )
   // Locale-independent: each carries its year, and two instants on the same
   // day (time differs) and a year apart (date differs) never render alike.
@@ -866,7 +868,7 @@ for (const createdAt of ['', 'not-a-date']) {
     sessions = [session({ createdAt })]
     await mount()
     expect(main().textContent).not.toContain('Invalid Date')
-    expect(cellTexts(bodyRows()[0] as HTMLElement)[1]).toBe('')
+    expect(cellTexts(bodyRows()[0] as HTMLElement)[2]).toBe('')
   })
 }
 
@@ -874,7 +876,7 @@ test('the Status column shows the translated status for every status', async () 
   const statuses = ['idle', 'queued', 'running', 'interrupted', 'completed', 'failed'] as const
   sessions = statuses.map((status, i) => session({ id: `s${i}`, title: `T${i}`, status }))
   await mount()
-  expect(bodyRows().map((r) => cellTexts(r)[2])).toEqual([
+  expect(bodyRows().map((r) => cellTexts(r)[3])).toEqual([
     'Idle',
     'Queued',
     'Running',

@@ -29,6 +29,7 @@ import {
   recentTurns,
   sendMessage,
   sessionExportFileName,
+  setSessionFlag,
   updateSession,
 } from './service'
 
@@ -176,6 +177,40 @@ sessionsRouter.openapi(
     },
   }),
   async (c) => c.json(await markSessionSeen(c.req.valid('param').id), 200),
+)
+
+sessionsRouter.openapi(
+  createRoute({
+    method: 'put',
+    path: '/sessions/{id}/flag',
+    tags: ['sessions'],
+    summary: 'Flag a session',
+    description:
+      'Sets flaggedAt; idempotent — flagging an already flagged session keeps its original ' +
+      'flaggedAt. Like /seen, leaves updatedAt alone: a flag is not activity in the session.',
+    request: { params: idParam },
+    responses: {
+      200: json(sessionSchema, 'Flagged'),
+      404: json(errorSchema, 'Not found'),
+    },
+  }),
+  async (c) => c.json(await setSessionFlag(c.req.valid('param').id, true), 200),
+)
+
+sessionsRouter.openapi(
+  createRoute({
+    method: 'delete',
+    path: '/sessions/{id}/flag',
+    tags: ['sessions'],
+    summary: 'Remove the flag from a session',
+    description: 'Clears flaggedAt; idempotent. Leaves updatedAt alone.',
+    request: { params: idParam },
+    responses: {
+      200: json(sessionSchema, 'Unflagged'),
+      404: json(errorSchema, 'Not found'),
+    },
+  }),
+  async (c) => c.json(await setSessionFlag(c.req.valid('param').id, false), 200),
 )
 
 sessionsRouter.openapi(

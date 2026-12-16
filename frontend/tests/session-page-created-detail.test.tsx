@@ -66,6 +66,7 @@ const session = (overrides: Partial<SessionDto> = {}): SessionDto => ({
   pendingPrompts: 0,
   settledAt: null,
   seenAt: null,
+  flaggedAt: null,
   unchecked: false,
   automationId: null,
   createdAt: CREATED,

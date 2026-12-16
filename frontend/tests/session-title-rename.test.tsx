@@ -90,6 +90,7 @@ const session = (overrides: Partial<SessionDto> = {}): SessionDto => ({
   lastMessageAt: null,
   settledAt: null,
   seenAt: null,
+  flaggedAt: null,
   unchecked: false,
   ...overrides,
 })

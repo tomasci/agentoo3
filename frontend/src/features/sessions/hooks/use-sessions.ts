@@ -6,7 +6,9 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
+import { deleteApiSessionsIdFlag } from '@/shared/api/generated/clients/deleteApiSessionsIdFlag'
 import { getApiSessionsIdMessages } from '@/shared/api/generated/clients/getApiSessionsIdMessages'
+import { putApiSessionsIdFlag } from '@/shared/api/generated/clients/putApiSessionsIdFlag'
 import { deleteApiSessionsIdMutationOptions } from '@/shared/api/generated/hooks/useDeleteApiSessionsId'
 import { getApiNotificationsQueryKey } from '@/shared/api/generated/hooks/useGetApiNotifications'
 import {
@@ -113,6 +115,61 @@ export function useUpdateSession() {
       // titles of their own, from responses this one knows nothing about.
       void queryClient.invalidateQueries({ queryKey: getApiSessionsOverviewQueryKey() })
       void queryClient.invalidateQueries({ queryKey: getApiNotificationsQueryKey() })
+    },
+  })
+}
+
+/**
+ * Flags or unflags a session (`PUT` / `DELETE /sessions/{id}/flag`).
+ *
+ * Optimistic on the project's list, because the flag is the only feedback a
+ * click gets: without it the icon would sit in its hover state for the whole
+ * round trip. A failure puts back only that row's own flag rather than a
+ * whole-list snapshot, so it cannot undo another row's toggle.
+ *
+ * One `scope` per project runs these in order: two quick clicks on one row
+ * send PUT then DELETE, and in parallel the DELETE could land first and leave
+ * the server flagged under an unflagged icon. Only the last flag request still
+ * out writes its answer, rolls back or refetches: an earlier one's answer is
+ * already superseded by the later click's optimistic state, and writing it
+ * would flicker the row back until the later request lands.
+ */
+export function useSetSessionFlag(projectId: string) {
+  const queryClient = useQueryClient()
+  const listKey = getApiProjectsIdSessionsQueryKey({ path: { id: projectId } })
+  const mutationKey = ['session-flag', projectId]
+  // Read inside this mutation's own callbacks, where it still counts as
+  // pending itself — so 1 means nothing newer is queued behind it.
+  const isLast = () => queryClient.isMutating({ mutationKey }) === 1
+  const patchRow = (id: string, flaggedAt: (current: string | null) => string | null) =>
+    queryClient.setQueryData<Session[]>(listKey, (list) =>
+      list?.map((s) => (s.id === id ? { ...s, flaggedAt: flaggedAt(s.flaggedAt) } : s)),
+    )
+  return useMutation({
+    mutationKey,
+    scope: { id: `session-flag:${projectId}` },
+    mutationFn: async ({ id, flagged }: { id: string; flagged: boolean }) => {
+      const { data } = flagged
+        ? await putApiSessionsIdFlag({ path: { id }, throwOnError: true })
+        : await deleteApiSessionsIdFlag({ path: { id }, throwOnError: true })
+      return data
+    },
+    onMutate: async ({ id, flagged }) => {
+      await queryClient.cancelQueries({ queryKey: listKey })
+      const before =
+        queryClient.getQueryData<Session[]>(listKey)?.find((s) => s.id === id)?.flaggedAt ?? null
+      patchRow(id, (current) => (flagged ? (current ?? new Date().toISOString()) : null))
+      return { before }
+    },
+    onError: (_error, { id }, context) => {
+      if (context && isLast()) patchRow(id, () => context.before)
+    },
+    onSuccess: (data) => {
+      if (isLast()) patchRow(data.id, () => data.flaggedAt)
+      queryClient.setQueryData(getApiSessionsIdQueryKey({ path: { id: data.id } }), data)
+    },
+    onSettled: () => {
+      if (isLast()) void queryClient.invalidateQueries({ queryKey: listKey })
     },
   })
 }

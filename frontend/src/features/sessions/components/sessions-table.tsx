@@ -27,6 +27,7 @@ import {
 } from '../lib/session-groups'
 import { STATUS_TONE } from '../lib/status'
 import { RenameSessionDialog } from './rename-session-dialog'
+import { SessionFlagButton } from './session-flag-button'
 
 const columnHelper = createColumnHelper<Session>()
 
@@ -48,6 +49,15 @@ export function SessionsTable({ sessions, projectId }: { sessions: Session[]; pr
 
   const columns = useMemo(
     () => [
+      // First, where a mail client keeps its flag or star, so the flagged
+      // sessions line up down the left edge. `actions` for its `w-0`: the
+      // column is only ever as wide as the button.
+      columnHelper.display({
+        id: 'flag',
+        header: () => <span className="sr-only">{t('sessions.flag.column')}</span>,
+        meta: { role: 'actions' },
+        cell: (info) => <SessionFlagButton session={info.row.original} projectId={projectId} />,
+      }),
       // The accessor is the *displayed* title, untitled fallback included —
       // search matches what the reader sees in this column, not the raw
       // (possibly null) title underneath it. `role: 'secondary'`, not
