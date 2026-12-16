@@ -7,8 +7,8 @@
 // `runTurn` itself is already exercised at length by session-recovery.test.ts
 // and turn-outcome.test.ts; this file only has to prove *routing*, not
 // re-verify a turn's own business logic. The `'turn'` case below proves
-// routing by making the very first thing `runTurn` touches (its claim, a
-// `db.update` call) throw a marker error the instant it is reached, and
+// routing by making the very first thing `runTurn` touches (the database,
+// reading the cap its claim enforces) throw a marker error the instant it is reached, and
 // asserting dispatch's returned promise rejects with exactly that marker —
 // which could only happen if execution actually reached `runTurn`, not the
 // learning engine.
@@ -20,13 +20,13 @@ const B = new URL('../src', import.meta.url).pathname
 
 class ReachedRunTurn extends Error {}
 
-/** A `db` whose very first touch (any `.update(...)`, which is exactly what
- * `claimTurn` does first) proves `runTurn` was reached. */
-const dbThrowsOnFirstUpdate = {
-  update: () => {
-    throw new ReachedRunTurn('runTurn reached its own claim')
-  },
+/** A `db` whose very first touch proves `runTurn` was reached: a `.select`
+ * (reading max_concurrent_sessions, the first thing `runTurn` does), or the
+ * claim's own `.transaction` / `.update`, should that order ever change. */
+const reached = () => {
+  throw new ReachedRunTurn('runTurn reached its own claim')
 }
+const dbThrowsOnFirstUpdate = { select: reached, transaction: reached, update: reached }
 
 mock.module(`${B}/db/client.ts`, () => ({ db: dbThrowsOnFirstUpdate, closeDb: async () => {} }))
 

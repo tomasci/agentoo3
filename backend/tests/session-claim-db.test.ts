@@ -352,3 +352,72 @@ dbTest('a turn refused in that race is left queued, never failed or idle', () =>
   expect(outcomes).toHaveLength(2 * (f.iterations as number))
   expect(outcomes.filter((s) => s !== 'completed' && s !== 'queued')).toEqual([])
 })
+
+// --- the server-wide cap -------------------------------------------------------
+//
+// The operator's report: max_concurrent_sessions was 3 and four turns ran. The
+// cap lived only in BullMQ's global concurrency, which counts jobs in Redis's
+// `active` list. A freeze longer than BullMQ's lock made it declare all three
+// running jobs stalled and redeliver them; each redelivery found its session
+// `running`, returned, and completed, so BullMQ counted nothing while all three
+// turns carried on — and handed a fourth session its job. The claim now counts
+// `running` rows itself.
+
+dbTest('three turns running, their jobs redelivered: a fourth session does not start', () => {
+  const f = fact('capIncident')
+  expect(f.threeInside).toBe(true)
+  // The redeliveries change nothing about the turns they duplicate.
+  expect(f.afterRedelivery).toEqual(['running', 'running', 'running'])
+  expect(f.redeliveryRequeues).toBe(0)
+  // The heart of it: still three inside the SDK, not four.
+  expect(f.insideWithFourth).toBe(3)
+})
+
+dbTest('the fourth waits queued, message intact, retrying on the usual delay', () => {
+  const f = fact('capIncident')
+  expect(f.fourthWhileFull).toEqual({
+    status: 'queued',
+    pendingLeft: 1,
+    transcriptRowsAdded: 0,
+    jobs: [{ delay: 5_000 }],
+  })
+})
+
+dbTest('once a slot frees, the waiting session runs', () => {
+  const f = fact('capIncident')
+  expect(f.fourthOnceFreed).toBe('completed')
+  expect(f.fourthPendingOnceFreed).toBe(0)
+})
+
+dbTest('claims arriving at the same moment never take more slots than the cap', () => {
+  const f = fact('capBurst')
+  const cap = f.cap as number
+  const contenders = f.contenders as number
+  for (const inside of f.insideCounts as number[]) expect(inside).toBe(cap)
+  for (const running of f.runningCounts as number[]) expect(running).toBe(cap)
+  for (const queued of f.queuedCounts as number[]) expect(queued).toBe(contenders - cap)
+})
+
+dbTest('a saved cap applies to the next claim, raised or lowered, without a restart', () => {
+  // `idle` is a successful claim (nothing pending), `queued` a refused one.
+  const f = fact('capChange')
+  expect(f.atOne).toBe('queued')
+  expect(f.atTwo).toBe('idle')
+  expect(f.lowered).toBe('queued')
+  // Lowering it stops nothing that is already running.
+  expect(f.stillRunning).toBe(1)
+})
+
+dbTest('a running learning run takes one of the slots, as it does in BullMQ', () => {
+  const f = fact('capLearning')
+  expect(f.whileLearning).toBe('queued')
+  expect(f.afterLearning).toBe('idle')
+})
+
+dbTest('a turn waiting on the cap whose retry cannot be queued fails, and says why', () => {
+  const f = fact('capEnqueueFails')
+  expect(f.threw).toBe('')
+  expect(f.status).toBe('failed')
+  expect(String(f.lastError)).toStartWith('Waiting for a free session slot (limit 1)')
+  expect(f.pendingLeft).toBe(1)
+})

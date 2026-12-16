@@ -13,7 +13,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, notExists, or, sql } fro
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db/client'
 import { sanitizeForDb } from '@/db/sanitize'
-import { messages, projects, sessionFiles, sessions } from '@/db/schema'
+import { learningRuns, messages, projects, sessionFiles, sessions } from '@/db/schema'
 import { env, hasClaudeCredential } from '@/env'
 import { announcementFor, type ManifestFile } from '@/features/attachments/manifest'
 import { toManifestFile } from '@/features/attachments/service'
@@ -33,6 +33,7 @@ import {
   withCompactedContext,
 } from '@/features/sessions/turn-mode'
 import { type RelayFile, TurnRelay } from '@/features/sessions/turn-relay'
+import { getMaxConcurrentSessions } from '@/features/system/settings'
 import { publishSessionEvent, subscribeControl, type TurnOutcome } from '@/lib/events'
 import { logger } from '@/lib/logger'
 import { sessionUploadsDir } from '@/lib/paths'
@@ -240,8 +241,9 @@ export async function endTurn(
 const MAX_AUTO_CONTINUATIONS = 3
 
 /**
- * How long a turn waits before re-trying a claim blocked behind a sibling
- * non-isolated session in the same project (see the claim in `runTurn`).
+ * How long a turn waits before re-trying a claim that was refused while its
+ * session is still `queued` — blocked behind a sibling non-isolated session in
+ * the same project, or by the server-wide cap (see `claimTurn`).
  *
  * Polling rather than being woken is deliberate: nothing publishes an event
  * when the blocking session's turn ends — it might complete, fail, or be
@@ -921,6 +923,20 @@ async function republishPrompt(sessionId: string, id: string): Promise<void> {
 
 type SessionRow = typeof sessions.$inferSelect
 
+/**
+ * What a claim came to. `full` (the server-wide cap is reached) and `refused`
+ * (the row is not claimable, or a sibling holds its project's shared
+ * checkout) both leave the row untouched; `runTurn` re-reads it to tell a
+ * turn that is waiting from one somebody else already has.
+ */
+type Claim =
+  | { kind: 'claimed'; row: SessionRow }
+  | { kind: 'full'; running: number }
+  | { kind: 'refused' }
+
+/** The advisory lock every turn claim serializes on — see `claimTurn`. */
+const TURN_CLAIM_LOCK_KEY = 'sessions:turn-claim'
+
 /** The SQLSTATE Postgres reports for `FOR UPDATE NOWAIT` hitting a row someone else already has locked. */
 const LOCK_NOT_AVAILABLE = '55P03'
 
@@ -943,8 +959,8 @@ function isLockConflict(error: unknown): boolean {
 /**
  * Claim the turn. A conditional update is the mutex: whichever worker moves
  * the row out of 'queued' owns it, and a duplicate delivery finds nothing.
- * Returns the claimed row, or `undefined` if the claim was refused — by
- * another worker, or by the lock below.
+ * Returns the claimed row; `full` if the server-wide cap below is reached;
+ * or `refused` — by another worker, or by the sibling lock below.
  *
  * A project need not be a git repo — an adopted plain folder is a supported
  * case (project-setup.worker.ts's `isRepo` check) — and such a project's
@@ -985,13 +1001,37 @@ function isLockConflict(error: unknown): boolean {
  * Both subqueries correlate against `sessions` itself — the row this UPDATE
  * is about to touch — rather than taking the project id as a separate
  * parameter, because the project row has not been loaded yet at this point in
- * the turn and this avoids a round trip just to fetch it. That also keeps the
- * whole claim to the one statement it always was: no explicit transaction, no
- * separate read before it:  the lock and the update it guards have to be one
- * atomic statement anyway for the lock to mean anything, and Postgres already
- * treats a single statement as its own transaction.
+ * the turn and this avoids a round trip just to fetch it. The sibling lock and
+ * the update it guards stay one statement, which is what makes that lock mean
+ * anything.
+ *
+ * The server-wide cap (max_concurrent_sessions) is enforced here as well,
+ * against the database, rather than left to BullMQ alone. BullMQ's global
+ * concurrency (session-concurrency.ts) counts the jobs in its Redis `active`
+ * list, and a turn can fall out of that list while it is still running: when
+ * the worker process, Redis or the host stalls for longer than BullMQ's lock
+ * duration (30s), BullMQ declares the job stalled, moves it back to wait and
+ * redelivers it, the redelivery finds the session already `running` and
+ * returns, and the job completes while the original turn carries on. Every
+ * turn caught in the stall stops counting. In production an ~80s freeze
+ * stalled all three running turns at once, and the worker then admitted a
+ * fourth under a cap of 3. `sessions.status = 'running'` does not drift like
+ * that — it is the record the UI shows and the reconciler keeps honest — so
+ * the claim counts it, plus running learning runs (they share this queue and
+ * so this cap), and refuses at the limit. A refusal leaves the session
+ * `queued` and is retried like a sibling-blocked one.
+ *
+ * Counting and claiming are serialized against every other claim by a
+ * transaction-scoped advisory lock; without it two claims under READ
+ * COMMITTED both count the same N-1 and both take the last slot. The count
+ * runs as its own statement after the lock is granted, so its snapshot
+ * already includes the commit of the claim it waited for — a count folded
+ * into the UPDATE would not, because a statement's snapshot is taken when it
+ * starts, before it waits on anything. The xact form rather than
+ * db/client.ts's `withAdvisoryLock` for the reason
+ * features/notifications/service.ts gives: it needs no second pool connection.
  */
-async function claimTurn(sessionId: string): Promise<SessionRow | undefined> {
+async function claimTurn(sessionId: string, limit: number): Promise<Claim> {
   const lockScope = alias(sessions, 'lock_scope')
   const sibling = alias(sessions, 'sibling_session')
   // `FOR UPDATE NOWAIT` has no query-builder method that the fake `db` in
@@ -1017,48 +1057,60 @@ async function claimTurn(sessionId: string): Promise<SessionRow | undefined> {
     for update nowait
   ) as locked_scope) >= 0`
   try {
-    const [row] = await db
-      .update(sessions)
-      .set({
-        status: 'running',
-        lastError: null,
-        // Reset, not merely left alone: a fresh claim's heartbeat has to start
-        // from this claim's own `updatedAt` below, not from whatever a
-        // *previous* turn of this same session last wrote here — otherwise a
-        // brand-new turn could read as already stale to the reconciler before
-        // its own first tick ever lands.
-        heartbeatAt: null,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(sessions.id, sessionId),
-          eq(sessions.status, 'queued'),
-          or(
-            isNotNull(sessions.worktreePath),
-            and(
-              lockCondition,
-              notExists(
-                db
-                  .select({ id: sibling.id })
-                  .from(sibling)
-                  .where(
-                    and(
-                      eq(sibling.projectId, sessions.projectId),
-                      ne(sibling.id, sessions.id),
-                      isNull(sibling.worktreePath),
-                      eq(sibling.status, 'running'),
+    return await db.transaction(async (tx): Promise<Claim> => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${TURN_CLAIM_LOCK_KEY}, 0))`,
+      )
+      const [load] = await tx.execute<{ running: number }>(sql`select
+        (select count(*) from ${sessions} where ${sessions.status} = 'running')::int
+        + (select count(*) from ${learningRuns} where ${learningRuns.status} = 'running')::int
+        as running`)
+      const running = Number(load?.running ?? 0)
+      if (running >= limit) return { kind: 'full', running }
+
+      const [row] = await tx
+        .update(sessions)
+        .set({
+          status: 'running',
+          lastError: null,
+          // Reset, not merely left alone: a fresh claim's heartbeat has to start
+          // from this claim's own `updatedAt` below, not from whatever a
+          // *previous* turn of this same session last wrote here — otherwise a
+          // brand-new turn could read as already stale to the reconciler before
+          // its own first tick ever lands.
+          heartbeatAt: null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(sessions.id, sessionId),
+            eq(sessions.status, 'queued'),
+            or(
+              isNotNull(sessions.worktreePath),
+              and(
+                lockCondition,
+                notExists(
+                  tx
+                    .select({ id: sibling.id })
+                    .from(sibling)
+                    .where(
+                      and(
+                        eq(sibling.projectId, sessions.projectId),
+                        ne(sibling.id, sessions.id),
+                        isNull(sibling.worktreePath),
+                        eq(sibling.status, 'running'),
+                      ),
                     ),
-                  ),
+                ),
               ),
             ),
           ),
-        ),
-      )
-      .returning()
-    return row
+        )
+        .returning()
+      return row ? { kind: 'claimed', row } : { kind: 'refused' }
+    })
   } catch (error) {
-    if (isLockConflict(error)) return undefined
+    if (isLockConflict(error)) return { kind: 'refused' }
     throw error
   }
 }
@@ -1080,19 +1132,21 @@ async function compactContextFor(sessionId: string) {
 export async function runTurn(job: SessionRunJob): Promise<void> {
   const { sessionId } = job
 
-  const claimed = await claimTurn(sessionId)
+  // Read fresh for every claim, like the worker's own poll does: a cap the
+  // admin just raised or lowered applies to the very next turn.
+  const limit = await getMaxConcurrentSessions()
+  const claim = await claimTurn(sessionId, limit)
 
-  if (!claimed) {
+  if (claim.kind !== 'claimed') {
     // A failed claim used to mean one thing only: another worker already has
     // this turn, and logging it was the end of the story. It can now also mean
-    // this turn is blocked behind a sibling non-isolated session, and that case
-    // must not fall into the same branch — returning here without re-queuing
-    // would strand the session at `queued` with a message waiting behind it
-    // and nothing left to ever run it, which is the bug this predicate exists
-    // to fix, in a new shape. Re-reading the row is what tells the two apart:
-    // gone, or moved off `queued`, means the claim was genuinely lost and
-    // someone else has it; still `queued` means nobody has it, it is only
-    // waiting.
+    // this turn is blocked behind a sibling non-isolated session or by the
+    // server-wide cap, and those cases must not fall into the same branch —
+    // returning here without re-queuing would strand the session at `queued`
+    // with a message waiting behind it and nothing left to ever run it.
+    // Re-reading the row is what tells them apart: gone, or moved off
+    // `queued`, means the claim was genuinely lost and someone else has it;
+    // still `queued` means nobody has it, it is only waiting.
     const [row] = await db
       .select({ status: sessions.status })
       .from(sessions)
@@ -1100,17 +1154,20 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       .limit(1)
 
     if (row?.status === 'queued') {
+      const blockedBy =
+        claim.kind === 'full'
+          ? `the server-wide limit of ${limit} concurrent turns (${claim.running} running)`
+          : 'another running turn in its project'
       logger.info(
-        `Session ${sessionId} is queued but blocked behind another running turn in its project; retrying in ${BLOCKED_CLAIM_RETRY_MS}ms`,
+        `Session ${sessionId} is queued but blocked behind ${blockedBy}; retrying in ${BLOCKED_CLAIM_RETRY_MS}ms`,
       )
       try {
         await enqueueSessionRun({ sessionId }, { delayMs: BLOCKED_CLAIM_RETRY_MS })
       } catch (error) {
         // The retry just above is the only thing that will ever run this
-        // session again — nothing else is watching for the sibling to finish.
+        // session again — nothing else is watching for a slot to free up.
         // Losing it silently would leave the session `queued` forever with its
-        // message still pending: the same bug this predicate exists to fix,
-        // wearing a third costume. Surfaced the way `recover` surfaces an
+        // message still pending. Surfaced the way `recover` surfaces an
         // equivalent queue failure, not swallowed into a log line.
         const detail = error instanceof Error ? error.message : String(error)
         logger.error(`Session ${sessionId} could not be re-queued after being blocked: ${detail}`)
@@ -1118,7 +1175,9 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
           await setStatus(
             sessionId,
             'failed',
-            `Blocked behind another turn in its project, and the retry could not be queued: ${detail}`,
+            claim.kind === 'full'
+              ? `Waiting for a free session slot (limit ${limit}), and the retry could not be queued: ${detail}`
+              : `Blocked behind another turn in its project, and the retry could not be queued: ${detail}`,
           )
         } catch (fatal) {
           const why = fatal instanceof Error ? fatal.message : String(fatal)
@@ -1130,9 +1189,15 @@ export async function runTurn(job: SessionRunJob): Promise<void> {
       return
     }
 
-    logger.warn(`Session ${sessionId} was not queued; another worker has the turn`)
+    // A redelivery of a job BullMQ declared stalled lands here too, with the
+    // original turn still running in this very process. The claim's own count
+    // is what keeps the cap honest after that, not this job.
+    logger.warn(
+      `Session ${sessionId} was not queued (${row?.status ?? 'gone'}); another worker has the turn, or this is a stalled job redelivered`,
+    )
     return
   }
+  const claimed = claim.row
   await publishSessionEvent({ kind: 'status', sessionId, status: 'running' })
 
   const [project] = await db
@@ -2045,6 +2110,15 @@ export function startSessionRunWorker() {
   worker.on('failed', (job, error) => {
     logger.error(
       `Session-run job ${job?.name} (${JSON.stringify(job?.data)}) failed: ${error.message}`,
+    )
+  })
+  // The one trace a stall leaves. Its turn keeps running, but BullMQ no longer
+  // counts it against the global cap — claimTurn's own count is what still
+  // does — and a stall is the symptom of the worker, Redis or the host having
+  // frozen for longer than the lock duration, which is worth seeing in the log.
+  worker.on('stalled', (jobId, prev) => {
+    logger.warn(
+      `Session-run job ${jobId} stalled (was ${prev}): its lock lapsed, so the worker, Redis or the host was unresponsive for over BullMQ's lock duration`,
     )
   })
   // Reached through the namespace import above, not a destructured

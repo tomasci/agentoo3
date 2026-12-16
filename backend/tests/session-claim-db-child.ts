@@ -123,8 +123,10 @@ mock.module(`${SRC}/features/sessions/runner-options.ts`, () => ({
 
 const { and, eq, sql } = await import('drizzle-orm')
 const { closeDb, db } = await import(`${SRC}/db/client.ts`)
-const { messages, projects, sessions } = await import(`${SRC}/db/schema.ts`)
+const { learningRuns, messages, projects, sessions } = await import(`${SRC}/db/schema.ts`)
 const { env } = await import(`${SRC}/env.ts`)
+const { updateSystemSettings } = await import(`${SRC}/features/system/settings.ts`)
+const { MAX_CONCURRENT_SESSIONS_CEILING } = await import(`${SRC}/features/system/schema.ts`)
 const { enqueueSessionRun, QUEUE_SESSION_RUN } = await import(`${SRC}/queue/index.ts`)
 const { runTurn, startSessionRunWorker } = await import(`${SRC}/queue/session-run.worker.ts`)
 
@@ -268,6 +270,12 @@ async function main() {
     facts.config = { ...(facts.config as object), workerConcurrency: workerOptions.concurrency }
     await (worker as { close: () => Promise<void> }).close()
   }
+
+  // Every scenario up to the cap section leaves sessions marked `running`
+  // behind it, standing for turns held elsewhere, and a claim counts each of
+  // them against max_concurrent_sessions. None of those scenarios is about
+  // the cap, so it is lifted as far as it goes until the cap section sets it.
+  await updateSystemSettings({ maxConcurrentSessions: MAX_CONCURRENT_SESSIONS_CEILING })
 
   // --- the regression: two projects, two worktrees, genuinely at once --------
   {
@@ -631,6 +639,194 @@ async function main() {
       outcomes.push([String(await statusOf(sa)), String(await statusOf(sb))])
     }
     facts.simultaneousNonIsolated = { iterations, bothClaimed, oneClaimed, outcomes }
+  }
+
+  // --- the server-wide cap ------------------------------------------------------
+  //
+  // From here on the cap is set per scenario, and every scenario starts from a
+  // server with nothing running: the rows the scenarios above left `running`
+  // would otherwise count against it.
+  const nothingRunning = async () => {
+    await db.update(sessions).set({ status: 'completed' }).where(eq(sessions.status, 'running'))
+    await db
+      .update(learningRuns)
+      .set({ status: 'completed' })
+      .where(eq(learningRuns.status, 'running'))
+  }
+  const setCap = (n: number) => updateSystemSettings({ maxConcurrentSessions: n })
+  /** A queued session, isolated in a project of its own, with a message to run. */
+  const queuedWithPrompt = async (name: string) => {
+    const s = await newSession(await newProject(name), 'queued', `/tmp/wt-${name}`)
+    await pendingPrompt(s, `run ${name}`)
+    return s
+  }
+
+  // --- the incident: BullMQ loses count of three running turns ----------------
+  //
+  // What production did: cap 3, three turns running. The worker froze for
+  // longer than BullMQ's lock, BullMQ declared all three jobs stalled and
+  // redelivered them; each redelivery found its session `running` and
+  // returned, so BullMQ's active list went to zero while all three turns kept
+  // going. The next job BullMQ handed out — a fourth session — started too.
+  // The redeliveries are replayed here as the second `runTurn` of each
+  // session; the fourth delivery must be refused by the claim itself.
+  {
+    await nothingRunning()
+    await setCap(3)
+    const running = [
+      await queuedWithPrompt('cap-a'),
+      await queuedWithPrompt('cap-b'),
+      await queuedWithPrompt('cap-c'),
+    ]
+    const fourth = await queuedWithPrompt('cap-d')
+    const fourthRowsBefore = await rowCount(fourth)
+
+    const { open } = gate()
+    const turns = Promise.all(running.map((sessionId) => runTurn({ sessionId })))
+    const threeInside = await waitFor(() => inside === 3)
+
+    for (const sessionId of running) await runTurn({ sessionId })
+    const afterRedelivery = await Promise.all(running.map(statusOf))
+
+    // Not awaited outright: a fourth turn the claim wrongly let through parks
+    // in the gated SDK call until `open()` below, and awaiting it here would
+    // hang the suite instead of failing it.
+    const fourthTurn = runTurn({ sessionId: fourth })
+    await Promise.race([fourthTurn, sleep(2_000)])
+    // Long enough for a turn the claim wrongly let through to reach the SDK.
+    await sleep(200)
+    const insideWithFourth = inside
+    const fourthWhileFull = {
+      status: await statusOf(fourth),
+      pendingLeft: await pendingCount(fourth),
+      transcriptRowsAdded: (await rowCount(fourth)) - fourthRowsBefore,
+      jobs: jobsFor(fourth).map((j) => j.opts),
+    }
+
+    open()
+    await turns
+    await fourthTurn
+    turnBehaviour = () => succeed()
+    await runTurn({ sessionId: fourth })
+
+    facts.capIncident = {
+      threeInside,
+      afterRedelivery,
+      redeliveryRequeues: running.reduce((n, id) => n + jobsFor(id).length, 0),
+      insideWithFourth,
+      fourthWhileFull,
+      fourthOnceFreed: await statusOf(fourth),
+      fourthPendingOnceFreed: await pendingCount(fourth),
+    }
+  }
+
+  // --- many claims at the same moment never overshoot the cap -----------------
+  //
+  // The count and the claim are two statements; without the advisory lock
+  // between claims, concurrent claims all count the same free slots and all
+  // take them.
+  {
+    const iterations = 10
+    const cap = 2
+    const contenders = 6
+    const insideCounts: number[] = []
+    const runningCounts: number[] = []
+    const queuedCounts: number[] = []
+    for (let i = 0; i < iterations; i++) {
+      await nothingRunning()
+      await setCap(cap)
+      const ids: string[] = []
+      for (let k = 0; k < contenders; k++) ids.push(await queuedWithPrompt(`burst${i}-${k}`))
+
+      const { open } = gate()
+      let returned = 0
+      const turns = Promise.all(
+        ids.map((sessionId) =>
+          runTurn({ sessionId }).then(() => {
+            returned++
+          }),
+        ),
+      )
+      await waitFor(() => inside === cap && returned === contenders - cap, 5_000)
+      await sleep(100)
+      insideCounts.push(inside)
+      const statuses = await Promise.all(ids.map(statusOf))
+      runningCounts.push(statuses.filter((s) => s === 'running').length)
+      queuedCounts.push(statuses.filter((s) => s === 'queued').length)
+      open()
+      await turns
+    }
+    facts.capBurst = { cap, contenders, insideCounts, runningCounts, queuedCounts }
+  }
+
+  // --- a saved change applies to the very next claim --------------------------
+  {
+    await nothingRunning()
+    await setCap(1)
+    await newSession(await newProject('cap-change-holder'), 'running', '/tmp/wt-cap-holder')
+    const waiter = await newSession(await newProject('cap-change'), 'queued', '/tmp/wt-cap-w')
+    const atOne = await claimOnly(waiter)
+    await setCap(2)
+    const atTwo = await claimOnly(waiter)
+
+    // Lowered below what is already running: nothing running is touched, and
+    // nothing new starts.
+    const late = await newSession(await newProject('cap-lowered'), 'queued', '/tmp/wt-cap-l')
+    await setCap(1)
+    const lowered = await claimOnly(late)
+    const stillRunning = (
+      await db.select().from(sessions).where(eq(sessions.status, 'running'))
+    ).length
+
+    facts.capChange = { atOne, atTwo, lowered, stillRunning }
+  }
+
+  // --- a running learning run holds a slot too --------------------------------
+  {
+    await nothingRunning()
+    await setCap(2)
+    await newSession(await newProject('cap-learning-holder'), 'running', '/tmp/wt-cap-lh')
+    const [run] = await db
+      .insert(learningRuns)
+      .values({
+        trigger: 'manual',
+        status: 'running',
+        windowStart: new Date(Date.now() - 86_400_000),
+        windowEnd: new Date(),
+        startedAt: new Date(),
+      })
+      .returning()
+    const waiter = await newSession(await newProject('cap-learning'), 'queued', '/tmp/wt-cap-lw')
+    const whileLearning = await claimOnly(waiter)
+    await db
+      .update(learningRuns)
+      .set({ status: 'completed' })
+      .where(eq(learningRuns.id, run?.id ?? ''))
+    const afterLearning = await claimOnly(waiter)
+    facts.capLearning = { whileLearning, afterLearning }
+  }
+
+  // --- a turn waiting on the cap whose retry Redis refuses ---------------------
+  {
+    await nothingRunning()
+    await setCap(1)
+    await newSession(await newProject('cap-enqueue-holder'), 'running', '/tmp/wt-cap-eh')
+    const waiter = await queuedWithPrompt('cap-enqueue')
+    rejectEnqueueFor = waiter
+    let threw = ''
+    try {
+      await runTurn({ sessionId: waiter })
+    } catch (error) {
+      threw = error instanceof Error ? error.message : String(error)
+    }
+    rejectEnqueueFor = ''
+    const row = await sessionRow(waiter)
+    facts.capEnqueueFails = {
+      threw,
+      status: row?.status,
+      lastError: row?.lastError,
+      pendingLeft: await pendingCount(waiter),
+    }
   }
 
   console.log(`__FACTS__${JSON.stringify(facts)}`)

@@ -14,14 +14,21 @@ import { logger } from '@/lib/logger'
 export const SESSION_CONCURRENCY_REFRESH_MS = 5_000
 
 /**
- * The real cap is BullMQ's queue-wide global concurrency
+ * BullMQ's cap is its queue-wide global concurrency
  * (`queue.setGlobalConcurrency`), not `worker.concurrency`. The former writes
  * `concurrency` into this queue's own Redis meta hash and every fetch path
- * checks it there, atomically, in Lua — so it is what actually bounds how
- * many turns run at once, correctly, even with more than one worker process
- * pointed at the same queue. `worker.concurrency` is a different, purely
- * local number: how many fetch/process slots *this one worker's* main loop
- * may have outstanding at a time, checked nowhere else.
+ * checks it there, atomically, in Lua — so it is what bounds how many jobs
+ * BullMQ hands out at once, even with more than one worker process pointed at
+ * the same queue. `worker.concurrency` is a different, purely local number:
+ * how many fetch/process slots *this one worker's* main loop may have
+ * outstanding at a time, checked nowhere else.
+ *
+ * BullMQ counts jobs in its `active` list, though, not turns, and a stalled
+ * job leaves that list while its turn keeps running — so the last word on
+ * whether a turn may start is session-run.worker.ts's `claimTurn`, which
+ * counts `running` rows in Postgres against the same setting. This module
+ * keeps BullMQ from handing out more jobs than the cap in the ordinary case;
+ * the claim is what still holds when BullMQ has lost count.
  *
  * The local number is deliberately `limit + 1`, not `limit`. BullMQ's main
  * loop (`Worker.mainLoop`) only attempts a new fetch while
