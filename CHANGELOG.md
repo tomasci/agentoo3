@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.206 — 2026-12-16
+
+### Fixed
+- Max concurrent sessions now holds even when the server briefly freezes. A pause of a minute or more could make agentoo lose count of the turns already running and start one past the limit — four sessions running under a limit of 3. A session over the limit now waits as Queued and starts as soon as a slot frees up.
+
 ## 1.5.205 — 2026-12-16
 
 ### New

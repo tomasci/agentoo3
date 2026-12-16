@@ -115,6 +115,9 @@ const db = {
       let ordered = false
       const rows = () => {
         if (table(t) === 'projects') return [{ id: 'proj-1', slug: 'demo', sshKeyId: null }]
+        // The claim reads max_concurrent_sessions first; nothing is saved, so
+        // the env default applies.
+        if (table(t) === 'system_settings') return []
         // The attachments announcement's own select — nothing here uploads a
         // file, so there is never anything new to announce.
         if (table(t) === 'session_files') return []
@@ -195,6 +198,10 @@ const db = {
   // Nothing here needs real atomicity, only that the callback gets an object
   // shaped like `db` itself to call `.select`/`.update`/`.insert` on.
   transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  // The claim's raw statements: its advisory lock, then its count of what is
+  // already running. Nothing is, so the cap never refuses here — that is
+  // session-claim-db.test.ts's to test, against a real Postgres.
+  execute: async () => [{ running: 0 }],
 }
 
 mock.module(`${B}/db/client.ts`, () => ({ db, closeDb: async () => {} }))

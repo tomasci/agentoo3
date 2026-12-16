@@ -146,6 +146,9 @@ const db = {
     }),
   }),
   transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  // The claim's advisory lock and its count of running turns: none, so the
+  // cap never refuses here (session-claim-db.test.ts covers that for real).
+  execute: async () => [{ running: 0 }],
 }
 
 async function runUpdate(t: unknown, patch: Row): Promise<Row[]> {

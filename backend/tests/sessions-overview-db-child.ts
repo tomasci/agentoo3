@@ -95,6 +95,8 @@ const { recover, runTurn } = await import('@/queue/session-run.worker')
 const { reconcileStrandedTurns } = await import('@/queue/turn-reconcile.worker')
 const { projectRepo } = await import('@/lib/paths')
 const { createApp } = await import('@/app')
+const { updateSystemSettings } = await import('@/features/system/settings')
+const { MAX_CONCURRENT_SESSIONS_CEILING } = await import('@/features/system/schema')
 
 const app = createApp()
 const facts: Record<string, unknown> = {}
@@ -248,6 +250,12 @@ async function turn(sessionId: string, steps: Step[], throwAfter?: string) {
 }
 
 async function main() {
+  // The fixtures below leave sessions marked `running` that stand for turns
+  // held elsewhere, and a claim counts every one of them against
+  // max_concurrent_sessions. Nothing here is about that cap, so it is lifted
+  // as far as it goes; session-claim-db.test.ts is where it is tested.
+  await updateSystemSettings({ maxConcurrentSessions: MAX_CONCURRENT_SESSIONS_CEILING })
+
   const alpha = await newProject('Alpha')
   const beta = await newProject('Beta')
   const gamma = await newProject('Gamma')
