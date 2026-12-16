@@ -70,7 +70,7 @@ await mockModule('@/shared/api/generated/clients/getApiSessionsId', () => ({
       orchestrator: null, worktreePath: null, branch: null, baseBranch: null, baseSha: null,
       baseNote: null, workingDir: '/srv/alpha', isolated: false, sdkSessionId: null,
       maxBudgetUsd: null, lastError: null, messageCount: 0, totalCostUsd: 0, pendingPrompts: 0,
-      settledAt: null, seenAt: null, unchecked: false, createdAt: '', updatedAt: '',
+      settledAt: null, seenAt: null, flaggedAt: null, unchecked: false, createdAt: '', updatedAt: '',
     },
   }),
 }))

@@ -51,6 +51,7 @@ await mockModule('@/shared/api/generated/clients/postApiSessionsIdSeen', () => (
         pendingPrompts: 0,
         settledAt: T,
         seenAt: T,
+        flaggedAt: null,
         unchecked: false,
         createdAt: T,
         updatedAt: T,

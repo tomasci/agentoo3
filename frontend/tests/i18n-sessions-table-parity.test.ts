@@ -1,7 +1,7 @@
 // The keys the sessions-list rework (search box, four-column table) added
 // exist in both locale files, the Russian copy is actually Russian, and the
 // reworded `sessions.empty` no longer points at a form "above" that is now
-// behind a button.
+// behind a button. The row's flag (sessions.flag.*) is held to the same.
 //
 // A missing `ru` key does not fail loudly — i18next falls back to English —
 // see tests/i18n-transcript-parity.test.ts.
@@ -24,6 +24,10 @@ const NEW_KEYS = [
   'sessions.table.updated',
   'sessions.table.status',
   'sessions.empty',
+  'sessions.flag.column',
+  'sessions.flag.set',
+  'sessions.flag.clear',
+  'sessions.flag.failed',
 ] as const
 
 test('every new key is a non-empty string in en.json and ru.json', () => {
@@ -65,7 +69,7 @@ test('sessions.empty no longer says "Create one above", in either locale', () =>
 test('the components reference every new key', async () => {
   const src = (p: string) =>
     Bun.file(new URL(`../src/features/sessions/components/${p}`, import.meta.url)).text()
-  const all = (await Promise.all(['project-sessions.tsx', 'sessions-table.tsx'].map(src))).join('\n')
+  const all = (await Promise.all(['project-sessions.tsx', 'sessions-table.tsx', 'session-flag-button.tsx'].map(src))).join('\n')
   const unreferenced = NEW_KEYS.filter((key) => !all.includes(`'${key}'`))
   expect(unreferenced).toEqual([])
 })

@@ -4,7 +4,7 @@
 //
 //   - rows sorted by `lastMessageAt ?? createdAt`, whatever order the API
 //     answered in, under Today / Yesterday / "Oct 7"-style day / Older
-//     headings — each a `th[scope=rowgroup]` spanning all four columns;
+//     headings — each a `th[scope=rowgroup]` spanning all five columns;
 //   - the "Last updated" column shows only the time under Today, Yesterday
 //     and a day heading, the full date and time under Older, with the full
 //     date and time in a `title` on an inner span either way;
@@ -76,6 +76,7 @@ const session = (overrides: Partial<Session> = {}): Session => ({
   pendingPrompts: 0,
   settledAt: null,
   seenAt: null,
+  flaggedAt: null,
   unchecked: false,
   createdAt: '2020-01-01T00:00:00.000Z',
   updatedAt: '2020-01-01T00:00:00.000Z',
@@ -258,7 +259,7 @@ const updatedCell = (title: string) => {
     (tr) => tr.querySelector('td a')?.textContent === title,
   )
   if (!row) throw new Error(`no row titled ${JSON.stringify(title)}`)
-  const cell = row.querySelectorAll('td')[1]
+  const cell = row.querySelectorAll('td')[2]
   return {
     text: cell?.textContent?.trim() ?? '',
     title: cell?.querySelector('span[title]')?.getAttribute('title') ?? null,
@@ -294,21 +295,21 @@ test('a mixed list: headings in order, sessions under the right one, newest firs
   ])
 })
 
-test('each heading is one th[scope=rowgroup] spanning all four columns', async () => {
+test('each heading is one th[scope=rowgroup] spanning all five columns', async () => {
   sessions = mixedFixture().list
   await mount()
   const ths = [...(table()?.querySelectorAll('tbody th') ?? [])]
   expect(ths.length).toBe(4)
   for (const th of ths) {
     expect(th.getAttribute('scope')).toBe('rowgroup')
-    expect(th.getAttribute('colspan')).toBe('4')
+    expect(th.getAttribute('colspan')).toBe('5')
   }
 })
 
 test('the column header reads "Last updated"', async () => {
   sessions = mixedFixture().list
   await mount()
-  expect(headerTexts()).toEqual(['Title', 'Last updated', 'Status', ''])
+  expect(headerTexts()).toEqual(['Flag', 'Title', 'Last updated', 'Status', ''])
 })
 
 test('Last updated: time only under Today, Yesterday and a day; full date-time under Older', async () => {
@@ -375,7 +376,7 @@ test('in Russian: Сегодня / Вчера / day-first label / Ранее, "�
   sessions = list
   await mount()
   expect(headings()).toEqual(['Сегодня', 'Вчера', ruDay(at.threeDaysAgo), 'Ранее'])
-  expect(headerTexts()[1]).toBe('Обновлено')
+  expect(headerTexts()[2]).toBe('Обновлено')
   expect(updatedCell('Delta older')).toEqual({
     text: '14 мар. 2020 г., 08:05',
     title: '14 мар. 2020 г., 08:05',

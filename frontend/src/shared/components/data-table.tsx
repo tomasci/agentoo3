@@ -67,8 +67,11 @@ export function DataTable<Row>({ table, empty, groupBy }: DataTableProps<Row>) {
   const rows = table.getRowModel().rows
   const columnCount = table.getAllLeafColumns().length
 
+  // A named group, so a cell can react to hovering its whole row
+  // (`group-hover/row:`) without a plain `group` here also lighting up every
+  // `group-hover:` a cell already scopes to a `group` of its own.
   const renderRow = (row: RowModel<Row>) => (
-    <TableRow key={row.id}>
+    <TableRow key={row.id} className="group/row">
       {row.getVisibleCells().map((cell) => {
         const role = cell.column.columnDef.meta?.role
         // A `secondary` cell can now be clipped by the `truncate` above —

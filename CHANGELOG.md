@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.205 — 2026-12-16
+
+### New
+- Flag a session to come back to it later, like flagging a message in Mail. Hover a session in a project's list and click the flag at the start of its row; it stays there, orange, until you click it again to remove it. Opening the session or a new answer from the agent never clears it.
+
 ## 1.5.204 — 2026-12-16
 
 ### Improved

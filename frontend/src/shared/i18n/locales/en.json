@@ -331,6 +331,12 @@
     "renameTitle": "Rename session",
     "renameFailed": "Could not rename the session",
     "renameHint": "Click to rename",
+    "flag": {
+      "column": "Flag",
+      "set": "Flag",
+      "clear": "Remove flag",
+      "failed": "Could not change the flag"
+    },
     "table": {
       "title": "Title",
       "updated": "Last updated",

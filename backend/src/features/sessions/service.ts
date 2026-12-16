@@ -321,6 +321,7 @@ function toDto(
     pendingPrompts,
     settledAt: row.settledAt ? row.settledAt.toISOString() : null,
     seenAt: row.seenAt ? row.seenAt.toISOString() : null,
+    flaggedAt: row.flaggedAt ? row.flaggedAt.toISOString() : null,
     unchecked: row.unchecked,
     lastMessageAt: stats.lastMessageAt ? stats.lastMessageAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
@@ -484,6 +485,22 @@ export async function markSessionSeen(id: string): Promise<SessionDto> {
   const [row] = await db
     .update(sessions)
     .set({ seenAt: new Date() })
+    .where(eq(sessions.id, id))
+    .returning({ id: sessions.id })
+  if (!row) throw notFound('Session')
+  return getSession(id)
+}
+
+/**
+ * Flag or unflag a session. Flagging one that is already flagged keeps its
+ * original flaggedAt (coalesce) so a repeated PUT is a true no-op. Leaves
+ * updatedAt alone for the same reason markSessionSeen does: a flag is the
+ * operator's bookkeeping, not activity in the session.
+ */
+export async function setSessionFlag(id: string, flagged: boolean): Promise<SessionDto> {
+  const [row] = await db
+    .update(sessions)
+    .set({ flaggedAt: flagged ? sql`coalesce(${sessions.flaggedAt}, now())` : null })
     .where(eq(sessions.id, id))
     .returning({ id: sessions.id })
   if (!row) throw notFound('Session')

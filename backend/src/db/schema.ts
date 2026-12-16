@@ -192,6 +192,11 @@ export const sessions = pgTable(
     // When the operator last opened this session (POST /sessions/{id}/seen).
     // Same no-backfill reasoning as settledAt above.
     seenAt: timestamp('seen_at', { withTimezone: true }),
+    // The operator's own "come back to this" mark (PUT/DELETE
+    // /sessions/{id}/flag). Unlike `unchecked` above, nothing ever clears it
+    // on its own — not opening the session, not a new turn — because the
+    // point is a reminder that outlives having already looked.
+    flaggedAt: timestamp('flagged_at', { withTimezone: true }),
 
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -252,6 +252,17 @@ and there is no backfill: guessing a historical `settledAt` from `updatedAt`
 would flag a pile of old, already-seen sessions as unchecked the moment this
 shipped, for no result anyone actually needs to look at.
 
+### Flags
+
+`flaggedAt` is the operator's own "come back to this" mark, the flag at the
+start of a row in a project's session list. `PUT /sessions/{id}/flag` sets it
+and `DELETE` clears it; both answer the full SessionDto and are idempotent (a
+second PUT keeps the original timestamp). It is deliberately independent of
+`unchecked`: nothing clears a flag on its own — not opening the session, not a
+new turn — because its whole point is a reminder that outlives having already
+looked. Like `/seen`, neither route touches `updatedAt`, so flagging never
+reorders or "refreshes" a session.
+
 ### Notifications
 
 The topbar bell reuses the unchecked-results query above, plus pending

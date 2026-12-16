@@ -91,6 +91,15 @@ export const sessionSchema = z.object({
         'When the operator last opened this session (POST /sessions/{id}/seen). Null if never ' +
         'opened, including every session created before this field existed.',
     }),
+  flaggedAt: z
+    .string()
+    .nullable()
+    .openapi({
+      description:
+        'When the operator flagged this session (PUT /sessions/{id}/flag), or null when it is ' +
+        'not flagged. Only DELETE /sessions/{id}/flag clears it — opening the session or a new ' +
+        'turn leaves it alone.',
+    }),
   unchecked: z.boolean().openapi({
     description:
       'A result is waiting that the operator has not looked at: settledAt is set, status is ' +
