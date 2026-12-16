@@ -402,6 +402,17 @@ told about a file it is stamped `announcedSeq`, so the next turn does not
 announce it again; a file that arrives while no turn runs is announced by the
 next turn's prompt, as before.
 
+Every message names the files the lead agent has not been told about yet, in
+front of its text — a turn's first prompt always did, and a message handed into
+a running turn does too: the worker claims those files with the message, in one
+transaction, stamped with the message's own seq, so "here is the file" and the
+file reach the agent together, and a message that goes unread (Stop, a failure,
+a dead worker) gives exactly its files back for the next message to name. The
+relay's note to the lead agent is then only the fallback for a file attached
+with no message after it; subagents still hear of every file from the relay.
+The web composer holds a message sent while an upload or a Jira save is still
+under way until it lands, so the message can name it.
+
 ### Agent modes: Code, Talk and Auto
 
 Every message runs in one of two modes. **Code** is the agent working normally.

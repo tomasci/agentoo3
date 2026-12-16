@@ -418,7 +418,8 @@
       "noteInto": "Goes into the running turn",
       "noteAfter": "Runs after the current turn (different mode)",
       "noteAuto": "Goes into the running turn if Auto picks the same mode",
-      "noteUnknown": "Goes into the running turn if its mode matches"
+      "noteUnknown": "Goes into the running turn if its mode matches",
+      "waitingForAttaches": "Sends as soon as the attachments finish uploading…"
     },
     "attachments": {
       "attach": "Attach a file",

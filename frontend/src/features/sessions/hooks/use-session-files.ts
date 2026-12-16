@@ -149,6 +149,45 @@ function sessionUploadsAtom(sessionId: string): PrimitiveAtom<AttachmentUpload[]
 const controllers = new Map<string, AbortController>()
 
 /**
+ * Each session's attaches still under way — uploads and Jira saves — as
+ * promises that settle, never reject, once they end, however they end. A
+ * message sent while one is under way is held until they have all landed
+ * (`attachesSettled`, used by session-page.tsx), so the message names the
+ * files it was sent with: the agent is told about new files in front of the
+ * next message that reaches it. Module-level for the reason `controllers` is:
+ * the held send has to go out even if the page that held it has unmounted.
+ */
+const inFlight = new Map<string, Set<Promise<void>>>()
+
+function track(sessionId: string, work: Promise<unknown>): void {
+  const settled = work.then(
+    () => undefined,
+    () => undefined,
+  )
+  let pending = inFlight.get(sessionId)
+  if (!pending) {
+    pending = new Set()
+    inFlight.set(sessionId, pending)
+  }
+  const set = pending
+  set.add(settled)
+  void settled.then(() => set.delete(settled))
+}
+
+/**
+ * Resolves once nothing is being attached to the session — counting what is
+ * attached while it waits, too: a file added after pressing Send but before
+ * the earlier ones landed still goes with that message.
+ */
+export async function attachesSettled(sessionId: string): Promise<void> {
+  for (;;) {
+    const pending = [...(inFlight.get(sessionId) ?? [])]
+    if (pending.length === 0) return
+    await Promise.all(pending)
+  }
+}
+
+/**
  * Ids of Jira tasks the reader took back out while their save was still in
  * flight. A task has no upload to abort — the request is the server's own
  * fetch from Jira and a write, and dropping the connection does not stop it —
@@ -269,7 +308,7 @@ export function useAttachmentUploads(sessionId: string) {
         controllers.set(id, controller)
         write((prev) => [...prev, { ...base, progress: 0, status: 'uploading' }])
 
-        postApiSessionsIdFiles({
+        const upload = postApiSessionsIdFiles({
           path: { id: sessionId },
           body: { file },
           signal: controller.signal,
@@ -300,6 +339,7 @@ export function useAttachmentUploads(sessionId: string) {
             toastFailure(file.name, apiErrorMessage(error, t('sessions.attachments.uploadFailed')))
           })
           .finally(() => controllers.delete(id))
+        track(sessionId, upload)
       }
     },
     [sessionId, write, patchProgress, settleDone, toastFailure, t],
@@ -347,7 +387,7 @@ export function useAttachmentUploads(sessionId: string) {
           },
         ])
 
-        attachSessionJiraIssue({
+        const save = attachSessionJiraIssue({
           path: { id: sessionId },
           body: { key },
           throwOnError: true,
@@ -414,6 +454,7 @@ export function useAttachmentUploads(sessionId: string) {
             write((prev) => prev.map((u) => (u.id === id ? { ...u, status: 'error', error } : u)))
             toastFailure(key, apiErrorMessage(error, t('jira.chip.saveFailed')))
           })
+        track(sessionId, save)
       }
     },
     [sessionId, store, uploadsAtom, invalidate, write, settleDone, toastFailure, t],

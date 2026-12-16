@@ -38,6 +38,7 @@ const NEW_KEYS = [
   'sessions.steering.noteAfter',
   'sessions.steering.noteAuto',
   'sessions.steering.noteUnknown',
+  'sessions.steering.waitingForAttaches',
   // The "Used in this session" panel (used-panel.tsx) and the toast an upload's
   // failure raises (hooks/use-session-files.ts).
   'sessions.usedPanel.title',

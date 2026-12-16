@@ -2,6 +2,12 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.204 — 2026-12-16
+
+### Improved
+- A message now names the files and Jira tasks you attached since the agent last heard from you, right in front of your text — also when it goes into a turn already running — so "here's the file" and the file reach the agent together. Helper agents are told about them too.
+- Press Send while something is still uploading and the message waits for it, then goes out as soon as the file is in the session.
+
 ## 1.5.203 — 2026-12-15
 
 ### New
