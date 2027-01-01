@@ -9,6 +9,7 @@ import { dockerRouter } from '@/features/docker/routes'
 import { editorProxyRouter } from '@/features/editor/proxy'
 import { editorRouter } from '@/features/editor/routes'
 import { envFilesRouter } from '@/features/env-files/routes'
+import { exportRouter } from '@/features/export/routes'
 import { healthRouter } from '@/features/health/routes'
 import { ideasRouter } from '@/features/ideas/routes'
 import { jiraRouter } from '@/features/jira/routes'
@@ -74,6 +75,7 @@ export function createApp() {
   app.route('/api', updatesRouter)
   app.route('/api', telegramRouter)
   app.route('/api', jiraRouter)
+  app.route('/api', exportRouter)
 
   app.doc('/api/openapi.json', {
     openapi: '3.1.0',

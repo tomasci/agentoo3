@@ -2,6 +2,11 @@
 
 The What's new screen inside agentoo shows this same list after each update — reopen it any time via the version number in the status bar. Newest release first. Also available in [Russian](CHANGELOG.ru.md).
 
+## 1.5.207 — 2027-01-01
+
+### New
+- Export all your data in one download: System → Configuration → Export all data. You get a .tar.gz with a folder per project — every session as a JSON file, uploaded files, env files, ideas and automations — and a system folder with the library, settings, SSH public keys, Jira connections and the Telegram allowlist. Untick what you don't need (assets are usually the bulk, and the dialog shows how big); repositories, worktrees, tokens and private keys are never included.
+
 ## 1.5.206 — 2026-12-16
 
 ### Fixed

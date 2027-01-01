@@ -388,6 +388,25 @@ came from followed by step 3, with the guard live throughout, and
 `backend/tests/migrate-after-restore.test.ts` covers step 3 after a dump from
 before 0014 and 0015.
 
+## Exporting your data
+
+**System → Configuration → Export all data** downloads everything as one
+`.tar.gz`: a folder per project (`sessions/` with one JSON file per session,
+`assets/`, `env/`, `ideas/`, `automations/`) and a `system/` folder (the
+library's agents, skills and prompts, settings, SSH public keys, Jira
+connections, the Telegram allowlist). A dialog lets you untick parts and
+projects first, and shows how much each holds — assets are usually most of it.
+Repositories and worktrees are never included, and neither are the Jira API
+token, the Telegram bot token or SSH private keys. Env files are, unless you
+untick them, so treat the archive as holding secrets.
+
+This is not a backup: nothing reads an export back in. It is your data in
+files you can open, search, or keep — to restore an installation, use the
+database backups above. `manifest.json` at the top of the archive indexes
+every file, and `WARNINGS.txt` is there only if something could not be
+exported (say, an upload missing from disk). See backend/README.md's
+"Exporting everything" for the format.
+
 ## Frontend
 
 Built and run as a service by step `frontend`: `bun install --frozen-lockfile`,

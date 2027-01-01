@@ -1,6 +1,7 @@
 import { useAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
 import { AccentColorField, BackgroundFields } from '@/features/appearance'
+import { ExportDataCard } from '@/features/export'
 import { PageHeader } from '@/shared/components'
 import { SUPPORTED_LANGUAGES } from '@/shared/i18n'
 import { themeAtom } from '@/shared/store/ui'
@@ -106,6 +107,7 @@ export function SettingsPage() {
 
       <SessionLimitCard />
       <LearningScheduleCard />
+      <ExportDataCard />
     </div>
   )
 }

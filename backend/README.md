@@ -808,6 +808,68 @@ to let an operator fix per-project rather than by hand over ssh.
 signing needs are untouched, and a project that needs signed commits still
 has to configure that by hand.
 
+## Exporting everything
+
+`GET /api/export` streams every project's data as one `.tar.gz`, built while
+it downloads: nothing is staged on disk, and no more than one entry's body is
+held in memory, so an export with gigabytes of assets costs what the download
+costs. The System → Configuration page's "Export all data" dialog is the
+front end for it; a bare `curl -OJ http://…/api/export` exports everything.
+
+```
+agentoo-export-20270101-120000/
+  projects/<slug>/
+    project.json                        the project, its agents/skills, its Jira scope
+    sessions/<date>-<title>-<id8>.json  exactly what GET /sessions/{id}/export returns
+    assets/<same stem>/<file>           the session's uploads, under their own names
+    env/<path>                          the env store, 0600
+    ideas/<title>-<id8>.json            idea, groups, blocks, comments, prompts, runs
+    ideas/<title>-<id8>/<file>          the idea's uploads
+    automations/<name>-<id8>.json       the automation and every run
+  system/
+    library/…                           LIBRARY_DIR as on disk, minus .git and symlinks
+    settings.json  ssh-keys.json  jira-connections.json  telegram-users.json
+    learning/suggestions.json  learning/library-versions.json
+  WARNINGS.txt                          only when something could not be exported
+  manifest.json                         counts, warnings, and an index of every file
+```
+
+- **`include`** picks parts, comma-separated: `sessions`, `assets`, `envFiles`,
+  `ideas`, `automations`, `system`. Absent means all; empty is a 400.
+  **`projects`** is a comma-separated list of project ids: absent means every
+  project, empty means none (for the system folder alone). An unknown id is a
+  404. All of it is checked before the response starts, so a bad request gets
+  a JSON error, not a broken download. `GET /api/export/summary` (in the
+  OpenAPI spec) gives the per-project counts the dialog shows.
+- **What never leaves.** Everything is built from the same service functions
+  and DTOs the API already answers with, so the Jira API token, the Telegram
+  bot token and SSH private keys, which no DTO carries, cannot reach the
+  archive; `backend/tests/export-db.test.ts` checks every export it takes for
+  them. Repositories and worktrees are not exported at all. Env files are, when
+  asked for: the API already serves them.
+- **Names** in the archive keep titles and file names readable in any script,
+  but every segment is made safe to extract anywhere (`features/export/
+  naming.ts`): no separators, no `.`/`..`, nothing Windows refuses, and names
+  that differ only by case are numbered rather than overwriting each other.
+  Paths that do not fit ustar's fields use pax (POSIX.1-2001) headers;
+  `backend/tests/export-archive.test.ts` reads its archives back with GNU tar
+  and Python's tarfile rather than with anything of ours.
+- **Nothing fails the download once it has started.** A file missing from
+  disk, a session deleted mid-export, or a section whose queries fail is left
+  out and listed in `WARNINGS.txt` and the manifest's `warnings`; the archive
+  still ends validly. That is deliberate: Bun ends a chunked response
+  normally when its body stream errors, so a thrown error would give the
+  browser a "complete" download of a cut-off `.tar.gz`. If something escapes
+  every section anyway, the archive is finished there, `manifest.json` says
+  `"complete": false`, and `WARNINGS.txt` opens with INCOMPLETE.
+- **Not a snapshot.** Sessions keep running during an export, and it reads one
+  session or idea at a time rather than holding a transaction open for as long
+  as a client takes to download. Each file is consistent in itself. Each
+  session is built in memory before it is written, the same cost the
+  single-session export already has.
+- **Not a restore path.** Nothing imports an export; the database backups are
+  for that. This is the operator's data in files they can read and keep.
+
 ## SSH keys
 
 Stored in `SSH_KEYS_DIR`, which the installer pins in `.env`. The fallback is
